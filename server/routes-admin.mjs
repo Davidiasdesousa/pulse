@@ -2626,7 +2626,10 @@ export function createAdminRouter(db) {
       }
     }
 
-    if (body.stage !== undefined && !STAGE_KEYS.has(body.stage)) {
+    // Etapa fora do funil so e recusada quando muda de fato: devolver a etapa atual (inclusive
+    // a 'active_patient' que o aceite publico de proposta grava) continua valido. A decisao final
+    // usa a leitura dentro da tx.
+    if (body.stage !== undefined && body.stage !== current.stage && !STAGE_KEYS.has(body.stage)) {
       return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
     }
 
@@ -2647,6 +2650,7 @@ export function createAdminRouter(db) {
       let nextStage = fresco.stage;
       let nextStageHistory = fresco.stage_history_json;
       if (body.stage !== undefined && body.stage !== fresco.stage) {
+        if (!STAGE_KEYS.has(body.stage)) return { invalidStage: true };
         nextStage = body.stage;
         nextStageHistory = appendStageHistory(fresco.stage_history_json, {
           from: fresco.stage,
@@ -2699,6 +2703,9 @@ export function createAdminRouter(db) {
         clinic.id,]);
       return null;
     });
+    if (clash?.invalidStage) {
+      return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
+    }
     if (clash) {
       return res.status(409).json({
         error: `Este telefone ja pertence ao paciente ${clash.name}.`,
