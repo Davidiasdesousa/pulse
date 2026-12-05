@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PATTERN = /\bdb\.(prepare|exec)\(/g;
+const PATTERN = /\bdb\s*\.\s*(prepare|exec)\s*\(/g;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function walk(dir, base, out) {

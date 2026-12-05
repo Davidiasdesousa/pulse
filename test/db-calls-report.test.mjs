@@ -17,3 +17,16 @@ test('conta chamadas legadas por arquivo', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('conta chamadas quebradas em varias linhas apenas no receiver db', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dbcalls-'));
+  try {
+    writeFileSync(
+      join(dir, 'm.mjs'),
+      'const r = db\n    .prepare("x");\nconst s = susDb\n  .prepare("y");\n',
+    );
+    assert.deepEqual(countLegacyCalls(dir), { 'm.mjs': 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
