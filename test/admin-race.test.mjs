@@ -16,10 +16,23 @@ let db;
 let base;
 let headers;
 let prof;
+let bruto;
+const gatilhos = [];
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a rechecagem dentro de db.tx, todas as escritas passariam.
-  const lento = comLatencia(wrapSqlite(openDatabase(path.join(tmpDir, "admin.sqlite"))));
+  bruto = wrapSqlite(openDatabase(path.join(tmpDir, "admin.sqlite")));
+  const lentoBase = comLatencia(bruto);
+  // Gatilho: logo depois da leitura `current` de uma rota (fora da tx), roda uma escrita concorrente.
+  const lento = {
+    ...lentoBase,
+    one: async (s, p) => {
+      const r = await lentoBase.one(s, p);
+      const i = gatilhos.findIndex((g) => g.re.test(s) && p && p[0] === g.id);
+      if (i >= 0) await gatilhos.splice(i, 1)[0].fn();
+      return r;
+    },
+  };
   const created = await createApp({
     db: lento,
     autoSeed: true,
@@ -184,4 +197,52 @@ test("admin: PATCH da ficha sem etapa não desfaz a etapa mudada em paralelo (PO
   assert.equal(row.notes, "so a ficha");
   assert.equal(row.stage, "confirmado", "a etapa nova sobrevive ao PATCH");
   assert.match(row.stage_history_json, /em paralelo/);
+});
+
+const aposLeitura = (re, id, fn) => gatilhos.push({ re, id, fn });
+
+test("admin: PATCH só do título da proposta não desfaz o aceite público em paralelo", async () => {
+  const rp = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: "Proposta Corrida", phone: "11977123411" }) });
+  const pid = (await rp.json()).patient.id;
+  const rc = await fetch(`${base}/api/admin/patients/${pid}/proposals`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "Plano corrida", totalCents: 100000, depositCents: 0, items: [{ name: "Item", qty: 1, unitCents: 100000 }] }),
+  });
+  assert.equal(rc.status, 201, JSON.stringify(await rc.clone().json()));
+  const prop = (await rc.json()).proposal;
+  aposLeitura(/FROM proposals WHERE id = \? AND clinic_id/, prop.id, () => bruto.run("UPDATE proposals SET status = 'accepted', accepted_at = ? WHERE id = ?", [new Date().toISOString(), prop.id]));
+  const patch = fetch(`${base}/api/admin/proposals/${prop.id}`, { method: "PATCH", headers, body: JSON.stringify({ title: "Plano corrida 2" }) });
+  assert.equal((await patch).status, 200);
+  const row = await db.one("SELECT title, status, accepted_at FROM proposals WHERE id = ?", [prop.id]);
+  assert.equal(row.title, "Plano corrida 2");
+  assert.equal(row.status, "accepted", "o aceite sobrevive ao PATCH do título");
+  assert.ok(row.accepted_at);
+});
+
+test("admin: PATCH só das notas do agendamento não desfaz o cancelamento em paralelo", async () => {
+  const r = await fetch(`${base}/api/admin/appointments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ professionalId: prof.id, startsAt: "2031-03-13T09:00:00-03:00", durationMin: 30, patientName: "Cancel Corrida", patientPhone: "11922223333" }),
+  });
+  assert.equal(r.status, 201);
+  const id = (await r.json()).appointment.id;
+  aposLeitura(/FROM appointments WHERE id = \? AND clinic_id/, id, () => bruto.run("UPDATE appointments SET status = 'cancelled' WHERE id = ?", [id]));
+  const patch = fetch(`${base}/api/admin/appointments/${id}`, { method: "PATCH", headers, body: JSON.stringify({ notes: "so notas" }) });
+  assert.equal((await patch).status, 200);
+  const row = await db.one("SELECT status, notes FROM appointments WHERE id = ?", [id]);
+  assert.equal(row.notes, "so notas");
+  assert.equal(row.status, "cancelled", "o cancelamento sobrevive ao PATCH das notas");
+});
+
+test("admin: PATCH só das notas da ficha não perde as alergias gravadas em paralelo", async () => {
+  const r = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: "Alergia Corrida", phone: "11977123421" }) });
+  const id = (await r.json()).patient.id;
+  aposLeitura(/FROM patients WHERE id = \? AND clinic_id/, id, () => bruto.run("UPDATE patients SET allergies = 'dipirona' WHERE id = ?", [id]));
+  const patch = fetch(`${base}/api/admin/patients/${id}`, { method: "PATCH", headers, body: JSON.stringify({ notes: "so notas" }) });
+  assert.equal((await patch).status, 200);
+  const row = await db.one("SELECT allergies, notes FROM patients WHERE id = ?", [id]);
+  assert.equal(row.notes, "so notas");
+  assert.equal(row.allergies, "dipirona");
 });

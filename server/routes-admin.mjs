@@ -1705,43 +1705,55 @@ export function createAdminRouter(db) {
       }
     }
 
-    let nextStatus = current.status;
-    if (body.status !== undefined) {
-      if (!APPOINTMENT_STATUSES.has(body.status)) {
-        return res.status(400).json({ error: "Status de agendamento invalido.", code: "INVALID_STATUS" });
-      }
-      nextStatus = body.status;
+    if (body.status !== undefined && !APPOINTMENT_STATUSES.has(body.status)) {
+      return res.status(400).json({ error: "Status de agendamento invalido.", code: "INVALID_STATUS" });
     }
 
     const nowIso = new Date().toISOString();
-    const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : current.title;
-    const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : current.notes;
-    const nextComplaint =
-      body.chiefComplaint !== undefined
-        ? String(body.chiefComplaint).trim().slice(0, 400)
-        : current.chief_complaint;
-    const nextPriceCents =
-      body.priceCents !== undefined ? Math.max(0, Number(body.priceCents)) : current.price_cents;
-    const nextDepositCents =
-      body.depositCents !== undefined ? Math.max(0, Number(body.depositCents)) : current.deposit_cents;
-    const nextCalledRoom =
-      body.calledRoom !== undefined ? String(body.calledRoom).trim().slice(0, 80) : current.called_room;
+    const timeInBody =
+      Boolean(body.professionalId) || Boolean(body.startsAt) || Boolean(body.date && body.time) ||
+      body.durationMin !== undefined || body.endsAt !== undefined;
 
-    const confirmedAt =
-      nextStatus === "confirmed" && !current.confirmed_at ? nowIso : current.confirmed_at;
-    const checkedInAt =
-      nextStatus === "waiting" && !current.checked_in_at ? nowIso : current.checked_in_at;
-    const calledAt = nextStatus === "called" && !current.called_at ? nowIso : current.called_at;
-
+    let statusAntes = current.status;
+    let statusDepois = current.status;
     // Rechecagem de conflito na mesma transacao da escrita (D20).
     const conflito = await db.tx(async (tx) => {
-      if (timeChanged && !body.allowOverlap) {
+      // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx (ex.: cancelamento
+      // publico concorrente nao e desfeito por uma edicao de horario/notas).
+      const fresh = (await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      const nextStatus = body.status !== undefined ? body.status : fresh.status;
+      statusAntes = fresh.status;
+      statusDepois = nextStatus;
+      const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : fresh.title;
+      const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : fresh.notes;
+      const nextComplaint =
+        body.chiefComplaint !== undefined
+          ? String(body.chiefComplaint).trim().slice(0, 400)
+          : fresh.chief_complaint;
+      const nextPriceCents =
+        body.priceCents !== undefined ? Math.max(0, Number(body.priceCents)) : fresh.price_cents;
+      const nextDepositCents =
+        body.depositCents !== undefined ? Math.max(0, Number(body.depositCents)) : fresh.deposit_cents;
+      const nextCalledRoom =
+        body.calledRoom !== undefined ? String(body.calledRoom).trim().slice(0, 80) : fresh.called_room;
+      const confirmedAt =
+        nextStatus === "confirmed" && !fresh.confirmed_at ? nowIso : fresh.confirmed_at;
+      const checkedInAt =
+        nextStatus === "waiting" && !fresh.checked_in_at ? nowIso : fresh.checked_in_at;
+      const calledAt = nextStatus === "called" && !fresh.called_at ? nowIso : fresh.called_at;
+      const profId = timeInBody ? nextProfessionalId : fresh.professional_id;
+      const startsIso = timeInBody ? nextStartsIso : fresh.starts_at;
+      const endsIso = timeInBody ? nextEndsIso : fresh.ends_at;
+      const durMin = timeInBody ? nextDurationMin : fresh.duration_min;
+      const timeChangedFresh =
+        startsIso !== fresh.starts_at || endsIso !== fresh.ends_at || profId !== fresh.professional_id;
+      if (timeChangedFresh && !body.allowOverlap) {
         const recheck = await findAppointmentConflict(
           tx,
           clinic.id,
-          nextProfessionalId,
-          nextStartsIso,
-          nextEndsIso,
+          profId,
+          startsIso,
+          endsIso,
           current.id,
         );
         if (recheck.conflict) return recheck.conflict;
@@ -1765,11 +1777,11 @@ export function createAdminRouter(db) {
           notes = ?,
           updated_at = ?
         WHERE id = ? AND clinic_id = ?
-      `, [nextProfessionalId,
+      `, [profId,
         nextTitle,
-        nextStartsIso,
-        nextEndsIso,
-        nextDurationMin,
+        startsIso,
+        endsIso,
+        durMin,
         nextStatus,
         nextPriceCents,
         nextDepositCents,
@@ -1785,7 +1797,7 @@ export function createAdminRouter(db) {
 
       if (current.patient_id) {
         if (nextStatus === "completed") {
-          await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [nextStartsIso,
+          await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [startsIso,
             nowIso,
             current.patient_id,]);
           await promotePatientStage(
@@ -1835,8 +1847,8 @@ export function createAdminRouter(db) {
     const formatted = formatAppointmentRow(updatedRow, baseOrigin, clinic.name);
 
     const eventName =
-      nextStatus !== current.status && ["completed", "cancelled", "no_show"].includes(nextStatus)
-        ? `appointment.${nextStatus}`
+      statusDepois !== statusAntes && ["completed", "cancelled", "no_show"].includes(statusDepois)
+        ? `appointment.${statusDepois}`
         : "appointment.updated";
     void dispatchWebhookEvent(db, clinic.id, eventName, {
       appointmentId: formatted.id,
@@ -2612,13 +2624,14 @@ export function createAdminRouter(db) {
 
     // Rechecagem do telefone na mesma transacao do UPDATE (D20): dois PATCH simultaneos.
     const clash = await db.tx(async (tx) => {
-      if (nextPhone !== current.phone) {
-        const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, nextPhone, current.id]);
+      // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx: uma escrita concorrente
+      // (POST /patients/:id/stage, triagem publica) nao e sobrescrita por um PATCH que nao a pediu.
+      const fresco = (await tx.one("SELECT * FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      const phoneFinal = body.phone !== undefined ? nextPhone : fresco.phone;
+      if (phoneFinal !== fresco.phone) {
+        const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, phoneFinal, current.id]);
         if (c) return c;
       }
-      // Etapa e historico saem da leitura DENTRO da tx: uma mudanca de etapa concorrente
-      // (POST /patients/:id/stage) nao e sobrescrita por um PATCH que nao pediu etapa.
-      const fresco = (await tx.one("SELECT stage, stage_history_json FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
       let nextStage = fresco.stage;
       let nextStageHistory = fresco.stage_history_json;
       if (body.stage !== undefined && body.stage !== fresco.stage) {
@@ -2650,25 +2663,25 @@ export function createAdminRouter(db) {
           notes = ?,
           updated_at = ?
         WHERE id = ? AND clinic_id = ?
-      `, [nextName,
-        nextPhone,
-        body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 140) : current.email,
-        body.cpf !== undefined ? String(body.cpf).replace(/\D/g, "").slice(0, 14) : current.cpf,
-        body.birthDate !== undefined ? String(body.birthDate).trim().slice(0, 20) : current.birth_date,
+      `, [body.name !== undefined ? nextName : fresco.name,
+        phoneFinal,
+        body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 140) : fresco.email,
+        body.cpf !== undefined ? String(body.cpf).replace(/\D/g, "").slice(0, 14) : fresco.cpf,
+        body.birthDate !== undefined ? String(body.birthDate).trim().slice(0, 20) : fresco.birth_date,
         nextStage,
         body.estimatedValueCents !== undefined
           ? Math.max(0, Number(body.estimatedValueCents))
-          : current.estimated_value_cents,
-        body.source !== undefined ? String(body.source).trim().slice(0, 60) : current.source,
-        body.allergies !== undefined ? String(body.allergies).trim().slice(0, 400) : current.allergies,
-        body.medications !== undefined ? String(body.medications).trim().slice(0, 400) : current.medications,
-        body.bloodType !== undefined ? String(body.bloodType).trim().slice(0, 10) : current.blood_type,
+          : fresco.estimated_value_cents,
+        body.source !== undefined ? String(body.source).trim().slice(0, 60) : fresco.source,
+        body.allergies !== undefined ? String(body.allergies).trim().slice(0, 400) : fresco.allergies,
+        body.medications !== undefined ? String(body.medications).trim().slice(0, 400) : fresco.medications,
+        body.bloodType !== undefined ? String(body.bloodType).trim().slice(0, 10) : fresco.blood_type,
         body.chiefComplaint !== undefined
           ? String(body.chiefComplaint).trim().slice(0, 500)
-          : current.chief_complaint,
-        nextTagsJson,
+          : fresco.chief_complaint,
+        body.tags !== undefined ? nextTagsJson : fresco.tags_json,
         nextStageHistory,
-        body.notes !== undefined ? String(body.notes).trim().slice(0, 2000) : current.notes,
+        body.notes !== undefined ? String(body.notes).trim().slice(0, 2000) : fresco.notes,
         nowIso,
         current.id,
         clinic.id,]);
@@ -3248,19 +3261,17 @@ export function createAdminRouter(db) {
       return res.status(404).json({ error: "Proposta nao encontrada.", code: "NOT_FOUND" });
     }
 
-    let nextStatus = current.status;
-    if (body.status !== undefined) {
-      if (!PROPOSAL_STATUSES.has(body.status)) {
-        return res.status(400).json({ error: "Status de proposta invalido.", code: "INVALID_STATUS" });
-      }
-      nextStatus = body.status;
+    if (body.status !== undefined && !PROPOSAL_STATUSES.has(body.status)) {
+      return res.status(400).json({ error: "Status de proposta invalido.", code: "INVALID_STATUS" });
     }
 
     const nowIso = new Date().toISOString();
 
     // Estado relido dentro da tx: so quem muda de fato para "accepted" dispara o webhook.
     const aceitoAgora = await db.tx(async (tx) => {
-      const fresh = (await tx.one("SELECT status, sent_at, accepted_at FROM proposals WHERE id = ?", [current.id])) || current;
+      // Campos que o corpo nao definiu vem da leitura dentro da tx (aceite publico concorrente).
+      const fresh = (await tx.one("SELECT * FROM proposals WHERE id = ?", [current.id])) || current;
+      const nextStatus = body.status !== undefined ? body.status : fresh.status;
       const sentAt = nextStatus === "sent" && !fresh.sent_at ? nowIso : fresh.sent_at;
       const acceptedAt = nextStatus === "accepted" && !fresh.accepted_at ? nowIso : fresh.accepted_at;
       const virouAceita = nextStatus === "accepted" && fresh.status !== "accepted";
@@ -3275,12 +3286,12 @@ export function createAdminRouter(db) {
           valid_until = ?,
           updated_at = ?
         WHERE id = ?
-      `, [body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
-        body.summary !== undefined ? String(body.summary).trim().slice(0, 1000) : current.summary,
+      `, [body.title !== undefined ? String(body.title).trim().slice(0, 180) : fresh.title,
+        body.summary !== undefined ? String(body.summary).trim().slice(0, 1000) : fresh.summary,
         nextStatus,
         sentAt,
         acceptedAt,
-        body.validUntil !== undefined ? String(body.validUntil).trim().slice(0, 10) : current.valid_until,
+        body.validUntil !== undefined ? String(body.validUntil).trim().slice(0, 10) : fresh.valid_until,
         nowIso,
         current.id,]);
 
