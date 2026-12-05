@@ -101,13 +101,13 @@ Transformar este fork do Pulso num SaaS hospedado e vendido por assinatura **com
  * @property {(sql: string, params?: any[]) => Promise<Row[]>} all
  * @property {(sql: string, params?: any[]) => Promise<{changes: number}>} run
  * @property {(sql: string) => Promise<void>} script      // vários comandos, sem parâmetros
- * @property {<T>(fn: (tx: Db) => Promise<T>) => Promise<T>} tx  // tx aninhada lança erro
+ * @property {<T>(fn: (tx: Db) => Promise<T>) => Promise<T>} tx  // tx aninhada = SAVEPOINT
  * @property {() => Promise<void>} close
  */
 ```
 
 - `wrapSqlite(raw: DatabaseSync): Db` no M1. Enquanto o M1 durar, ele também expõe `prepare`/`exec` síncronos (passthrough legado), que somem na tarefa M1-T9. Uma trava assíncrona garante que, com uma `tx` aberta, as consultas de fora dela esperam.
-- **Semântica de transação (vale para os dois adaptadores):** dentro do callback de `tx`, chamadas ao `db` **externo** feitas no mesmo contexto assíncrono (`AsyncLocalStorage`) **entram na transação**. Assim, helpers que recebem `db` funcionam dentro de transações sem deadlock. Chamadas de outros contextos (outras requisições) esperam (SQLite) ou usam outra conexão do pool (Postgres). `db.tx` dentro de uma `tx` lança `tx aninhada nao suportada`.
+- **Semântica de transação (vale para os dois adaptadores):** dentro do callback de `tx`, chamadas ao `db` **externo** feitas no mesmo contexto assíncrono (`AsyncLocalStorage`) **entram na transação**. Assim, helpers que recebem `db` funcionam dentro de transações sem deadlock. Chamadas de outros contextos (outras requisições) esperam (SQLite) ou usam outra conexão do pool (Postgres). `tx` aninhada (`tx.tx(fn)` ou `db.tx(fn)` dentro de uma tx aberta) vira `SAVEPOINT sp_n`: `fn` resolve → `RELEASE`; `fn` lança → `ROLLBACK TO` + `RELEASE` e relança, e a tx pai segue utilizável. `fn` recebe um handle próprio, válido só enquanto o savepoint está aberto (depois, `tx ja encerrada`); o `db` externo dentro de `fn` entra no savepoint. Irmãos concorrentes no mesmo pai são serializados (FIFO por pai), e o savepoint novo aninha sob o contexto ativo mais interno do contexto assíncrono (sem deadlock). Vale também para o adaptador Postgres.
 - `createPgDb(url: string): Db` no M2. Usa pool, traduz `?` para `$n` (ignorando `?` dentro de aspas simples), converte `int8` e `numeric` em `Number` e faz cada `tx` num client dedicado.
 
 ### 4.2 Processos

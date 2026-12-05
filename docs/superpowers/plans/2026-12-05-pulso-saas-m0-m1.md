@@ -134,7 +134,7 @@ npm test                                                              # esperado
 - Criar: `server/data/db.mjs` e `test/data-db.test.mjs`
 
 **Interfaces:**
-- Produz: `wrapSqlite(raw: DatabaseSync): Db & { raw: DatabaseSync, prepare: Function, exec: Function }`, com o typedef `Db` da spec §4.1 e `dialect: 'sqlite'`. `prepare`/`exec` são o repasse legado temporário (some na M1-T9). Uma `tx` aninhada lança `Error("tx aninhada nao suportada")`.
+- Produz: `wrapSqlite(raw: DatabaseSync): Db & { raw: DatabaseSync, prepare: Function, exec: Function }`, com o typedef `Db` da spec §4.1 e `dialect: 'sqlite'`. `prepare`/`exec` são o repasse legado temporário (some na M1-T9). Uma `tx` aninhada lança `Error("tx aninhada nao suportada")` (substituído na M1-T1b: savepoint).
 
 - [ ] **Passo 1:** escrever `test/data-db.test.mjs` com um banco `:memory:` e `CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`:
   - `"one devolve undefined sem linha"`: `assert.equal(await db.one("SELECT * FROM t WHERE id = ?", [1]), undefined)`
@@ -143,7 +143,7 @@ npm test                                                              # esperado
   - `"tx confirma"`: depois de `tx` com 2 inserts, `COUNT(*) === 2`
   - `"tx desfaz ao lançar"`: `tx` com insert e depois `throw new Error("x")`; o `await` rejeita com `"x"` e `COUNT(*) === 0`
   - `"consulta de fora espera a tx"`: abrir `tx` que insere `"dentro"`, espera 50 ms e lança erro. Ao mesmo tempo, `db.run(INSERT "fora")`. Depois de tudo, as linhas são exatamente `["fora"]` (a de fora não foi desfeita)
-  - `"tx aninhada lança"`: `db.tx(tx => tx.tx(...))` rejeita com `/aninhada/`
+  - `"tx aninhada lança"`: `db.tx(tx => tx.tx(...))` rejeita com `/aninhada/` (substituído na M1-T1b: savepoint)
   - `"repasse legado funciona"`: `db.prepare("SELECT 1 AS x").get().x === 1`
 - [ ] **Passo 2:** `npm run test:unit`. Esperado: FAIL, porque o módulo não existe.
 - [ ] **Passo 3:** implementar. A trava é uma fila de Promises: `one/all/run/script` fora de tx esperam `txLock`, e o handle `tx` passado ao callback não espera.
