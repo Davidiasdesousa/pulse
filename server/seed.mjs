@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { getDb, hashPassword, hashSecret, openDatabase } from "./db.mjs";
 import { generatePixPayload } from "./pix.mjs";
+import { wrapSqlite } from "./data/db.mjs";
 
 const DEFAULT_HOURS = {
   0: { enabled: false, start: "08:00", end: "12:00", lunchStart: "", lunchEnd: "" },
@@ -71,9 +72,13 @@ function buildPix(clinic, amountCents, txid, description) {
  * e despesas fixas, crescendo devagar mês a mês. Serve para o Financeiro ter
  * gráfico de verdade. Só roda se a clínica existe e ainda não tem esse histórico.
  */
-export function seedHistoricoFinanceiro(db, now = new Date()) {
-  if (!db.prepare("SELECT 1 FROM clinics WHERE id = 'cli_helena'").get()) return 0;
-  if (db.prepare("SELECT 1 FROM transactions WHERE id LIKE 'tx_hist_%' LIMIT 1").get()) return 0;
+export async function seedHistoricoFinanceiro(db, now = new Date()) {
+  return db.tx((tx) => inserirHistoricoFinanceiro(tx, now));
+}
+
+async function inserirHistoricoFinanceiro(tx, now) {
+  if (!await tx.one("SELECT 1 FROM clinics WHERE id = 'cli_helena'")) return 0;
+  if (await tx.one("SELECT 1 FROM transactions WHERE id LIKE 'tx_hist_%' LIMIT 1")) return 0;
   let seed = 42;
   const rnd = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -82,7 +87,7 @@ export function seedHistoricoFinanceiro(db, now = new Date()) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
-  const pats = db.prepare("SELECT id, name FROM patients WHERE clinic_id = 'cli_helena'").all();
+  const pats = await tx.all("SELECT id, name FROM patients WHERE clinic_id = 'cli_helena'");
   const profs = ["prof_helena", "prof_rafael", "prof_camila"];
   const servicos = [
     ["Consulta Clínica Completa", 42000],
@@ -94,10 +99,10 @@ export function seedHistoricoFinanceiro(db, now = new Date()) {
   ];
   const metodos = ["pix", "pix", "pix", "pix", "cartao_credito", "cartao_credito", "cartao_debito", "dinheiro"];
   const { y, m, d } = getSaoPauloDateParts(now);
-  const ins = db.prepare(`
+  const ins = `
     INSERT INTO transactions (id, clinic_id, patient_id, professional_id, type, category, description, amount_cents, method, status, due_date, paid_at, created_at)
     VALUES (?, 'cli_helena', ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)
-  `);
+  `;
   let n = 0;
   const pad = (x) => String(x).padStart(2, "0");
   for (let k = 11; k >= 0; k -= 1) {
@@ -115,7 +120,7 @@ export function seedHistoricoFinanceiro(db, now = new Date()) {
       const dia = 1 + Math.floor(rnd() * ultimoDia);
       const at = quando(dia, 8 + Math.floor(rnd() * 10));
       n += 1;
-      ins.run(`tx_hist_${yy}${mm}_${i}`, p.id, pick(profs), "income", "consulta", `${nome} (${p.name})`, preco, pick(metodos), at.slice(0, 10), at, at);
+      await tx.run(ins, [`tx_hist_${yy}${mm}_${i}`, p.id, pick(profs), "income", "consulta", `${nome} (${p.name})`, preco, pick(metodos), at.slice(0, 10), at, at]);
     }
     if (k === 0) continue;
     // Despesas do mês.
@@ -126,27 +131,26 @@ export function seedHistoricoFinanceiro(db, now = new Date()) {
       ["software", "Sistemas, internet e telefone", 38000, "cartao_credito", 10],
     ];
     if (k % 2 === 0) desp.push(["marketing", "Google Ads · Campanha Check-up", 90000 + Math.round(rnd() * 40000), "cartao_credito", 15]);
-    desp.forEach(([cat, desc, valor, met, dia], i) => {
+    for (const [i, [cat, desc, valor, met, dia]] of desp.entries()) {
       const at = quando(dia, 9);
       n += 1;
-      ins.run(`tx_hist_${yy}${mm}_d${i}`, null, null, "expense", cat, desc, valor, met, at.slice(0, 10), at, at);
-    });
+      await tx.run(ins, [`tx_hist_${yy}${mm}_d${i}`, null, null, "expense", cat, desc, valor, met, at.slice(0, 10), at, at]);
+    }
   }
   return n;
 }
 
-export function seedDatabase(db, { force = false, now = new Date(), withDemoUser = true } = {}) {
-  const existing = db.prepare("SELECT COUNT(*) AS total FROM clinics").get();
+export async function seedDatabase(db, { force = false, now = new Date(), withDemoUser = true } = {}) {
+  const existing = await db.one("SELECT COUNT(*) AS total FROM clinics");
   if (!force && existing && existing.total > 0) {
     return { seeded: false, reason: "already_populated" };
   }
 
   const nowIso = now.toISOString();
 
-  db.exec("BEGIN");
-  try {
+  return await db.tx(async (tx) => {
     if (force) {
-      db.exec(`
+      await tx.script(`
         DELETE FROM webhook_logs;
         DELETE FROM webhooks;
         DELETE FROM recovery_actions;
@@ -311,7 +315,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertClinic = db.prepare(`
+    const insertClinic = `
       INSERT INTO clinics (
         id, slug, name, specialty, tagline, hero_headline, hero_subheadline,
         palette, primary_color, phone, whatsapp, email, address, city, state,
@@ -323,18 +327,18 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
-    `);
+    `;
 
     for (const c of clinics) {
-      insertClinic.run(
+      await tx.run(insertClinic, [
         c.id, c.slug, c.name, c.specialty, c.tagline, c.hero_headline, c.hero_subheadline,
         c.palette, c.primary_color, c.phone, c.whatsapp, c.email, c.address, c.city, c.state,
         c.maps_url, c.google_rating, c.google_reviews_count, c.pix_key, c.pix_key_type,
         c.pix_merchant_name, c.pix_merchant_city, c.deposit_policy, c.deposit_required,
         c.avg_ticket_cents, c.opening_hours_json, c.opening_hours_label, c.hero_image,
         c.gallery_json, c.testimonials_json, c.faqs_json, c.tv_notice, c.is_demo,
-        nowIso, nowIso,
-      );
+        nowIso, nowIso
+]);
     }
 
     const clinicMap = Object.fromEntries(clinics.map((c) => [c.id, c]));
@@ -342,22 +346,20 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
     // Usuario de DEMONSTRACAO (admin@pulso.clinic / pulso2026). So existe quando o modo
     // demo esta ligado; em producao o dono real e criado pela tela de instalacao.
     if (withDemoUser) {
-      db.prepare(`
+      await tx.run(`
         INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `).run(
+      `, [
         "usr_admin",
         "Dra. Helena Vilar",
         "admin@pulso.clinic",
         hashPassword("pulso2026"),
         "owner",
         "cli_helena",
-        nowIso,
-      );
-      const memberInsert = db.prepare(
-        "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)",
-      );
-      for (const c of clinics) memberInsert.run("usr_admin", c.id, nowIso);
+        nowIso
+]);
+      const memberInsert = "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)";
+      for (const c of clinics) await tx.run(memberInsert, ["usr_admin", c.id, nowIso]);
     }
 
     const professionals = [
@@ -423,23 +425,23 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertProf = db.prepare(`
+    const insertProf = `
       INSERT INTO professionals (
         id, clinic_id, name, role, registry, bio, avatar_url, room_name,
         commission_pct, slot_interval_min, schedule_json, active, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `);
+    `;
 
     for (const p of professionals) {
-      insertProf.run(
+      await tx.run(insertProf, [
         p.id, p.clinic_id, p.name, p.role, p.registry, p.bio, p.avatar_url,
-        p.room_name, p.commission_pct, p.slot_interval_min, JSON.stringify(DEFAULT_HOURS), nowIso,
-      );
+        p.room_name, p.commission_pct, p.slot_interval_min, JSON.stringify(DEFAULT_HOURS), nowIso
+]);
     }
 
     // A dona da demonstracao tambem atende: gestao + consultorio, ligada ao cadastro dela na agenda.
     if (withDemoUser) {
-      db.prepare("UPDATE clinic_members SET accesses = 'gestao,profissional', professional_id = 'prof_helena' WHERE user_id = 'usr_admin' AND clinic_id = 'cli_helena'").run();
+      await tx.run("UPDATE clinic_members SET accesses = 'gestao,profissional', professional_id = 'prof_helena' WHERE user_id = 'usr_admin' AND clinic_id = 'cli_helena'");
     }
 
     const services = [
@@ -588,18 +590,18 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertService = db.prepare(`
+    const insertService = `
       INSERT INTO services (
         id, clinic_id, name, category, description, duration_min,
         price_cents, deposit_cents, return_cycle_days, featured, active, sort_order, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `);
+    `;
 
     for (const s of services) {
-      insertService.run(
+      await tx.run(insertService, [
         s.id, s.clinic_id, s.name, s.category, s.description, s.duration_min,
-        s.price_cents, s.deposit_cents, s.return_cycle_days, s.featured, s.sort_order, nowIso,
-      );
+        s.price_cents, s.deposit_cents, s.return_cycle_days, s.featured, s.sort_order, nowIso
+]);
     }
 
     const patients = [
@@ -1005,7 +1007,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertPatient = db.prepare(`
+    const insertPatient = `
       INSERT INTO patients (
         id, clinic_id, name, phone, email, cpf, birth_date, stage,
         estimated_value_cents, source, utm_source, utm_campaign,
@@ -1013,7 +1015,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
         triage_json, tags_json, stage_history_json, notes, last_visit_at,
         created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
     for (const p of patients) {
       const created = makeDateOffset(-p.created_days_ago, 10, 0, now);
@@ -1027,12 +1029,12 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
             ? ["Alerta Alergia"]
             : ["Site Direto"],
       );
-      insertPatient.run(
+      await tx.run(insertPatient, [
         p.id, p.clinic_id, p.name, p.phone, p.email, p.cpf, p.birth_date, p.stage,
         p.estimated_value_cents, p.source, p.utm_source, p.utm_campaign,
         p.allergies, p.medications, p.blood_type, p.chief_complaint,
-        JSON.stringify({}), tags, history, "", p.last_visit_at, created, nowIso,
-      );
+        JSON.stringify({}), tags, history, "", p.last_visit_at, created, nowIso
+]);
     }
 
     const serviceMap = Object.fromEntries(services.map((s) => [s.id, s]));
@@ -1332,7 +1334,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertAppointment = db.prepare(`
+    const insertAppointment = `
       INSERT INTO appointments (
         id, clinic_id, patient_id, professional_id, service_id, kind, title,
         starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
@@ -1343,7 +1345,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
-    `);
+    `;
 
     for (const a of appointmentSpecs) {
       const clinic = clinicMap[a.clinic_id];
@@ -1376,7 +1378,7 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
         : null;
       const triageCompletedAt = a.triage_done ? makeDateOffset(a.dayOffset - 1, 18, 10, now) : null;
 
-      insertAppointment.run(
+      await tx.run(insertAppointment, [
         a.id,
         a.clinic_id,
         a.patient_id,
@@ -1405,8 +1407,8 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
         "site",
         "",
         makeDateOffset(a.dayOffset - 2, 11, 0, now),
-        nowIso,
-      );
+        nowIso
+]);
     }
 
     const clinicalNotes = [
@@ -1476,19 +1478,19 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertNote = db.prepare(`
+    const insertNote = `
       INSERT INTO clinical_notes (
         id, clinic_id, patient_id, appointment_id, professional_id, author_name,
         note_type, title, subjective, objective, assessment, plan, content, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
     for (const n of clinicalNotes) {
-      insertNote.run(
+      await tx.run(insertNote, [
         n.id, n.clinic_id, n.patient_id, n.appointment_id, n.professional_id,
         n.author_name, n.note_type, n.title, n.subjective, n.objective,
-        n.assessment, n.plan, n.content, makeDateOffset(n.dayOffset, 11, 30, now),
-      );
+        n.assessment, n.plan, n.content, makeDateOffset(n.dayOffset, 11, 30, now)
+]);
     }
 
     const proposalSpecs = [
@@ -1592,14 +1594,14 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       },
     ];
 
-    const insertProposal = db.prepare(`
+    const insertProposal = `
       INSERT INTO proposals (
         id, clinic_id, patient_id, professional_id, token, title, summary,
         items_json, total_cents, discount_cents, final_cents, deposit_cents,
         installments_label, guarantee_text, status, pix_txid, pix_payload,
         valid_until, sent_at, viewed_at, accepted_at, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
     for (const pr of proposalSpecs) {
       const clinic = clinicMap[pr.clinic_id];
@@ -1614,13 +1616,13 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       const acceptedAt = pr.accepted_days_ago != null ? makeDateOffset(-pr.accepted_days_ago, 10, 40, now) : null;
       const validUntil = makeDateOnly(10, now);
 
-      insertProposal.run(
+      await tx.run(insertProposal, [
         pr.id, pr.clinic_id, pr.patient_id, pr.professional_id, pr.token,
         pr.title, pr.summary, JSON.stringify(pr.items),
         pr.total_cents, pr.discount_cents, pr.final_cents, pr.deposit_cents,
         pr.installments_label, pr.guarantee_text, pr.status, pix.txid, pix.payload,
-        validUntil, sentAt, viewedAt, acceptedAt, sentAt, nowIso,
-      );
+        validUntil, sentAt, viewedAt, acceptedAt, sentAt, nowIso
+]);
     }
 
     const txSpecs = [
@@ -1645,13 +1647,13 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       { id: "tx_od_03", clinic_id: "cli_odontoprime", patient_id: "pat_od_04", appointment_id: "apt_od_03", proposal_id: null, professional_id: "prof_larissa", type: "income", category: "sinal_pix", description: "Sinal Pix Pendente · Profilaxia (Larissa Ribas)", amount_cents: 9000, method: "pix", status: "pending", dayOffset: 0 },
     ];
 
-    const insertTx = db.prepare(`
+    const insertTx = `
       INSERT INTO transactions (
         id, clinic_id, patient_id, appointment_id, proposal_id, professional_id,
         type, category, description, amount_cents, method, status,
         pix_txid, pix_payload, due_date, paid_at, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
     for (const t of txSpecs) {
       const clinic = clinicMap[t.clinic_id];
@@ -1661,54 +1663,54 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
           : { txid: "", payload: "" };
       const dueDate = makeDateOnly(t.dayOffset, now);
       const paidAt = t.status === "paid" ? makeDateOffset(t.dayOffset, 12, 15, now) : null;
-      insertTx.run(
+      await tx.run(insertTx, [
         t.id, t.clinic_id, t.patient_id, t.appointment_id, t.proposal_id, t.professional_id,
         t.type, t.category, t.description, t.amount_cents, t.method, t.status,
-        pix.txid, pix.payload, dueDate, paidAt, makeDateOffset(t.dayOffset - 1, 10, 0, now),
-      );
+        pix.txid, pix.payload, dueDate, paidAt, makeDateOffset(t.dayOffset - 1, 10, 0, now)
+]);
     }
 
-    seedHistoricoFinanceiro(db, now);
+    await seedHistoricoFinanceiro(tx, now);
 
-    const insertRecovery = db.prepare(`
+    const insertRecovery = `
       INSERT INTO recovery_actions (
         id, clinic_id, patient_id, appointment_id, proposal_id, queue_type, status,
         potential_cents, recovered_cents, script_used, channel, notes, created_at, resolved_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
-    insertRecovery.run(
+    await tx.run(insertRecovery, [
       "rec_01", "cli_helena", "pat_02", null, "prop_03", "stalled_proposal", "recovered",
       240000, 240000, "Resgate de Proposta · Garantia de Retorno", "whatsapp",
       "Paciente fechou plano cardiológico semestral após envio do link direto com Pix.",
-      makeDateOffset(-11, 16, 0, now), makeDateOffset(-10, 10, 40, now),
-    );
-    insertRecovery.run(
+      makeDateOffset(-11, 16, 0, now), makeDateOffset(-10, 10, 40, now)
+]);
+    await tx.run(insertRecovery, [
       "rec_02", "cli_helena", "pat_01", "apt_today_02", null, "anti_noshow", "recovered",
       68000, 68000, "Confirmação 1-Clique + Sinal Pix", "whatsapp",
       "Confirmou presença e quitou sinal de R$ 150 em 4 minutos.",
-      makeDateOffset(-1, 14, 0, now), makeDateOffset(-1, 14, 20, now),
-    );
+      makeDateOffset(-1, 14, 0, now), makeDateOffset(-1, 14, 20, now)
+]);
 
-    db.prepare(`
+    await tx.run(`
       INSERT INTO webhooks (id, clinic_id, name, url, secret, events_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-    `).run(
+    `, [
       "whk_zapflow_demo",
       "cli_helena",
       "ZapFlow · Confirmação WhatsApp Automática",
       "http://127.0.0.1:3000/api/webhooks/pulso",
       "whsec_pulso_demo_local",
       JSON.stringify(["appointment.created", "appointment.confirmed", "pix.paid", "proposal.accepted"]),
-      nowIso,
-    );
+      nowIso
+]);
 
-    db.prepare(`
+    await tx.run(`
       INSERT INTO webhook_logs (
         id, webhook_id, clinic_id, event, status_code, ok, duration_ms,
         request_body, response_body, error_message, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `, [
       "wlog_demo_01",
       "whk_zapflow_demo",
       "cli_helena",
@@ -1719,24 +1721,23 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
       JSON.stringify({ event: "appointment.confirmed", clinic: "dra-helena-vilar", patient: "Mariana Albuquerque" }),
       JSON.stringify({ received: true }),
       "",
-      makeDateOffset(-1, 15, 1, now),
-    );
+      makeDateOffset(-1, 15, 1, now)
+]);
 
     const demoKeyRaw = "pls_live_demo_helena_2026_pulso";
-    db.prepare(`
+    await tx.run(`
       INSERT INTO api_keys (id, clinic_id, name, key_prefix, key_hash, scopes_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-    `).run(
+    `, [
       "key_demo_01",
       "cli_helena",
       "Integração n8n / ZapFlow (Demo)",
       "pls_live_demo",
       hashSecret(demoKeyRaw),
       JSON.stringify(["read", "write"]),
-      nowIso,
-    );
+      nowIso
+]);
 
-    db.exec("COMMIT");
     return {
       seeded: true,
       counts: {
@@ -1750,16 +1751,17 @@ export function seedDatabase(db, { force = false, now = new Date(), withDemoUser
         transactions: txSpecs.length,
       },
     };
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+  });
 }
 
 const isDirectRun = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isDirectRun) {
   const force = process.argv.includes("--force");
-  const db = process.env.PULSO_DB_PATH ? openDatabase(process.env.PULSO_DB_PATH) : getDb();
-  const result = seedDatabase(db, { force });
-  console.log(JSON.stringify(result, null, 2));
+  const db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+  try {
+    const result = await seedDatabase(db, { force });
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    await db.close();
+  }
 }

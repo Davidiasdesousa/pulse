@@ -52,7 +52,7 @@ export async function createApp({
   const db = typeof baseDb.one === "function" ? baseDb : wrapSqlite(baseDb);
   if (autoSeed) {
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
-    seedDatabase(db, { withDemoUser: isDemoEnabled() });
+    await seedDatabase(db, { withDemoUser: isDemoEnabled() });
   }
   await backfillClinicMembers(db);
   ensurePrimeiroAcessoSchema(db);
@@ -162,12 +162,12 @@ export async function createApp({
         return htmlCache.text;
       };
       const esc = (t) => String(t || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-      app.get(/^\/(?!api\/).*/, (req, res) => {
+      app.get(/^\/(?!api\/).*/, async (req, res) => {
         const m = req.path.match(/^\/(?:c\/([^/]+)\/?)?$/);
         if (!m) return res.sendFile(indexHtml);
         const clinic = m[1]
-          ? db.prepare("SELECT name, city, state, tagline, specialty, logo_url FROM clinics WHERE slug = ?").get(decodeURIComponent(m[1]))
-          : db.prepare("SELECT name, city, state, tagline, specialty, logo_url FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1").get();
+          ? await db.one("SELECT name, city, state, tagline, specialty, logo_url FROM clinics WHERE slug = ?", [decodeURIComponent(m[1])])
+          : await db.one("SELECT name, city, state, tagline, specialty, logo_url FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
         if (!clinic) return res.sendFile(indexHtml);
         const lugar = [clinic.city, clinic.state].filter(Boolean).join("/");
         const titulo = esc(lugar ? `${clinic.name} · ${lugar}` : clinic.name);

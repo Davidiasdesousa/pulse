@@ -224,7 +224,7 @@ const tmpDb = path.join(os.tmpdir(), `pulso-e2e-${Date.now()}.sqlite`);
 const tmpWaDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpWaDir, ".secret.key");
 const { app, db } = await createApp({ dbPath: tmpDb, silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia") });
-seedDatabase(db);
+await seedDatabase(db);
 const server = app.listen(0, "127.0.0.1");
 await new Promise((r) => server.once("listening", r));
 const port = server.address().port;

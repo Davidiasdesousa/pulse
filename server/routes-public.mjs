@@ -155,11 +155,11 @@ function formatServicePublic(srv) {
   };
 }
 
-function findClinicBySlugOrDefault(db, slug) {
+async function findClinicBySlugOrDefault(db, slug) {
   if (slug && slug !== "default") {
-    return db.prepare("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1").get(slug, slug);
+    return await db.one("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1", [slug, slug]);
   }
-  return db.prepare("SELECT * FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1").get();
+  return await db.one("SELECT * FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
 }
 
 function getDayRule(professional, clinic, dateStr) {
@@ -398,10 +398,9 @@ async function buildPixDetailsForClinic(clinic, amountCents, txid, description) 
   });
 }
 
-function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") {
+async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") {
   const column = tokenColumn === "triage_token" ? "a.triage_token" : "a.confirm_token";
-  return db
-    .prepare(`
+  return await db.one(`
       SELECT
         a.*,
         c.slug AS clinic_slug, c.name AS clinic_name, c.specialty AS clinic_specialty,
@@ -428,23 +427,20 @@ function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") {
       LEFT JOIN services s ON s.id = a.service_id
       WHERE ${column} = ?
       LIMIT 1
-    `)
-    .get(token);
+    `, [token]);
 }
 
 export function createPublicRouter(db) {
   const router = express.Router();
 
   // Lista publica de clinicas (para switcher ou descoberta)
-  router.get("/clinics", (_req, res) => {
-    const rows = db
-      .prepare(`
+  router.get("/clinics", async (_req, res) => {
+    const rows = await db.all(`
         SELECT id, slug, name, specialty, tagline, palette, primary_color,
                city, state, hero_image, google_rating, google_reviews_count, is_demo
         FROM clinics
         ORDER BY is_demo DESC, created_at ASC
-      `)
-      .all();
+      `);
 
     res.json({
       clinics: rows.map((c) => ({
@@ -467,19 +463,15 @@ export function createPublicRouter(db) {
 
   // Dados completos da Landing Page da clinica
   router.get(["/clinic", "/clinic/:slug"], async (req, res) => {
-    const clinic = findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
 
-    const professionals = db
-      .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC")
-      .all(clinic.id)
+    const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [clinic.id]))
       .map(formatProfessionalPublic);
 
-    const services = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, created_at ASC")
-      .all(clinic.id)
+    const services = (await db.all("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, created_at ASC", [clinic.id]))
       .map(formatServicePublic);
 
     const defaultDuration = services[0]?.durationMin || 45;
@@ -499,7 +491,7 @@ export function createPublicRouter(db) {
 
   // Calculo real de horarios disponiveis sem conflito
   router.get("/clinic/:slug/slots", async (req, res) => {
-    const clinic = findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
@@ -514,9 +506,7 @@ export function createPublicRouter(db) {
 
     let durationMin = Number(req.query.durationMin) || 45;
     if (serviceId) {
-      const srv = db
-        .prepare("SELECT duration_min FROM services WHERE id = ? AND clinic_id = ? LIMIT 1")
-        .get(serviceId, clinic.id);
+      const srv = await db.one("SELECT duration_min FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [serviceId, clinic.id]);
       if (srv) {
         durationMin = srv.duration_min;
       }
@@ -541,7 +531,7 @@ export function createPublicRouter(db) {
   // Agendamento direto com sinal Pix + tokens unicos + webhook
   router.post("/clinic/:slug/book", async (req, res, next) => {
     try {
-      const clinic = findClinicBySlugOrDefault(db, req.params.slug);
+      const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
       if (!clinic) {
         return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
       }
@@ -575,24 +565,16 @@ export function createPublicRouter(db) {
       }
 
       const service = serviceId
-        ? db
-            .prepare("SELECT * FROM services WHERE id = ? AND clinic_id = ? AND active = 1 LIMIT 1")
-            .get(serviceId, clinic.id)
-        : db
-            .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC LIMIT 1")
-            .get(clinic.id);
+        ? (await db.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? AND active = 1 LIMIT 1", [serviceId, clinic.id]))
+        : (await db.one("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC LIMIT 1", [clinic.id]));
 
       if (!service) {
         return res.status(404).json({ error: "Procedimento nao encontrado.", code: "SERVICE_NOT_FOUND" });
       }
 
       const candidates = requestedProfId
-        ? db
-            .prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1")
-            .all(requestedProfId, clinic.id)
-        : db
-            .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC")
-            .all(clinic.id);
+        ? (await db.all("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [requestedProfId, clinic.id]))
+        : (await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [clinic.id]));
 
       if (candidates.length === 0) {
         return res.status(404).json({ error: "Profissional nao encontrado.", code: "PROFESSIONAL_NOT_FOUND" });
@@ -861,7 +843,7 @@ export function createPublicRouter(db) {
   // Portal de confirmacao self-service (GET)
   router.get("/confirm/:token", async (req, res, next) => {
     try {
-      const row = loadAppointmentByToken(db, req.params.token, "confirm_token");
+      const row = await loadAppointmentByToken(db, req.params.token, "confirm_token");
       if (!row) {
         return res.status(404).json({
           error: "Link de confirmacao nao encontrado ou expirado.",
@@ -958,7 +940,7 @@ export function createPublicRouter(db) {
 
   // Portal de confirmacao self-service (POST: confirm | reschedule | cancel | declare_pix)
   router.post("/confirm/:token", async (req, res) => {
-    const row = loadAppointmentByToken(db, req.params.token, "confirm_token");
+    const row = await loadAppointmentByToken(db, req.params.token, "confirm_token");
     if (!row) {
       return res.status(404).json({
         error: "Link de confirmacao nao encontrado.",
@@ -976,14 +958,26 @@ export function createPublicRouter(db) {
           code: "ALREADY_CANCELLED",
         });
       }
-      const nextStatus = ["completed", "called", "waiting"].includes(row.status)
-        ? row.status
-        : "confirmed";
-      db.prepare(`
-        UPDATE appointments
-        SET status = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
-        WHERE id = ?
-      `).run(nextStatus, nowIso, nowIso, row.id);
+      // Status relido dentro da transacao: um cancelamento simultaneo nao pode ser desfeito por esta confirmacao.
+      const nextStatus = await db.tx(async (tx) => {
+        const atual = await tx.one("SELECT status FROM appointments WHERE id = ?", [row.id]);
+        if (atual?.status === "cancelled") return null;
+        const proximo = ["completed", "called", "waiting"].includes(atual?.status)
+          ? atual.status
+          : "confirmed";
+        await tx.run(`
+          UPDATE appointments
+          SET status = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
+          WHERE id = ?
+        `, [proximo, nowIso, nowIso, row.id]);
+        return proximo;
+      });
+      if (nextStatus === null) {
+        return res.status(409).json({
+          error: "Esta consulta ja foi cancelada. Agende um novo horario.",
+          code: "ALREADY_CANCELLED",
+        });
+      }
 
       void dispatchWebhookEvent(db, row.clinic_id, "appointment.confirmed", {
         appointment_id: row.id,
@@ -1002,14 +996,19 @@ export function createPublicRouter(db) {
     }
 
     if (action === "declare_pix") {
-      const nextDeposit = row.deposit_status === "paid" ? "paid" : "reported";
       const noteLine = `[${nowIso.slice(0, 16)}] Paciente informou pagamento do sinal Pix pelo portal.`;
-      const nextNotes = row.notes ? `${row.notes}\n${noteLine}` : noteLine;
-      db.prepare(`
-        UPDATE appointments
-        SET deposit_status = ?, notes = ?, updated_at = ?
-        WHERE id = ?
-      `).run(nextDeposit, nextNotes, nowIso, row.id);
+      // Situacao do sinal e notas relidas dentro da transacao (nao perde anotacao feita em paralelo).
+      const nextDeposit = await db.tx(async (tx) => {
+        const atual = await tx.one("SELECT deposit_status, notes FROM appointments WHERE id = ?", [row.id]);
+        const proximo = atual?.deposit_status === "paid" ? "paid" : "reported";
+        const notas = atual?.notes ? `${atual.notes}\n${noteLine}` : noteLine;
+        await tx.run(`
+          UPDATE appointments
+          SET deposit_status = ?, notes = ?, updated_at = ?
+          WHERE id = ?
+        `, [proximo, notas, nowIso, row.id]);
+        return proximo;
+      });
 
       void dispatchWebhookEvent(db, row.clinic_id, "pix.reported", {
         appointment_id: row.id,
@@ -1031,22 +1030,26 @@ export function createPublicRouter(db) {
       if (!newStartsAt) {
         return res.status(400).json({ error: "Escolha o novo horario.", code: "MISSING_SLOT" });
       }
-      const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(row.clinic_id);
-      const prof = db
-        .prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1")
-        .get(targetProfId, row.clinic_id);
+      const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [row.clinic_id]);
+      const prof = await db.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [targetProfId, row.clinic_id]);
       if (!prof) {
         return res.status(404).json({ error: "Profissional nao encontrado.", code: "PROFESSIONAL_NOT_FOUND" });
       }
 
       // Checagem e escrita na mesma transacao (evita dois reagendamentos no mesmo horario).
       const check = await db.tx(async (tx) => {
+        // Status e notas relidos aqui: o `row` foi lido fora da transacao e pode estar velho
+        // (um cancelamento simultaneo nao pode ser revivido por este reagendamento).
+        const atual = await tx.one("SELECT status, notes FROM appointments WHERE id = ?", [row.id]);
+        if (!atual || atual.status === "cancelled") {
+          return { ok: false, cancelled: true };
+        }
         const c = await isProfessionalSlotFree(tx, clinic, prof, newStartsAt, row.duration_min, {
           excludeAppointmentId: row.id,
         });
         if (!c.ok) return c;
         const noteLine = `[${nowIso.slice(0, 16)}] Reagendado pelo paciente (de ${row.starts_at} para ${c.startsAt}).`;
-        const nextNotes = row.notes ? `${row.notes}
+        const nextNotes = atual.notes ? `${atual.notes}
 ${noteLine}` : noteLine;
         await tx.run(`
           UPDATE appointments
@@ -1056,6 +1059,12 @@ ${noteLine}` : noteLine;
         `, [prof.id, c.startsAt, c.endsAt, nowIso, nextNotes, nowIso, row.id]);
         return c;
       });
+      if (check.cancelled) {
+        return res.status(409).json({
+          error: "Esta consulta ja foi cancelada. Agende um novo horario.",
+          code: "ALREADY_CANCELLED",
+        });
+      }
       if (!check.ok) {
         return res.status(409).json({ error: check.reason, code: "SLOT_CONFLICT" });
       }
@@ -1081,13 +1090,17 @@ ${noteLine}` : noteLine;
     if (action === "cancel") {
       const reason = String(req.body?.reason || "").trim();
       const noteLine = `[${nowIso.slice(0, 16)}] Cancelado pelo paciente${reason ? `: ${reason}` : "."}`;
-      const nextNotes = row.notes ? `${row.notes}\n${noteLine}` : noteLine;
 
-      db.prepare(`
-        UPDATE appointments
-        SET status = 'cancelled', notes = ?, updated_at = ?
-        WHERE id = ?
-      `).run(nextNotes, nowIso, row.id);
+      // Notas relidas dentro da transacao (nao sobrescreve anotacao feita em paralelo).
+      await db.tx(async (tx) => {
+        const atual = await tx.one("SELECT notes FROM appointments WHERE id = ?", [row.id]);
+        const nextNotes = atual?.notes ? `${atual.notes}\n${noteLine}` : noteLine;
+        await tx.run(`
+          UPDATE appointments
+          SET status = 'cancelled', notes = ?, updated_at = ?
+          WHERE id = ?
+        `, [nextNotes, nowIso, row.id]);
+      });
 
       void dispatchWebhookEvent(db, row.clinic_id, "appointment.cancelled", {
         appointment_id: row.id,
@@ -1118,8 +1131,8 @@ ${noteLine}` : noteLine;
     return `${a}; ${n}`.slice(0, 2000);
   };
 
-  router.get("/triage/:token", (req, res) => {
-    const row = loadAppointmentByToken(db, req.params.token, "triage_token");
+  router.get("/triage/:token", async (req, res) => {
+    const row = await loadAppointmentByToken(db, req.params.token, "triage_token");
     if (!row) {
       return res.status(404).json({
         error: "Link de pre-triagem nao encontrado.",
@@ -1167,8 +1180,8 @@ ${noteLine}` : noteLine;
   });
 
   // Pre-triagem digital do paciente (POST)
-  router.post("/triage/:token", (req, res) => {
-    const row = loadAppointmentByToken(db, req.params.token, "triage_token");
+  router.post("/triage/:token", async (req, res) => {
+    const row = await loadAppointmentByToken(db, req.params.token, "triage_token");
     if (!row) {
       return res.status(404).json({
         error: "Link de pre-triagem nao encontrado.",
@@ -1213,10 +1226,11 @@ ${noteLine}` : noteLine;
 
     const nowIso = new Date().toISOString();
 
-    db.exec("BEGIN");
-    try {
+    await db.tx(async (tx) => {
       if (row.patient_id) {
-        db.prepare(`
+        // Alergias e remedios relidos na transacao: a ficha so soma, nunca perde o que entrou em paralelo.
+        const ficha = await tx.one("SELECT allergies, medications FROM patients WHERE id = ?", [row.patient_id]);
+        await tx.run(`
           UPDATE patients
           SET chief_complaint = ?,
               allergies = ?,
@@ -1227,10 +1241,10 @@ ${noteLine}` : noteLine;
               triage_json = ?,
               updated_at = ?
           WHERE id = ?
-        `).run(
+        `, [
           chiefComplaint,
-          somarTexto(row.patient_allergies, allergies),
-          somarTexto(row.patient_medications, medications),
+          somarTexto(ficha ? ficha.allergies : row.patient_allergies, allergies),
+          somarTexto(ficha ? ficha.medications : row.patient_medications, medications),
           bloodType,
           cpf,
           cpf,
@@ -1238,21 +1252,15 @@ ${noteLine}` : noteLine;
           birthDate,
           JSON.stringify(mergedTriage),
           nowIso,
-          row.patient_id,
-        );
+          row.patient_id]);
       }
 
-      db.prepare(`
+      await tx.run(`
         UPDATE appointments
         SET chief_complaint = ?, triage_completed_at = ?, updated_at = ?
         WHERE id = ?
-      `).run(chiefComplaint, nowIso, nowIso, row.id);
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+      `, [chiefComplaint, nowIso, nowIso, row.id]);
+    });
 
     void dispatchWebhookEvent(db, row.clinic_id, "triage.completed", {
       appointment_id: row.id,
@@ -1272,8 +1280,7 @@ ${noteLine}` : noteLine;
   // Proposta de tratamento online (GET)
   router.get("/proposal/:token", async (req, res, next) => {
     try {
-      const row = db
-        .prepare(`
+      const row = await db.one(`
           SELECT
             prp.*,
             c.slug AS clinic_slug, c.name AS clinic_name, c.specialty AS clinic_specialty,
@@ -1291,8 +1298,7 @@ ${noteLine}` : noteLine;
           LEFT JOIN professionals prof ON prof.id = prp.professional_id
           WHERE prp.token = ?
           LIMIT 1
-        `)
-        .get(req.params.token);
+        `, [req.params.token]);
 
       if (!row) {
         return res.status(404).json({ error: "Proposta nao encontrada.", code: "PROPOSAL_NOT_FOUND" });
@@ -1303,14 +1309,23 @@ ${noteLine}` : noteLine;
       let viewedAt = row.viewed_at;
 
       if (!viewedAt) {
-        viewedAt = nowIso;
-        if (status === "sent") status = "viewed";
-        db.prepare("UPDATE proposals SET viewed_at = ?, status = ?, updated_at = ? WHERE id = ?").run(
-          viewedAt,
-          status,
-          nowIso,
-          row.id,
-        );
+        // Status relido na transacao: uma aceitacao simultanea nao pode ser rebaixada para "viewed".
+        await db.tx(async (tx) => {
+          const atual = await tx.one("SELECT status, viewed_at FROM proposals WHERE id = ?", [row.id]);
+          if (atual?.viewed_at) {
+            viewedAt = atual.viewed_at;
+            status = atual.status;
+            return;
+          }
+          viewedAt = nowIso;
+          status = atual ? atual.status : row.status;
+          if (status === "sent") status = "viewed";
+          await tx.run("UPDATE proposals SET viewed_at = ?, status = ?, updated_at = ? WHERE id = ?", [
+            viewedAt,
+            status,
+            nowIso,
+            row.id]);
+        });
       }
 
       const pixAmount = row.deposit_cents > 0 ? row.deposit_cents : row.final_cents;
@@ -1400,8 +1415,7 @@ ${noteLine}` : noteLine;
   // Aceite ou duvida na proposta (POST)
   router.post("/proposal/:token", async (req, res, next) => {
     try {
-      const row = db
-        .prepare(`
+      const row = await db.one(`
           SELECT prp.*, c.name AS clinic_name, c.city AS clinic_city, c.whatsapp AS clinic_whatsapp,
                  c.phone AS clinic_phone, c.pix_key AS clinic_pix_key, c.pix_key_type AS clinic_pix_key_type,
                  c.pix_merchant_name AS clinic_pix_merchant_name, c.pix_merchant_city AS clinic_pix_merchant_city,
@@ -1411,8 +1425,7 @@ ${noteLine}` : noteLine;
           JOIN patients p ON p.id = prp.patient_id
           WHERE prp.token = ?
           LIMIT 1
-        `)
-        .get(req.params.token);
+        `, [req.params.token]);
 
       if (!row) {
         return res.status(404).json({ error: "Proposta nao encontrada.", code: "PROPOSAL_NOT_FOUND" });
@@ -1425,11 +1438,10 @@ ${noteLine}` : noteLine;
         const question = String(req.body?.notes || req.body?.question || "").trim();
         if (question) {
           const line = `[${nowIso.slice(0, 16)}] Duvida na proposta "${row.title}": ${question}`;
-          db.prepare("UPDATE patients SET notes = TRIM(notes || char(10) || ?), updated_at = ? WHERE id = ?").run(
+          await db.run("UPDATE patients SET notes = TRIM(notes || char(10) || ?), updated_at = ? WHERE id = ?", [
             line,
             nowIso,
-            row.patient_id,
-          );
+            row.patient_id]);
         }
         return res.json({
           ok: true,
@@ -1463,10 +1475,11 @@ ${noteLine}` : noteLine;
         );
       }
 
-      db.exec("BEGIN");
-      try {
-        const acceptedAt = row.accepted_at || nowIso;
-        db.prepare(`
+      const acceptedAt = await db.tx(async (tx) => {
+        // Aceite, estagio do paciente e transacao financeira relidos aqui (D20): dois aceites simultaneos nao duplicam.
+        const atualProp = await tx.one("SELECT accepted_at FROM proposals WHERE id = ?", [row.id]);
+        const acceptedAt = (atualProp ? atualProp.accepted_at : row.accepted_at) || nowIso;
+        await tx.run(`
           UPDATE proposals
           SET status = 'accepted',
               accepted_at = ?,
@@ -1474,36 +1487,35 @@ ${noteLine}` : noteLine;
               pix_payload = COALESCE(NULLIF(pix_payload, ''), ?),
               updated_at = ?
           WHERE id = ?
-        `).run(acceptedAt, pix?.txid || "", pix?.payload || "", nowIso, row.id);
+        `, [acceptedAt, pix?.txid || "", pix?.payload || "", nowIso, row.id]);
 
-        const history = safeJsonParse(row.patient_stage_history, []);
-        if (row.patient_stage !== "active_patient") {
+        const atualPac = await tx.one("SELECT stage, stage_history_json FROM patients WHERE id = ?", [row.patient_id]);
+        const history = safeJsonParse(atualPac ? atualPac.stage_history_json : row.patient_stage_history, []);
+        if ((atualPac ? atualPac.stage : row.patient_stage) !== "active_patient") {
           history.push({
             stage: "active_patient",
             at: nowIso,
             note: `Aceitou proposta "${row.title}"`,
           });
-          db.prepare(`
+          await tx.run(`
             UPDATE patients
             SET stage = 'active_patient',
                 estimated_value_cents = MAX(estimated_value_cents, ?),
                 stage_history_json = ?,
                 updated_at = ?
             WHERE id = ?
-          `).run(row.final_cents, JSON.stringify(history), nowIso, row.patient_id);
+          `, [row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
         }
 
-        const existingTx = db
-          .prepare("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1")
-          .get(row.id);
+        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1", [row.id]);
         if (!existingTx && pixAmount > 0) {
-          db.prepare(`
+          await tx.run(`
             INSERT INTO transactions (
               id, clinic_id, patient_id, proposal_id, professional_id,
               type, category, description, amount_cents, method, status,
               pix_txid, pix_payload, due_date, created_at
             ) VALUES (?, ?, ?, ?, ?, 'income', 'plano', ?, ?, 'pix', 'pending', ?, ?, ?, ?)
-          `).run(
+          `, [
             makeId("tx"),
             row.clinic_id,
             row.patient_id,
@@ -1514,15 +1526,11 @@ ${noteLine}` : noteLine;
             pix?.txid || row.pix_txid || "",
             pix?.payload || row.pix_payload || "",
             getSaoPauloTodayDateStr(),
-            nowIso,
-          );
+            nowIso]);
         }
 
-        db.exec("COMMIT");
-      } catch (txErr) {
-        db.exec("ROLLBACK");
-        throw txErr;
-      }
+        return acceptedAt;
+      });
 
       void dispatchWebhookEvent(db, row.clinic_id, "proposal.accepted", {
         proposal_id: row.id,
@@ -1536,7 +1544,7 @@ ${noteLine}` : noteLine;
         ok: true,
         action: "accept",
         status: "accepted",
-        acceptedAt: row.accepted_at || nowIso,
+        acceptedAt,
         pix: pix
           ? {
               payload: row.pix_payload || pix.payload,
@@ -1556,8 +1564,8 @@ ${noteLine}` : noteLine;
   router.get("/appointment/:token/ics", async (req, res) => {
     const token = req.params.token;
     const row =
-      loadAppointmentByToken(db, token, "confirm_token") ||
-      loadAppointmentByToken(db, token, "triage_token");
+      (await loadAppointmentByToken(db, token, "confirm_token")) ||
+      (await loadAppointmentByToken(db, token, "triage_token"));
 
     if (!row) {
       return res.status(404).json({ error: "Consulta nao encontrada.", code: "APPOINTMENT_NOT_FOUND" });
@@ -1593,7 +1601,7 @@ ${noteLine}` : noteLine;
 
   // Painel TV de recepcao ao vivo (chamada atual + fila de espera + proximos)
   router.get("/tv/:slug", async (req, res) => {
-    const clinic = findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
@@ -1608,8 +1616,7 @@ ${noteLine}` : noteLine;
     const dayStart = `${today}T00:00:00${TZ_OFFSET}`;
     const dayEnd = `${today}T23:59:59${TZ_OFFSET}`;
 
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT
           a.id, a.starts_at, a.ends_at, a.status, a.title,
           a.checked_in_at, a.called_at, a.called_room,
@@ -1624,8 +1631,7 @@ ${noteLine}` : noteLine;
           AND a.starts_at <= ?
           AND a.status NOT IN ('cancelled', 'no_show')
         ORDER BY a.starts_at ASC
-      `)
-      .all(clinic.id, dayStart, dayEnd);
+      `, [clinic.id, dayStart, dayEnd]);
 
     const withTicket = rows.map((r, idx) => ({
       id: r.id,

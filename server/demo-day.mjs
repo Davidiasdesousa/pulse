@@ -45,45 +45,51 @@ const DEMO_PROBLEMS = [
   ["pat_05", "D509", "Anemia por falta de ferro", "resolvido", -200, -60, "Dra. Helena Vilar"],
 ];
 
-function ensureDemoProblems(db, now) {
+async function ensureDemoProblems(db, now) {
   ensureProblemSchema(db);
+  await db.tx((tx) => inserirDemoProblems(tx, now));
+}
+
+async function inserirDemoProblems(db, now) {
   const day = (d) => new Date(now.getTime() + d * 86400000).toISOString();
-  const has = db.prepare("SELECT 1 FROM patient_problems WHERE clinic_id = ? AND patient_id = ? LIMIT 1");
-  const ins = db.prepare(
+  const has = "SELECT 1 FROM patient_problems WHERE clinic_id = ? AND patient_id = ? LIMIT 1";
+  const ins =
     `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, resolved_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   const seen = new Set();
   for (const [pat, cid, label, status, opened, resolved, by] of DEMO_PROBLEMS) {
-    if (!seen.has(pat) && has.get(DEMO_CLINIC_ID, pat)) seen.add(`skip:${pat}`);
+    if (!seen.has(pat) && await db.one(has, [DEMO_CLINIC_ID, pat])) seen.add(`skip:${pat}`);
     seen.add(pat);
     if (seen.has(`skip:${pat}`)) continue;
-    if (!db.prepare("SELECT 1 FROM patients WHERE id = ? AND clinic_id = ?").get(pat, DEMO_CLINIC_ID)) continue;
+    if (!(await db.one("SELECT 1 FROM patients WHERE id = ? AND clinic_id = ?", [pat, DEMO_CLINIC_ID]))) continue;
     const history = [{ at: day(opened), by, action: "aberto", note: "Registrado na evolução" }];
     if (status === "resolvido") {
       history.push({ at: day(Math.round((opened + resolved) / 2)), by, action: "nota", note: "Melhorando com o tratamento" });
       history.push({ at: day(resolved), by, action: "resolvido", note: "" });
     }
-    ins.run(makeId("prb"), DEMO_CLINIC_ID, pat, cid, label, status, JSON.stringify(history), day(opened), status === "resolvido" ? day(resolved) : null, day(resolved ?? opened));
+    await db.run(ins, [makeId("prb"), DEMO_CLINIC_ID, pat, cid, label, status, JSON.stringify(history), day(opened), status === "resolvido" ? day(resolved) : null, day(resolved ?? opened)]);
   }
 }
 
-export function ensureDemoDay(db, now = new Date()) {
-  if (!db.prepare("SELECT 1 FROM clinics WHERE id = ?").get(DEMO_CLINIC_ID)) return 0;
+export async function ensureDemoDay(db, now = new Date()) {
+  if (!(await db.one("SELECT 1 FROM clinics WHERE id = ?", [DEMO_CLINIC_ID]))) return 0;
   try {
-    ensureDemoProblems(db, now);
+    await ensureDemoProblems(db, now);
   } catch {
     /* extra da demo */
   }
+  // Checagem de "ja montado hoje" e insercoes na mesma transacao (D20): chamadas simultaneas nao duplicam o dia.
+  return db.tx((tx) => montarDiaDemo(tx, now));
+}
+
+async function montarDiaDemo(db, now) {
   const today = getSaoPauloTodayDateStr(now);
-  const has = db
-    .prepare("SELECT COUNT(*) AS n FROM appointments WHERE clinic_id = ? AND id LIKE 'apt_demo_%' AND substr(starts_at, 1, 10) = ?")
-    .get(DEMO_CLINIC_ID, today).n;
+  const has = (await db.one("SELECT COUNT(*) AS n FROM appointments WHERE clinic_id = ? AND id LIKE 'apt_demo_%' AND substr(starts_at, 1, 10) = ?", [DEMO_CLINIC_ID, today])).n;
   if (has > 0) return 0;
 
-  const services = db.prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order").all(DEMO_CLINIC_ID);
-  const profs = new Map(db.prepare("SELECT id, room_name FROM professionals WHERE clinic_id = ?").all(DEMO_CLINIC_ID).map((p) => [p.id, p]));
-  const patients = new Set(db.prepare("SELECT id FROM patients WHERE clinic_id = ?").all(DEMO_CLINIC_ID).map((p) => p.id));
+  const services = await db.all("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order", [DEMO_CLINIC_ID]);
+  const profs = new Map((await db.all("SELECT id, room_name FROM professionals WHERE clinic_id = ?", [DEMO_CLINIC_ID])).map((p) => [p.id, p]));
+  const patients = new Set((await db.all("SELECT id FROM patients WHERE clinic_id = ?", [DEMO_CLINIC_ID])).map((p) => p.id));
   if (!services.length) return 0;
 
   // Começa no início do dia se for muito cedo: o dia demo fica dentro de hoje.
@@ -92,18 +98,18 @@ export function ensureDemoDay(db, now = new Date()) {
   // Hora real: o que já passou fica concluído, quem está na fila chegou agora. Nada antes das 6h30.
   const base = Math.min(now.getTime(), endOfDay - 120 * 60000);
 
-  const insert = db.prepare(`
+  const insert = `
     INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min,
       status, price_cents, deposit_cents, deposit_status, deposit_paid_at, confirmed_at, checked_in_at, started_at, finished_at,
       chief_complaint, escuta_json, risk, channel, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
-  `);
+  `;
   let n = 0;
-  PLAN.forEach(([offset, profId, patId, kind, complaint], i) => {
-    if (!profs.has(profId) || !patients.has(patId)) return;
+  for (const [i, [offset, profId, patId, kind, complaint]] of PLAN.entries()) {
+    if (!profs.has(profId) || !patients.has(patId)) continue;
     const svc = services[i % services.length];
     const start = new Date(base + offset * 60000);
-    if (start.getTime() < startOfDay) return;
+    if (start.getTime() < startOfDay) continue;
     start.setSeconds(0, 0);
     start.setMinutes(Math.round(start.getMinutes() / 5) * 5);
     const end = new Date(start.getTime() + svc.duration_min * 60000);
@@ -116,7 +122,7 @@ export function ensureDemoDay(db, now = new Date()) {
       : {};
     delete escuta.risk;
     const paid = svc.deposit_cents > 0 && status !== "scheduled";
-    insert.run(
+    await db.run(insert, [
       makeId("apt_demo"),
       DEMO_CLINIC_ID,
       patId,
@@ -140,10 +146,10 @@ export function ensureDemoDay(db, now = new Date()) {
       esc ? esc.risk : "",
       iso(now),
       iso(now),
-    );
+    ]);
     n += 1;
-  });
+  }
   // Com escuta da enfermagem ligada, a enfermagem tem fila para ver.
-  if (n > 0) db.prepare("UPDATE clinics SET escuta_inicial = 1 WHERE id = ?").run(DEMO_CLINIC_ID);
+  if (n > 0) await db.run("UPDATE clinics SET escuta_inicial = 1 WHERE id = ?", [DEMO_CLINIC_ID]);
   return n;
 }
