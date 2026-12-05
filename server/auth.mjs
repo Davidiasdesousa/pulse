@@ -41,6 +41,7 @@ export function createRateLimiter({
   maxAttempts = RATE_LIMIT_MAX_ATTEMPTS,
 } = {}) {
   const buckets = new Map();
+  let seq = 0; // identifica a janela de cada reserva
 
   function cleanup(now) {
     if (buckets.size < 250) return;
@@ -69,21 +70,23 @@ export function createRateLimiter({
       const now = Date.now();
       const entry = buckets.get(key);
       if (!entry || now - entry.windowStart >= windowMs) {
-        buckets.set(key, { count: 1, windowStart: now });
+        buckets.set(key, { count: 1, windowStart: now, seq: ++seq });
       } else {
         entry.count += 1;
       }
     },
     // Reserva a tentativa de forma sincrona (check + hit sem await no meio): em rajada paralela
-    // so `maxAttempts` passam. Quem nao deve ser contado devolve com release().
+    // so `maxAttempts` passam. Devolve `token` (identifica a janela da reserva); quem nao deve ser contado
+    // devolve com release(key, token), que so desconta se a janela ainda for a mesma.
     take(key) {
       const gate = this.check(key);
-      if (gate.allowed) this.hit(key);
-      return gate;
+      if (!gate.allowed) return { ...gate, token: null };
+      this.hit(key);
+      return { ...gate, token: buckets.get(key).seq };
     },
-    release(key) {
+    release(key, token) {
       const entry = buckets.get(key);
-      if (!entry) return;
+      if (!entry || token == null || entry.seq !== token) return;
       entry.count -= 1;
       if (entry.count <= 0) buckets.delete(key);
     },
@@ -537,25 +540,23 @@ const apiKeyFailures = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts
 export function createRequireApiKey(db, requiredScope = "read") {
   return async function requireApiKey(req, res, next) {
     const ipKey = `apikey:${getClientIp(req)}`;
-    const limite = apiKeyFailures.take(ipKey);
-    if (!limite.allowed) {
+    const tooMany = (limite) => {
       res.setHeader("Retry-After", String(limite.retryAfterSec));
       return res.status(429).json({ error: "Muitas tentativas com chave inválida. Espere alguns minutos.", code: "RATE_LIMITED" });
-    }
-    let apiKey;
-    try {
-      apiKey = await authenticateApiKey(db, req);
-    } catch (err) {
-      apiKeyFailures.release(ipKey); // erro interno nao e tentativa de adivinhacao
-      throw err;
-    }
+    };
+    const limite = apiKeyFailures.check(ipKey);
+    if (!limite.allowed) return tooMany(limite);
+    const apiKey = await authenticateApiKey(db, req);
     if (!apiKey) {
+      // Chave valida nunca reserva vaga; so a falha conta, reservada aqui de forma sincrona
+      // (rajada paralela de chaves invalidas: so `maxAttempts` recebem 401, o resto 429).
+      const falha = apiKeyFailures.take(ipKey);
+      if (!falha.allowed) return tooMany(falha);
       return res.status(401).json({
         error: "Chave API ausente ou invalida. Envie Authorization: Bearer pls_...",
         code: "INVALID_API_KEY",
       });
     }
-    apiKeyFailures.release(ipKey); // chave valida: so falha conta
     if (requiredScope && !apiKey.scopes.includes(requiredScope) && !apiKey.scopes.includes("*")) {
       return res.status(403).json({
         error: `Esta chave API nao possui permissao '${requiredScope}'.`,
@@ -714,7 +715,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const gate = ipLimiter.take(`setup:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     let setupLiberado = false;
-    const liberarSetup = () => { if (!setupLiberado) { setupLiberado = true; ipLimiter.release(`setup:${ip}`); } };
+    const liberarSetup = () => { if (!setupLiberado) { setupLiberado = true; ipLimiter.release(`setup:${ip}`, gate.token); } };
 
     const alreadyConfigured = (res) =>
       liberarSetup() ||
@@ -723,7 +724,13 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
         code: "ALREADY_CONFIGURED",
       });
 
-    const existingCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
+    let existingCount;
+    try {
+      existingCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
+    } catch (err) {
+      liberarSetup(); // erro interno nao e tentativa
+      throw err;
+    }
     if (existingCount > 0) return alreadyConfigured(res);
 
     if (!checkSetupToken(req.body?.setupToken)) {
@@ -792,7 +799,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!ipGate.allowed) return tooMany(res, ipGate.retryAfterSec);
     const accountGate = accountLimiter.take(accountKey);
     if (!accountGate.allowed) {
-      ipLimiter.release(ipKey);
+      ipLimiter.release(ipKey, ipGate.token);
       await audit(db, req, "auth.login_locked", { status: 429, meta: { email } });
       return tooMany(
         res,
@@ -802,7 +809,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     }
 
     if (!email || !password) {
-      accountLimiter.release(accountKey);
+      accountLimiter.release(accountKey, accountGate.token);
       return res.status(400).json({
         error: "Informe e-mail e senha para entrar.",
         code: "MISSING_CREDENTIALS",
@@ -816,8 +823,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       // Sempre calcula um hash, mesmo sem usuario: tempo de resposta igual nos dois casos.
       ok = await verifyPasswordAsync(password, userRow ? userRow.password_hash : getDummyPasswordHash());
     } catch (err) {
-      ipLimiter.release(ipKey);
-      accountLimiter.release(accountKey);
+      ipLimiter.release(ipKey, ipGate.token);
+      accountLimiter.release(accountKey, accountGate.token);
       throw err;
     }
 
@@ -829,7 +836,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       });
     }
 
-    ipLimiter.release(ipKey);
+    ipLimiter.release(ipKey, ipGate.token);
     accountLimiter.reset(accountKey);
     if (passwordNeedsRehash(userRow.password_hash)) {
       await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(password), userRow.id]);
@@ -855,17 +862,29 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
     // Somente a conta demo. Nunca cai para "o primeiro usuario" (isso entregaria o dono real).
-    const owner = await db.one("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
+    let owner;
+    try {
+      owner = await db.one("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
+    } catch (err) {
+      rateLimiter.release(rateKey, gate.token);
+      throw err;
+    }
     // Entrar como alguém da equipe demo (recepção, enfermagem, médico). Só se a dona demo existe.
     const as = String(req.body?.as || "").trim();
     if (as && as !== "gestao" && !DEMO_TEAM[as]) {
-      rateLimiter.release(rateKey);
+      rateLimiter.release(rateKey, gate.token);
       return res.status(400).json({ error: "Escolha recepção, enfermagem ou médico.", code: "INVALID_DEMO_ROLE" });
     }
-    const demoUser = owner && DEMO_TEAM[as] ? await ensureDemoMember(db, as) : owner;
+    let demoUser;
+    try {
+      demoUser = owner && DEMO_TEAM[as] ? await ensureDemoMember(db, as) : owner;
+    } catch (err) {
+      rateLimiter.release(rateKey, gate.token);
+      throw err;
+    }
 
     if (!demoUser) {
-      rateLimiter.release(rateKey);
+      rateLimiter.release(rateKey, gate.token);
       return res.status(404).json({
         error: "Nenhuma conta de demonstracao disponivel.",
         code: "DEMO_NOT_FOUND",
@@ -901,14 +920,14 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       row = await db.one("SELECT * FROM users WHERE id = ?", [session.user.id]);
       senhaOk = Boolean(row) && (await verifyPasswordAsync(current, row.password_hash));
     } catch (err) {
-      accountLimiter.release(accountKey);
+      accountLimiter.release(accountKey, gate.token);
       throw err;
     }
     if (!senhaOk) {
       await audit(db, req, "auth.password_change_failed", { userId: session.user.id, status: 401 });
       return res.status(401).json({ error: "Senha atual incorreta.", code: "INVALID_CREDENTIALS" });
     }
-    accountLimiter.release(accountKey);
+    accountLimiter.release(accountKey, gate.token);
     if (next.length < MIN_PASSWORD_LENGTH || next.length > 256) {
       return res.status(400).json({
         error: `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`,

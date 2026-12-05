@@ -6,6 +6,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { openDatabase } from "../server/db.mjs";
 import { wrapSqlite } from "../server/data/db.mjs";
+import { createRateLimiter } from "../server/auth.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-ratelimit-"));
@@ -49,6 +50,21 @@ test("rate limit: login com senha errada em rajada — só 8 tentativas por cont
   assert.equal(contar(status, 429), 4, `status: ${status}`);
 });
 
+// Antes do teste de chave inválida: o limitador de chave é global do processo (mesmo IP).
+test("rate limit: chave de API VÁLIDA em rajada nunca recebe 429 (só falha conta)", async () => {
+  const base = await subir("apikey-valida", { autoSeed: true });
+  const login = await fetch(`${base}/api/auth/demo-login`, { method: "POST", headers: json, body: "{}" });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const criada = await fetch(`${base}/api/admin/api-keys`, { method: "POST", headers: { ...json, Cookie: cookie }, body: JSON.stringify({ name: "Rajada" }) });
+  assert.equal(criada.status, 201);
+  const { apiKey } = await criada.json();
+  const status = (await Promise.all(Array.from({ length: 30 }, () =>
+    fetch(`${base}/api/v1/clinic`, { headers: { Authorization: `Bearer ${apiKey}` } }),
+  ))).map((r) => r.status);
+  assert.equal(contar(status, 200), 30, `status: ${status}`);
+});
+
 test("rate limit: chave de API inválida em rajada — só 20 passam do limite", async () => {
   const base = await subir("apikey");
   const status = (await Promise.all(Array.from({ length: 25 }, () =>
@@ -74,4 +90,15 @@ test("rate limit: /demo-login em rajada — só 12 passam do limite", async () =
   ))).map((r) => r.status);
   assert.equal(contar(status, 200), 12, `status: ${status}`);
   assert.equal(contar(status, 429), 4, `status: ${status}`);
+});
+
+test("rate limit: release só devolve a própria reserva (reset ou nova janela não é reembolsado)", () => {
+  const rl = createRateLimiter({ maxAttempts: 3 });
+  const a = rl.take("k");
+  rl.reset("k");
+  const b = rl.take("k"); // falha de outra requisicao, na janela nova
+  rl.release("k", a.token); // reserva antiga: nao pode descontar a nova
+  assert.equal(rl.check("k").remaining, 2);
+  rl.release("k", b.token);
+  assert.equal(rl.check("k").remaining, 3);
 });
