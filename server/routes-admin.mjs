@@ -1495,36 +1495,36 @@ export function createAdminRouter(db) {
         }
         if (novoPaciente) {
           const { pName, pPhone, pEmail } = novoPaciente;
-        const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, pPhone]);
-        if (existing) {
-          patient = existing;
-        } else {
-          const newPatId = makeId("pat");
-          const initialHistory = JSON.stringify([
-            {
-              from: null,
-              stage: "agendado",
-              at: nowIso,
-              note: "Criado via agenda interna",
-              by: req.user?.name || "admin",
-            },
-          ]);
-          await tx.run(`
-            INSERT INTO patients (
-              id, clinic_id, name, phone, email, stage, estimated_value_cents,
-              source, stage_history_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'recepcao', ?, ?, ?)
-          `, [newPatId,
-            clinic.id,
-            pName.slice(0, 140),
-            pPhone,
-            pEmail.slice(0, 140),
-            Number(body.priceCents ?? service?.price_cents ?? clinic.avg_ticket_cents ?? 0),
-            initialHistory,
-            nowIso,
-            nowIso,]);
-          patient = await tx.one("SELECT * FROM patients WHERE id = ?", [newPatId]);
-        }
+          const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, pPhone]);
+          if (existing) {
+            patient = existing;
+          } else {
+            const newPatId = makeId("pat");
+            const initialHistory = JSON.stringify([
+              {
+                from: null,
+                stage: "agendado",
+                at: nowIso,
+                note: "Criado via agenda interna",
+                by: req.user?.name || "admin",
+              },
+            ]);
+            await tx.run(`
+              INSERT INTO patients (
+                id, clinic_id, name, phone, email, stage, estimated_value_cents,
+                source, stage_history_json, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'recepcao', ?, ?, ?)
+            `, [newPatId,
+              clinic.id,
+              pName.slice(0, 140),
+              pPhone,
+              pEmail.slice(0, 140),
+              Number(body.priceCents ?? service?.price_cents ?? clinic.avg_ticket_cents ?? 0),
+              initialHistory,
+              nowIso,
+              nowIso,]);
+            patient = await tx.one("SELECT * FROM patients WHERE id = ?", [newPatId]);
+          }
         }
         await tx.run(`
           INSERT INTO appointments (
