@@ -73,7 +73,7 @@
 
 - [ ] **Passo 1:** `test/db-calls-report.test.mjs` com o teste `"conta chamadas legadas por arquivo"`. Usa um diretório temporário com `a.mjs` contendo duas chamadas `db.prepare(` e uma `db.exec(`, e verifica que o relatório devolve `{ "a.mjs": 3 }` pela função exportada `countLegacyCalls(dir): Record<string, number>`.
 - [ ] **Passo 2:** implementar e rodar o teste. Esperado: PASS.
-- [ ] **Passo 3:** rodar `node scripts/db-calls-report.mjs`. Esperado: total próximo de 550, com a lista da spec §2.
+- [ ] **Passo 3:** rodar `node scripts/db-calls-report.mjs`. Resultado real (05/12): total 794 (720 no banco principal + 74 no datasus, que está na allowlist).
 - [ ] **Passo 4:** commit `chore: relatorio de chamadas sincronas ao banco`.
 
 ### Tarefa M0-T4: marca Bio Leitura (spec D21)
@@ -180,7 +180,7 @@ npm test                                                              # esperado
 ### Tarefa M1-T4: núcleo 2 (`auth.mjs`)
 
 **Arquivos:**
-- Modificar: `server/auth.mjs` (todas as 34 chamadas), os chamadores de `getMembershipRole`, `addClinicMember`, `listClinicsForUser`, `resolveClinicForUser`, `getMembership`, `createSession`, `getSessionUser`, `authenticateApiKey`, `hardenInstallation` e dos middlewares
+- Modificar: `server/auth.mjs` (todas as 47 chamadas), os chamadores de `getMembershipRole`, `addClinicMember`, `listClinicsForUser`, `resolveClinicForUser`, `getMembership`, `createSession`, `getSessionUser`, `authenticateApiKey`, `hardenInstallation` e dos middlewares
 - Teste: `test/auth-async.test.mjs`
 
 **Interfaces:**
@@ -215,12 +215,12 @@ Cada grupo é uma subtarefa independente (M1-T6.G1 a G6), executada numa **workt
 
 | Grupo | Arquivos que são seus | Chamadas | Atenção |
 |---|---|---|---|
-| G1 | `server/routes-admin.mjs`, `server/sus-clinica.mjs` (`countClinicSusAlerts` recebe o banco principal async e o sus.sqlite continua síncrono) | 37 | linha 1189 mistura os dois bancos |
-| G2 | `server/routes-growth.mjs` (o que sobrou depois da M1-T5) | ~60 | Modo Agência (`/agency/clinics/clone`, laço grande, usar `db.tx`), API v1 |
-| G3 | `server/routes-public.mjs` (o que sobrou), `server/demo-day.mjs`, `server/seed.mjs`, `server/index.mjs` (só a chamada do seed e o boot) | ~60 | `seedDatabase` vira async, então `createApp` vira async (os testes já usam `await createApp`) e o boot no fim de `index.mjs` usa `await`. Confirmação, triagem e proposta por token |
-| G4 | `server/fila.mjs` (o que sobrou), `server/problemas.mjs` (router), `server/midia.mjs` | ~105 | **pagamento** (`POST /fila/:id/pagamento`, linha ~600) em `db.tx`, com teste `"dois pagamentos simultâneos geram uma transação"` em `test/fila-pagamento.test.mjs` |
-| G5 | `server/routes-gestao.mjs`, `server/primeiro-acesso.mjs` | 56 | `BEGIN/COMMIT` da linha ~699 vira `db.tx`. `createInstallments(db, …)` recebe `tx` |
-| G6 | `server/whatsapp.mjs`, `server/atendimento.mjs`, `server/routes-whatsapp.mjs`, `server/ai.mjs` | ~124 | O caminho do Baileys continua funcionando (ele sai no M5). Os Maps em memória ficam (eles saem no M3) |
+| G1 | `server/routes-admin.mjs`, `server/sus-clinica.mjs` (`countClinicSusAlerts` recebe o banco principal async e o sus.sqlite continua síncrono) | 104 | linha 1189 mistura os dois bancos |
+| G2 | `server/routes-growth.mjs` (o que sobrou depois da M1-T5) | ~125 | Modo Agência (`/agency/clinics/clone`, laço grande, usar `db.tx`), API v1 |
+| G3 | `server/routes-public.mjs` (o que sobrou), `server/demo-day.mjs`, `server/seed.mjs`, `server/index.mjs` (só a chamada do seed e o boot) | ~80 | `seedDatabase` vira async, então `createApp` vira async (os testes já usam `await createApp`) e o boot no fim de `index.mjs` usa `await`. Confirmação, triagem e proposta por token |
+| G4 | `server/fila.mjs` (o que sobrou), `server/problemas.mjs` (router), `server/midia.mjs` | ~115 | **pagamento** (`POST /fila/:id/pagamento`, linha ~600) em `db.tx`, com teste `"dois pagamentos simultâneos geram uma transação"` em `test/fila-pagamento.test.mjs` |
+| G5 | `server/routes-gestao.mjs`, `server/primeiro-acesso.mjs` | 67 | `BEGIN/COMMIT` da linha ~699 vira `db.tx`. `createInstallments(db, …)` recebe `tx` |
+| G6 | `server/whatsapp.mjs`, `server/atendimento.mjs`, `server/routes-whatsapp.mjs`, `server/ai.mjs` | ~140 | O caminho do Baileys continua funcionando (ele sai no M5). Os Maps em memória ficam (eles saem no M3) |
 
 Passos de **cada** grupo:
 - [ ] **Passo 1:** `node scripts/db-calls-report.mjs --file <cada arquivo>` e anotar o número inicial.

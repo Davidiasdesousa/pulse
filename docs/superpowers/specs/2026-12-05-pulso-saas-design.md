@@ -25,7 +25,7 @@ Transformar este fork do Pulso num SaaS hospedado e vendido por assinatura **com
 | Aspecto | Hoje |
 |---|---|
 | Servidor | Express 5, `.mjs`, ~22 mil linhas em `server/` |
-| Banco | `node:sqlite` **síncrono**. São **~550** chamadas `db.prepare/db.exec` em 25 arquivos, mais **123** dentro de `scripts/run-tests.mjs` |
+| Banco | `node:sqlite` **síncrono**. São **720** chamadas `db.prepare/db.exec` no banco principal em 21 arquivos (794 contando as 74 do `datasus.mjs`; medido por `scripts/db-calls-report.mjs`, que conta também as chamadas quebradas em duas linhas), mais **123** dentro de `scripts/run-tests.mjs` |
 | Testes | `npm test` roda `scripts/run-tests.mjs` (47 testes). Linha de base em 05/12: **42 passam, 5 falham** (4 por falta da base DATASUS indexada, 1 com 404 em "Demo por função") |
 | Tenancy | `clinic_id` em todas as tabelas da clínica. `clinic_members(user_id, clinic_id, role, accesses)`. `resolveClinicForUser` só aceita clínicas do usuário. Modo Agência cria e clona clínicas |
 | Dialeto SQLite em uso | `INSERT OR IGNORE` (9), `INSERT OR REPLACE` (5), `MAX(a, ?)` escalar (2), `datetime()/date()` (3), `json_extract` (1), aliases camelCase (4), `LIKE` (31), `GROUP BY` (7), `ORDER BY` (126), `PRAGMA` (14), `AUTOINCREMENT` (1) |
