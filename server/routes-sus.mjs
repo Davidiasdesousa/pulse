@@ -31,9 +31,9 @@ export function createSusAdminRouter(
   const getSus = () => openSusDatabase(susDbPath);
 
   // GET /api/admin/sus/clinica — os serviços e contratos desta clínica na tabela SUS.
-  router.get("/clinica", (req, res) => {
+  router.get("/clinica", async (req, res) => {
     try {
-      res.json(buildClinicSusRadar(db, getSus(), req.clinic.id));
+      res.json(await buildClinicSusRadar(db, getSus(), req.clinic.id));
     } catch (err) {
       res.status(500).json({ error: err.message || "Não foi possível ler a tabela SUS.", code: "SUS_CLINIC_ERROR" });
     }

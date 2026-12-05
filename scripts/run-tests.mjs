@@ -2412,8 +2412,8 @@ try {
       return new Response(JSON.stringify({ content: [{ type: "text", text: "Hipóteses: A, B." }], usage: { input_tokens: 1000, output_tokens: 500 } }), { status: 200 });
     };
     const ai = createAiService(db, { setHooks() {} }, { log: {}, fetchImpl: fetchFalso });
-    ai.saveProviderConfig(clinicId, { provider: "anthropic", apiKey: "chave-de-teste", model: "claude-sonnet-5-5" });
-    ai.saveSettings(clinicId, { modelos: { medico: "claude-haiku-5-5" }, custos: { dolar: 5, tetoMensalReais: 0 } });
+    await ai.salvarProviderConfig(clinicId, { provider: "anthropic", apiKey: "chave-de-teste", model: "claude-sonnet-5-5" });
+    await ai.salvarSettings(clinicId, { modelos: { medico: "claude-haiku-5-5" }, custos: { dolar: 5, tetoMensalReais: 0 } });
     const r = await ai.assistenteMedico(clinicId, { contexto: "Idade: 40 anos", messages: [{ role: "user", content: "Diferenciais?" }], who: "Dra. Teste" });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(ultimoModelo, "claude-haiku-5-5", "o assistente usa o modelo escolhido para ele");
@@ -2426,7 +2426,7 @@ try {
     assert.ok(g.chamadas >= 1 && g.porUso.some((x) => x.id === "medico"));
     // Teto atingido: a IA para.
     db.prepare("INSERT INTO ai_usage (id, clinic_id, feature, provider, model, cost_usd_micros, created_at) VALUES ('aiu_teto', ?, 'whatsapp', 'anthropic', 'x', 10000000, ?)").run(clinicId, new Date().toISOString());
-    ai.saveSettings(clinicId, { custos: { tetoMensalReais: 10 } });
+    await ai.salvarSettings(clinicId, { custos: { tetoMensalReais: 10 } });
     const bloqueada = await ai.assistenteMedico(clinicId, { messages: [{ role: "user", content: "De novo?" }] });
     assert.equal(bloqueada.ok, false);
     assert.equal(bloqueada.limite, true);

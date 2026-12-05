@@ -256,19 +256,6 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   // Configuracao
   // ---------------------------------------------------------------------------
 
-  // FRONTEIRA (M1-T6.INT): getSettings, getProviderConfig, saveSettings e saveProviderConfig
-  // continuam sincronos (repasse legado db.prepare) porque fila.mjs (G4) e scripts/run-tests.mjs
-  // (nucleo) os chamam sem await. Os pares assincronos (getRow/lerSettings/lerProviderConfig/
-  // salvarSettings/salvarProviderConfig) sao o caminho interno deste grupo.
-  function getRowSync(clinicId) {
-    let row = db.prepare("SELECT * FROM clinic_ai WHERE clinic_id = ?").get(clinicId);
-    if (!row) {
-      db.prepare("INSERT OR IGNORE INTO clinic_ai (clinic_id, updated_at) VALUES (?, ?)").run(clinicId, new Date().toISOString());
-      row = db.prepare("SELECT * FROM clinic_ai WHERE clinic_id = ?").get(clinicId);
-    }
-    return row;
-  }
-
   async function getRow(clinicId) {
     let row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
     if (!row) {
@@ -276,14 +263,6 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
       row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
     }
     return row;
-  }
-
-  function getSettings(clinicId) {
-    let cur = {};
-    try {
-      cur = JSON.parse(getRowSync(clinicId).settings_json || "{}");
-    } catch {}
-    return montarSettings(cur);
   }
 
   async function lerSettings(clinicId) {
@@ -372,18 +351,6 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     return next;
   }
 
-  /** Versao sincrona (fronteira): ver comentario acima. */
-  function saveSettings(clinicId, input = {}) {
-    const next = calcSettings(getSettings(clinicId), input);
-    getRowSync(clinicId);
-    db.prepare("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?").run(
-      JSON.stringify(next),
-      new Date().toISOString(),
-      clinicId,
-    );
-    return next;
-  }
-
   async function salvarSettings(clinicId, input = {}) {
     // Le-mescla-grava na mesma tx: gravacoes simultaneas nao perdem campos umas das outras.
     return await db.tx(async (tx) => {
@@ -404,10 +371,6 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
       const s = await lerSettings(clinicId);
       if (origin && s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
     });
-  }
-
-  function getProviderConfig(clinicId) {
-    return decryptJson(getRowSync(clinicId).config_enc, {});
   }
 
   async function lerProviderConfig(clinicId) {
@@ -462,18 +425,6 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
       throw Object.assign(new Error("Cole a chave de API do provedor."), { status: 400 });
     }
     return next;
-  }
-
-  /** Versao sincrona (fronteira): ver comentario acima. */
-  function saveProviderConfig(clinicId, input = {}) {
-    const next = calcProviderConfig(getProviderConfig(clinicId), input);
-    getRowSync(clinicId);
-    db.prepare("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?").run(
-      encryptJson(next),
-      new Date().toISOString(),
-      clinicId,
-    );
-    return publicProviderConfig(getProviderConfig(clinicId));
   }
 
   async function salvarProviderConfig(clinicId, input = {}) {
@@ -972,11 +923,8 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
   wa.setHooks({ onInbound, onHumanReply });
 
   return {
-    getSettings,
-    saveSettings,
     rememberPublicBaseUrl,
     getPublicProviderConfig,
-    saveProviderConfig,
     salvarSettings,
     salvarProviderConfig,
     lerSettings,
@@ -1008,12 +956,8 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
         return { modelo, ...p, fonte, sugerido: (MODELOS_SUGERIDOS[cfg.provider] || []).includes(modelo) };
       });
     },
-    /** Versao assincrona de getProviderModel (a sincrona e fronteira: fila.mjs). */
     lerProviderModel: async (clinicId) => {
       return modeloPadrao(await lerProviderConfig(clinicId));
-    },
-    getProviderModel: (clinicId) => {
-      return modeloPadrao(getProviderConfig(clinicId));
     },
   };
 }

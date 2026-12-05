@@ -129,20 +129,8 @@ function desde30Dias() {
   return new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
 }
 
-/**
- * Versao sincrona (repasse legado do banco principal): usada por routes-sus.mjs (nucleo).
- * Fronteira da M1-T6.G1; a integracao (M1-T6.INT) converte junto com o chamador.
- */
-export function buildClinicSusRadar(db, susDb, clinicId) {
-  const since = desde30Dias();
-  const usageRows = db.prepare(SQL_USO_30D).all(clinicId, since);
-  const serviceRows = db.prepare(SQL_SERVICOS).all(clinicId);
-  const contractRows = db.prepare(SQL_CONTRATOS).all(clinicId);
-  return montarRadar(susDb, usageRows, serviceRows, contractRows);
-}
-
 /** Versao assincrona: o banco principal `db` e a interface Db; o sus.sqlite (susDb) segue sincrono. */
-export async function buildClinicSusRadarAsync(db, susDb, clinicId) {
+export async function buildClinicSusRadar(db, susDb, clinicId) {
   const since = desde30Dias();
   const usageRows = await db.all(SQL_USO_30D, [clinicId, since]);
   const serviceRows = await db.all(SQL_SERVICOS, [clinicId]);
@@ -243,7 +231,7 @@ function montarRadar(susDb, usageRows, serviceRows, contractRows) {
 /** Número do selo no menu: só o que pede ação nesta clínica. */
 export async function countClinicSusAlerts(db, susDb, clinicId) {
   try {
-    return (await buildClinicSusRadarAsync(db, susDb, clinicId)).summary.alerts;
+    return (await buildClinicSusRadar(db, susDb, clinicId)).summary.alerts;
   } catch {
     return 0;
   }

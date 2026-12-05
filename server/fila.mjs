@@ -456,25 +456,26 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
 
   // ------------------------------------------------------------------ IA do médico
   /** Quem pode usar o assistente nesta clínica (a gestão decide em IA da clínica). Recepção nunca. */
-  function podeUsarIa(req) {
+  async function podeUsarIa(req) {
     if (!ai) return false;
-    const p = ai.getSettings(req.clinic.id).permissoes.medico;
+    const p = (await ai.lerSettings(req.clinic.id)).permissoes.medico;
     if (!p.ativo) return false;
     const a = req.clinicAccesses || new Set();
     return (p.profissional && (a.has("profissional") || a.has("gestao"))) || (p.enfermagem && a.has("enfermagem"));
   }
 
-  router.get("/fila/ia-medico", (req, res) => {
-    const configurada = Boolean(ai?.getProviderModel(req.clinic.id));
-    const p = ai ? ai.getSettings(req.clinic.id).permissoes.medico : null;
-    res.json({ podeUsar: podeUsarIa(req) && configurada, configurada, dadosDaConsulta: Boolean(p?.dadosDaConsulta), modelo: ai ? ai.getSettings(req.clinic.id).modelos.medico || ai.getProviderModel(req.clinic.id) : "" });
+  router.get("/fila/ia-medico", async (req, res) => {
+    const configurada = Boolean(ai && (await ai.lerProviderModel(req.clinic.id)));
+    const cfgIa = ai ? await ai.lerSettings(req.clinic.id) : null;
+    const p = cfgIa ? cfgIa.permissoes.medico : null;
+    res.json({ podeUsar: (await podeUsarIa(req)) && configurada, configurada, dadosDaConsulta: Boolean(p?.dadosDaConsulta), modelo: cfgIa ? cfgIa.modelos.medico || (await ai.lerProviderModel(req.clinic.id)) : "" });
   });
 
   router.post("/fila/:id/ia", async (req, res) => {
-    if (!podeUsarIa(req)) return deny(res, "O assistente de IA não está liberado para o seu acesso.");
+    if (!(await podeUsarIa(req))) return deny(res, "O assistente de IA não está liberado para o seu acesso.");
     const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
-    const perm = ai.getSettings(req.clinic.id).permissoes.medico;
+    const perm = (await ai.lerSettings(req.clinic.id)).permissoes.medico;
     let contexto = "";
     if (perm.dadosDaConsulta && req.body?.incluirConsulta !== false) {
       // Sem nome, CPF, telefone ou endereço: só o que ajuda a pensar o caso.
