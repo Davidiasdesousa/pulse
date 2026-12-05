@@ -246,3 +246,22 @@ test("admin: PATCH só das notas da ficha não perde as alergias gravadas em par
   assert.equal(row.notes, "so notas");
   assert.equal(row.allergies, "dipirona");
 });
+
+test("admin: PATCH só da duração não desfaz a remarcação pública em paralelo", async () => {
+  const r = await fetch(`${base}/api/admin/appointments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ professionalId: prof.id, startsAt: "2031-03-14T09:00:00-03:00", durationMin: 30, patientName: "Remarca Corrida", patientPhone: "11922224444" }),
+  });
+  assert.equal(r.status, 201);
+  const id = (await r.json()).appointment.id;
+  const novoInicio = "2031-03-14T15:00:00-03:00";
+  const novoFim = "2031-03-14T15:30:00-03:00";
+  aposLeitura(/FROM appointments WHERE id = \? AND clinic_id/, id, () => bruto.run("UPDATE appointments SET starts_at = ?, ends_at = ? WHERE id = ?", [novoInicio, novoFim, id]));
+  const patch = await fetch(`${base}/api/admin/appointments/${id}`, { method: "PATCH", headers, body: JSON.stringify({ durationMin: 60 }) });
+  assert.equal(patch.status, 200, JSON.stringify(await patch.clone().json()));
+  const row = await db.one("SELECT starts_at, ends_at, duration_min FROM appointments WHERE id = ?", [id]);
+  assert.equal(new Date(row.starts_at).getTime(), new Date(novoInicio).getTime(), "o início remarcado sobrevive");
+  assert.equal(new Date(row.ends_at).getTime(), new Date(novoInicio).getTime() + 60 * 60000, "fim = início remarcado + 60 min");
+  assert.equal(row.duration_min, 60);
+});

@@ -1660,6 +1660,7 @@ export function createAdminRouter(db) {
     }
 
     let nextStartsIso = current.starts_at;
+    let bodyStartsIso = null; // so o que o corpo trouxe; o resto vem da linha relida na tx
     if (body.startsAt || (body.date && body.time)) {
       const rawStarts = body.startsAt || `${String(body.date).trim()}T${String(body.time).trim()}:00-03:00`;
       const parsed = toSaoPauloIso(rawStarts);
@@ -1667,12 +1668,12 @@ export function createAdminRouter(db) {
         return res.status(400).json({ error: "Horario inicial invalido.", code: "INVALID_START_TIME" });
       }
       nextStartsIso = parsed;
+      bodyStartsIso = parsed;
     }
 
-    const nextDurationMin =
-      body.durationMin !== undefined
-        ? Math.min(480, Math.max(10, Number(body.durationMin)))
-        : current.duration_min;
+    const bodyDurationMin =
+      body.durationMin !== undefined ? Math.min(480, Math.max(10, Number(body.durationMin))) : null;
+    const nextDurationMin = bodyDurationMin !== null ? bodyDurationMin : current.duration_min;
     const nextEndsIso =
       body.endsAt !== undefined
         ? toSaoPauloIso(body.endsAt)
@@ -1710,16 +1711,14 @@ export function createAdminRouter(db) {
     }
 
     const nowIso = new Date().toISOString();
-    const timeInBody =
-      Boolean(body.professionalId) || Boolean(body.startsAt) || Boolean(body.date && body.time) ||
-      body.durationMin !== undefined || body.endsAt !== undefined;
-
+    let fimInvalido = false;
     let statusAntes = current.status;
     let statusDepois = current.status;
     // Rechecagem de conflito na mesma transacao da escrita (D20).
     const conflito = await db.tx(async (tx) => {
-      // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx (ex.: cancelamento
-      // publico concorrente nao e desfeito por uma edicao de horario/notas).
+      // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx (ex.: cancelamento ou
+      // remarcacao publica concorrente nao e desfeita por uma edicao de duracao/notas).
+      // Cada campo de horario e resolvido sozinho: corpo ?? linha relida.
       const fresh = (await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
       const nextStatus = body.status !== undefined ? body.status : fresh.status;
       statusAntes = fresh.status;
@@ -1741,10 +1740,20 @@ export function createAdminRouter(db) {
       const checkedInAt =
         nextStatus === "waiting" && !fresh.checked_in_at ? nowIso : fresh.checked_in_at;
       const calledAt = nextStatus === "called" && !fresh.called_at ? nowIso : fresh.called_at;
-      const profId = timeInBody ? nextProfessionalId : fresh.professional_id;
-      const startsIso = timeInBody ? nextStartsIso : fresh.starts_at;
-      const endsIso = timeInBody ? nextEndsIso : fresh.ends_at;
-      const durMin = timeInBody ? nextDurationMin : fresh.duration_min;
+      const profId = body.professionalId ? String(body.professionalId).trim() : fresh.professional_id;
+      const startsIso = bodyStartsIso ?? fresh.starts_at;
+      const durMin = bodyDurationMin ?? fresh.duration_min;
+      // Fim: endsAt do corpo; senao inicio + duracao quando o corpo mexeu em um dos dois; senao o fim atual.
+      const endsIso =
+        body.endsAt !== undefined
+          ? toSaoPauloIso(body.endsAt)
+          : bodyStartsIso !== null || bodyDurationMin !== null
+            ? toSaoPauloIso(new Date(new Date(startsIso).getTime() + durMin * 60 * 1000))
+            : fresh.ends_at;
+      if (!endsIso || new Date(endsIso).getTime() <= new Date(startsIso).getTime()) {
+        fimInvalido = true;
+        return null;
+      }
       const timeChangedFresh =
         startsIso !== fresh.starts_at || endsIso !== fresh.ends_at || profId !== fresh.professional_id;
       if (timeChangedFresh && !body.allowOverlap) {
@@ -1819,6 +1828,9 @@ export function createAdminRouter(db) {
       }
       return null;
     });
+    if (fimInvalido) {
+      return res.status(400).json({ error: "Horario final invalido.", code: "INVALID_END_TIME" });
+    }
     if (conflito) {
       return res.status(409).json({
         error: `Conflito de horario com "${conflito.title || conflito.patient_name || "outro agendamento"}".`,
