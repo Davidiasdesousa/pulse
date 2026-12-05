@@ -31,7 +31,8 @@ if (password.length < 10) {
   console.warn("AVISO: senha fraca. Use so para teste local, nunca num servidor publicado.");
 }
 
-const db = process.env.PULSO_DB_PATH ? openDatabase(process.env.PULSO_DB_PATH) : getDb();
+// getDb() ja respeita PULSO_DB_PATH e devolve o Db embrulhado (os helpers sao assincronos).
+const db = getDb();
 await backfillClinicMembers(db);
 
 const clinics = onlyClinic

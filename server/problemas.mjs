@@ -56,22 +56,25 @@ function push(db, row, entry) {
 export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, cidLabel, by, at }) {
   const code = String(cidCode || "").trim().toUpperCase();
   if (!code) return;
-  const row = await db.one("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1", [clinicId, patientId, code]);
-  if (!row) {
-    await db.run(
-      `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
-      [makeId("prb"), clinicId, patientId, code, String(cidLabel || code).slice(0, 200), JSON.stringify([{ at, by, action: "aberto", note: "Registrado na evolução" }]), at, at],
-    );
-    return;
-  }
-  if (row.status === "resolvido") {
-    await db.run("UPDATE patient_problems SET status = 'pendente', resolved_at = NULL, history_json = ?, updated_at = ? WHERE id = ?", [
-      push(db, row, { at, by, action: "reaberto", note: "Voltou em nova evolução" }),
-      at,
-      row.id,
-    ]);
-  }
+  // Le o ultimo problema e grava a partir dele: atomico (D20). Nao pode ser chamado de dentro de outra db.tx.
+  await db.tx(async (tx) => {
+    const row = await tx.one("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1", [clinicId, patientId, code]);
+    if (!row) {
+      await tx.run(
+        `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
+        [makeId("prb"), clinicId, patientId, code, String(cidLabel || code).slice(0, 200), JSON.stringify([{ at, by, action: "aberto", note: "Registrado na evolução" }]), at, at],
+      );
+      return;
+    }
+    if (row.status === "resolvido") {
+      await tx.run("UPDATE patient_problems SET status = 'pendente', resolved_at = NULL, history_json = ?, updated_at = ? WHERE id = ?", [
+        push(tx, row, { at, by, action: "reaberto", note: "Voltou em nova evolução" }),
+        at,
+        row.id,
+      ]);
+    }
+  });
 }
 
 /** Evoluções antigas com CID que ainda não viraram item da lista. */
