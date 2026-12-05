@@ -7,10 +7,10 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T2 |
+| Próxima tarefa | M1-T3 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 20/20; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 22/22; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -81,7 +81,7 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-05-pulso-saas-m0-m1.md)
 
 - [x] **M1-T1:** (`1f0c008` `ef95115` `f3c3790`) adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
-- [ ] **M1-T2:** `createApp` usa o `Db` embrulhado. dep: M1-T1
+- [x] **M1-T2:** (`e0d7416`) `createApp` usa o `Db` embrulhado. dep: M1-T1
 - [ ] **M1-T3:** núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
 - [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T3
 - [ ] **M1-T5:** núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
@@ -306,3 +306,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · M0-T4 · concluída · `30cb638` · marca Bio Leitura (logo, ícone, textos ao paciente). Os textos jurídicos ainda descrevem o software aberto (reescrita na M10-T7). Revisão aprovada.
 - 2026-12-05 · M0-REV · concluído · `saas/m0` · portão verde. A revisão do branch vai para a M1-T10, e PR/push aguardam a autorização do Davi.
 - 2026-12-05 · M1-T1 · concluída · `1f0c008` `ef95115` `f3c3790` · adaptador `wrapSqlite` (server/data/db.mjs) com trava, ALS e handle por tx; `.gitignore` libera `server/data/`. Duas rodadas de correção (deadlock e handle vazado); revisão (opus) aprovada.
+- 2026-12-05 · M1-T2 · concluída · `e0d7416` · createApp e getDb entregam o Db embrulhado (sem embrulhar duas vezes). Revisão aprovada.
