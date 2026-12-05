@@ -65,12 +65,6 @@ test("consulta de fora espera a tx", async () => {
   assert.deepEqual(rows.map((r) => r.v), ["fora"]);
 });
 
-test("tx aninhada lanca", async () => {
-  const db = novoDb();
-  await assert.rejects(db.tx((tx) => tx.tx(async () => {})), /aninhada/);
-  assert.equal(await count(db), 0);
-});
-
 test("repasse legado funciona", () => {
   const db = novoDb();
   assert.equal(db.prepare("SELECT 1 AS x").get().x, 1);
@@ -101,9 +95,110 @@ test("helper que recebe db funciona dentro da tx", async () => {
   assert.equal(n, 1);
 });
 
-test("db.tx externo dentro da tx lanca", async () => {
+const ins = (h, v) => h.run("INSERT INTO t (v) VALUES (?)", [v]);
+const vals = async (db) => (await db.all("SELECT v FROM t ORDER BY id")).map((r) => r.v);
+
+test("savepoint que resolve: pai e filho confirmam juntos", async () => {
   const db = novoDb();
-  await comTimeout(assert.rejects(db.tx(async () => db.tx(async () => {})), /aninhada/));
+  const r = await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    return tx.tx(async (sp) => { await ins(sp, "filho"); return 7; });
+  }));
+  assert.equal(r, 7);
+  assert.deepEqual(await vals(db), ["pai", "filho"]);
+});
+
+test("filho lanca e pai captura: so o filho some", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    await assert.rejects(tx.tx(async (sp) => { await ins(sp, "filho"); throw new Error("f"); }), /^Error: f$/);
+    await ins(tx, "pai2");
+  }));
+  assert.deepEqual(await vals(db), ["pai", "pai2"]);
+});
+
+test("filho resolve e depois o pai lanca: tudo desfeito", async () => {
+  const db = novoDb();
+  await assert.rejects(comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    await tx.tx(async (sp) => { await ins(sp, "filho"); });
+    throw new Error("p");
+  })), /^Error: p$/);
+  assert.equal(await count(db), 0);
+});
+
+test("db.tx externo dentro de tx vira savepoint (ALS)", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    await db.tx(async () => { await ins(db, "ok"); });
+    await assert.rejects(db.tx(async () => { await ins(db, "ruim"); throw new Error("f"); }), /^Error: f$/);
+  }));
+  assert.deepEqual(await vals(db), ["pai", "ok"]);
+  await assert.rejects(comTimeout(db.tx(async () => {
+    await db.tx(async () => { await ins(db, "x"); });
+    throw new Error("p");
+  })), /^Error: p$/);
+  assert.deepEqual(await vals(db), ["pai", "ok"]);
+});
+
+test("tres niveis: falha no do meio desfaz meio e interno, preserva o topo", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "topo");
+    await assert.rejects(tx.tx(async (m) => {
+      await ins(m, "meio");
+      await m.tx(async (i) => { await ins(i, "interno"); });
+      throw new Error("m");
+    }), /^Error: m$/);
+  }));
+  assert.deepEqual(await vals(db), ["topo"]);
+});
+
+test("irmaos concorrentes: um lanca, outro resolve, sem deadlock", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    const [a, b] = await Promise.allSettled([
+      tx.tx(async (sp) => { await ins(sp, "a"); await new Promise((r) => setTimeout(r, 10)); throw new Error("a"); }),
+      tx.tx(async (sp) => { await ins(sp, "b"); return "b"; }),
+    ]);
+    assert.equal(a.status, "rejected");
+    assert.equal(b.value, "b");
+  }));
+  assert.deepEqual(await vals(db), ["b"]);
+});
+
+test("handle do ancestral chamado de dentro de filho ativo nao trava", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await tx.tx(async (sp) => {
+      await ins(sp, "f");
+      await tx.tx(async (neto) => { await ins(neto, "n"); });
+    });
+  }));
+  assert.deepEqual(await vals(db), ["f", "n"]);
+});
+
+test("handle do savepoint encerrado rejeita; o do pai segue valido", async () => {
+  const db = novoDb();
+  await db.tx(async (tx) => {
+    let h;
+    await tx.tx(async (sp) => { h = sp; });
+    await assert.rejects(ins(h, "x"), /encerrada/);
+    await assert.rejects(h.tx(async () => {}), /encerrada/);
+    await ins(tx, "pai");
+  });
+  assert.deepEqual(await vals(db), ["pai"]);
+});
+
+test("handlePai.tx depois do fim da tx de topo rejeita", async () => {
+  const db = novoDb();
+  let h;
+  await db.tx(async (tx) => { h = tx; });
+  let chamou = false;
+  await assert.rejects(h.tx(async () => { chamou = true; }), /encerrada/);
+  assert.equal(chamou, false);
 });
 
 test("handle da tx encerrada lanca", async () => {

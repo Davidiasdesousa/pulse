@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * @property {(sql: string, params?: any[]) => Promise<Row[]>} all
  * @property {(sql: string, params?: any[]) => Promise<{changes: number}>} run
  * @property {(sql: string) => Promise<void>} script      // varios comandos, sem parametros
- * @property {<T>(fn: (tx: Db) => Promise<T>) => Promise<T>} tx  // tx aninhada lanca
+ * @property {<T>(fn: (tx: Db) => Promise<T>) => Promise<T>} tx  // tx aninhada = SAVEPOINT
  * @property {() => Promise<void>} close
  */
 
@@ -25,10 +25,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
  *
  * Reentrancia: o callback da tx roda dentro de um AsyncLocalStorage. Chamadas ao
  * `db` EXTERNO feitas nesse contexto (ex.: helpers que recebem `db` e sao chamados
- * dentro da tx) entram na transacao, sem esperar. `db.tx` externo dentro de uma tx
- * rejeita ("tx aninhada"). Terminada a tx, o contexto e marcado como fechado e
+ * dentro da tx) entram na transacao, sem esperar. Terminada a tx, o contexto e marcado como fechado e
  * continuacoes que o herdaram voltam ao caminho normal (com trava). O handle `tx`
  * e criado por transacao e rejeita ("tx ja encerrada") depois que ela termina.
+ *
+ * Tx aninhada = SAVEPOINT: `tx.tx(fn)` (handle) ou `db.tx(fn)` (externo, dentro de uma
+ * tx aberta) abrem `SAVEPOINT sp_n`. fn resolve -> RELEASE; fn lanca -> ROLLBACK TO +
+ * RELEASE e relanca (a tx pai segue utilizavel). fn recebe um handle proprio, valido
+ * so enquanto o savepoint esta aberto (depois: "tx ja encerrada"); o `db` externo
+ * dentro de fn entra no savepoint (ALS). Savepoints sao uma pilha, entao irmaos
+ * concorrentes no mesmo pai sao serializados (FIFO por pai). Regra anti-deadlock: o
+ * pai do novo savepoint e o contexto ATIVO MAIS INTERNO do contexto assincrono atual
+ * (o store do ALS, se descende do handle usado), nao o ancestral cujo handle foi
+ * chamado; assim, de dentro de um filho ativo, `tx.tx` do ancestral aninha sob o
+ * filho em vez de esperar a fila do ancestral. Vale igual no adaptador Postgres.
+ *
  * Atencao: se o contexto assincrono se perder (ex.: fila/biblioteca de callbacks
  * criada antes da tx), uma chamada ao `db` externo de dentro da tx espera a trava
  * e trava (deadlock); nesse tipo de codigo use o handle `tx`.
@@ -82,6 +93,51 @@ export function wrapSqlite(raw) {
     }
   }
 
+  let spSeq = 0;
+
+  /** Fila FIFO por contexto pai (irmaos concorrentes). */
+  async function acquireCtx(ctx) {
+    const anterior = ctx.tail;
+    let release;
+    ctx.tail = new Promise((resolve) => { release = resolve; });
+    await anterior;
+    return release;
+  }
+
+  const descendeDe = (ctx, ancestral) => {
+    for (let c = ctx; c; c = c.pai) if (c === ancestral) return true;
+    return false;
+  };
+
+  /** Abre um SAVEPOINT sob o contexto ativo mais interno (ver comentario do wrapper). */
+  async function savepoint(base, fn) {
+    if (!base.aberta) throw new Error("tx ja encerrada");
+    const store = als.getStore();
+    const pai = store?.aberta === true && descendeDe(store, base) ? store : base;
+    const release = await acquireCtx(pai);
+    try {
+      if (!pai.aberta) throw new Error("tx ja encerrada");
+      const nome = `sp_${++spSeq}`;
+      raw.exec(`SAVEPOINT ${nome}`);
+      const ctx = { aberta: true, pai, tail: Promise.resolve() };
+      try {
+        const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
+        raw.exec(`RELEASE SAVEPOINT ${nome}`);
+        return resultado;
+      } catch (err) {
+        try {
+          raw.exec(`ROLLBACK TO SAVEPOINT ${nome}`);
+          raw.exec(`RELEASE SAVEPOINT ${nome}`);
+        } catch { /* tx pai ja desfeita */ }
+        throw err;
+      } finally {
+        ctx.aberta = false;
+      }
+    } finally {
+      release();
+    }
+  }
+
   /** Handle por tx: qualquer operacao depois do fim da tx rejeita. */
   function criarHandle(ctx) {
     const vivo = () => {
@@ -93,9 +149,7 @@ export function wrapSqlite(raw) {
       async all(sql, params) { vivo(); return ops.all(sql, params); },
       async run(sql, params) { vivo(); return ops.run(sql, params); },
       async script(sql) { vivo(); return ops.script(sql); },
-      async tx() {
-        throw new Error("tx aninhada nao suportada");
-      },
+      tx(fn) { return savepoint(ctx, fn); },
       async close() {},
     };
   }
@@ -108,10 +162,10 @@ export function wrapSqlite(raw) {
     run: (sql, params) => locked(() => ops.run(sql, params)),
     script: (sql) => locked(() => ops.script(sql)),
     tx: (fn) => {
-      if (dentroDeTx()) return Promise.reject(new Error("tx aninhada nao suportada"));
+      if (dentroDeTx()) return savepoint(als.getStore(), fn);
       return locked(async () => {
         raw.exec("BEGIN IMMEDIATE");
-        const ctx = { aberta: true };
+        const ctx = { aberta: true, pai: null, tail: Promise.resolve() };
         try {
           const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
           raw.exec("COMMIT");
