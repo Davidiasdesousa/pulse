@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 /**
  * Interface assincrona unica de acesso ao banco principal.
  *
@@ -21,6 +23,12 @@
  * one/all/run/script/tx chamados pelo `db` externo esperam a vez; o handle `tx`
  * entregue ao callback NAO espera (senao haveria deadlock) e executa direto.
  *
+ * Reentrancia: o callback da tx roda dentro de um AsyncLocalStorage. Chamadas ao
+ * `db` EXTERNO feitas nesse contexto (ex.: helpers que recebem `db` e sao chamados
+ * dentro da tx) entram na transacao, sem esperar. `db.tx` externo dentro de uma tx
+ * rejeita ("tx aninhada"). Terminada a tx, o contexto e marcado como fechado e
+ * continuacoes que o herdaram voltam ao caminho normal (com trava).
+ *
  * LIMITACAO TRANSITORIA: o repasse legado sincrono `prepare`/`exec` nao tem como
  * esperar a trava; um comando legado executado enquanto uma tx aguarda roda
  * DENTRO dessa transacao. Some quando a M1-T9 remover o repasse.
@@ -30,6 +38,8 @@
  */
 export function wrapSqlite(raw) {
   let tail = Promise.resolve();
+  const als = new AsyncLocalStorage();
+  const dentroDeTx = () => als.getStore()?.aberta === true;
 
   /** Entra na fila; devolve a funcao que libera a vez. */
   async function acquire() {
@@ -59,6 +69,7 @@ export function wrapSqlite(raw) {
 
   /** Executa `fn` segurando a trava. */
   async function locked(fn) {
+    if (dentroDeTx()) return fn();
     const release = await acquire();
     try {
       return await fn();
@@ -82,19 +93,23 @@ export function wrapSqlite(raw) {
     all: (sql, params) => locked(() => ops.all(sql, params)),
     run: (sql, params) => locked(() => ops.run(sql, params)),
     script: (sql) => locked(() => ops.script(sql)),
-    tx: (fn) =>
-      locked(async () => {
+    tx: (fn) => {
+      if (dentroDeTx()) return Promise.reject(new Error("tx aninhada nao suportada"));
+      return locked(async () => {
         raw.exec("BEGIN IMMEDIATE");
-        let resultado;
+        const ctx = { aberta: true };
         try {
-          resultado = await fn(txHandle);
+          const resultado = await als.run(ctx, () => fn(txHandle));
+          raw.exec("COMMIT");
+          return resultado;
         } catch (err) {
           try { raw.exec("ROLLBACK"); } catch { /* ja desfeita */ }
           throw err;
+        } finally {
+          ctx.aberta = false;
         }
-        raw.exec("COMMIT");
-        return resultado;
-      }),
+      });
+    },
     async close() {
       await tail;
       raw.close();
