@@ -150,8 +150,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   /**
-   * Dispara os ouvintes sem nunca rejeitar (erro vira log). Os ouvintes comecam todos
-   * na hora, na ordem de registro. onInbound: nao aguardar (a IA pode demorar);
+   * Dispara os ouvintes sem nunca rejeitar (erro vira log). Os prioritarios rodam
+   * primeiro, um por vez e na ordem de registro, cada um aguardado ate concluir; so
+   * depois os demais comecam, todos juntos. onInbound: nao aguardar (a IA pode demorar);
    * onHumanReply: aguardar, e rapido e o envio depende dele estar gravado.
    */
   async function fireHook(name, payload) {
