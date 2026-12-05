@@ -1439,8 +1439,8 @@ export function createGrowthAdminRouter(db) {
 
   router.post("/finance/transactions/:id/pay", async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1493,7 +1493,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated, method, appointmentSynced } = out;
-        const formatted = formatTransactionRow(updated);
+    const formatted = formatTransactionRow(updated);
     const evt = method === "pix" ? "pix.paid" : "transaction.paid";
     void dispatchWebhookEvent(db, clinic.id, evt, {
       ...formatted,
@@ -1508,8 +1508,8 @@ const out = await db.tx(async (tx) => {
 
   router.patch("/finance/transactions/:id", async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1545,7 +1545,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated } = out;
-        return res.json({ transaction: formatTransactionRow(updated) });
+    return res.json({ transaction: formatTransactionRow(updated) });
   });
 
   router.delete("/finance/transactions/:id", async (req, res) => {
@@ -1582,8 +1582,8 @@ const out = await db.tx(async (tx) => {
     const clinic = req.clinic;
     const body = req.body || {};
 
-const out = await db.tx(async (tx) => {
-        let nextSlug = clinic.slug;
+    const out = await db.tx(async (tx) => {
+    let nextSlug = clinic.slug;
     if (body.slug != null && String(body.slug).trim() !== "") {
       const cleaned = slugify(body.slug);
       if (cleaned.length < 3) {
@@ -1707,7 +1707,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated } = out;
-        return res.json({ clinic: formatClinicFull(updated, getBaseOrigin(req)) });
+    return res.json({ clinic: formatClinicFull(updated, getBaseOrigin(req)) });
   }
 
   router.put("/studio/clinic", handleUpdateStudioClinic);
@@ -1772,8 +1772,8 @@ const out = await db.tx(async (tx) => {
     }
     const id = makeId("srv");
     const nowIso = new Date().toISOString();
-const out = await db.tx(async (tx) => {
-        const maxOrder =
+    const out = await db.tx(async (tx) => {
+    const maxOrder =
       (await tx.one("SELECT COALESCE(MAX(sort_order), 0) AS m FROM services WHERE clinic_id = ?", [clinic.id]))?.m || 0;
 
     await tx.run(`
@@ -1803,13 +1803,13 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { created } = out;
-        return res.status(201).json({ service: formatServiceRow(created) });
+    return res.status(201).json({ service: formatServiceRow(created) });
   });
 
   async function handleUpdateService(req, res) {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1845,7 +1845,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated } = out;
-        return res.json({ service: formatServiceRow(updated) });
+    return res.json({ service: formatServiceRow(updated) });
   }
 
   router.put("/studio/services/:id", handleUpdateService);
@@ -1853,8 +1853,8 @@ const out = await db.tx(async (tx) => {
 
   router.delete("/studio/services/:id", async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1924,8 +1924,8 @@ const out = await db.tx(async (tx) => {
 
   async function handleUpdateProfessional(req, res) {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1961,7 +1961,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated } = out;
-        return res.json({ professional: formatProfessionalRow(updated) });
+    return res.json({ professional: formatProfessionalRow(updated) });
   }
 
   router.put("/studio/professionals/:id", handleUpdateProfessional);
@@ -1969,8 +1969,8 @@ const out = await db.tx(async (tx) => {
 
   router.delete("/studio/professionals/:id", async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -2420,8 +2420,8 @@ const out = await db.tx(async (tx) => {
       await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
     }
-const out = await db.tx(async (tx) => {
-        const totalClinics =
+    const out = await db.tx(async (tx) => {
+    const totalClinics =
       (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [req.user.id]))?.n || 0;
     if (totalClinics <= 1) {
       return { early: [400, {
@@ -2446,7 +2446,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { existing, fallback } = out;
-        await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
+    await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
 
     return res.json({
       ok: true,
@@ -2523,8 +2523,8 @@ const out = await db.tx(async (tx) => {
 
   router.patch("/api-keys/:id", async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Chave API não encontrada.", code: "NOT_FOUND" }] };
     }
@@ -2540,7 +2540,7 @@ const out = await db.tx(async (tx) => {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { existing, name, active } = out;
-        return res.json({
+    return res.json({
       record: {
         id: existing.id,
         clinicId: existing.clinic_id,
@@ -2899,8 +2899,8 @@ export function createPublicApiV1Router(db) {
     }
 
     const nowIso = new Date().toISOString();
-const out = await db.tx(async (tx) => {
-        const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
 
     if (existing) {
       await tx.run(`
@@ -3212,8 +3212,8 @@ const out = await db.tx(async (tx) => {
 
   router.post("/appointments/:id/confirm", requireWrite, attachClinic, async (req, res) => {
     const clinic = req.clinic;
-const out = await db.tx(async (tx) => {
-        const appt = await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const out = await db.tx(async (tx) => {
+    const appt = await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!appt) {
       return { early: [404, { error: "Consulta não encontrada.", code: "NOT_FOUND" }] };
     }
