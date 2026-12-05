@@ -7,10 +7,10 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T1b |
+| Próxima tarefa | M1-T4 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 22/22; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 43/43; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -83,7 +83,7 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M1-T1:** (`1f0c008` `ef95115` `f3c3790`) adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
 - [x] **M1-T2:** (`e0d7416`) `createApp` usa o `Db` embrulhado. dep: M1-T1
 - [x] **M1-T3:** (`b1b86b4` `577fd17`) núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
-- [ ] **M1-T1b:** `tx` aninhada vira SAVEPOINT (SAVEPOINT/RELEASE/ROLLBACK TO), pelo handle e pelo `db` externo no contexto da tx. Atualiza spec §4.1 e testes. dep: M1-T3
+- [x] **M1-T1b:** (`809a43e` `82ef797` `6ce2162` `5bf3cac`) `tx` aninhada vira SAVEPOINT (SAVEPOINT/RELEASE/ROLLBACK TO), pelo handle e pelo `db` externo no contexto da tx. Atualiza spec §4.1 e testes. dep: M1-T3
 - [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T1b
 - [ ] **M1-T5:** núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
 - [ ] **M1-T6.G1** ‖ routes-admin + sus-clinica. dep: M1-T5
@@ -104,7 +104,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M2-T1: Postgres de dev e `createPgDb`.**
   Arquivos: `docker-compose.dev.yml` (postgres:17, porta 5432, volume), `.env.example` (`DATABASE_URL`, `PULSO_TEST_DATABASE_URL`), `server/data/pg.mjs`, `test/data-pg.test.mjs`, `.github/workflows/ci.yml` (service postgres:17).
   Interface: `createPgDb(url: string, opts?: {max?: number}): Db` (spec §4.1) e `translatePlaceholders(sql: string): string` (`?` → `$1..$n`, ignorando `?` entre aspas simples). Parsers: `int8` (20) e `numeric` (1700) → `Number`.
-  Mesma semântica de transação com `AsyncLocalStorage` (spec §4.1): o `db` externo dentro do contexto da `tx` usa o client da transação. Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
+  Mesma semântica de transação com `AsyncLocalStorage` (spec §4.1): o `db` externo dentro do contexto da `tx` usa o client da transação. Inclui os savepoints da M1-T1b (fila por contexto só com filho ativo, filho não aguardado desfeito, cancelamento em cascata). Pendências herdadas da M1-T1b: (1) falha no SQL de savepoint (`ROLLBACK TO`/`RELEASE`) deve marcar a tx de topo como falha e recusar o COMMIT, nos dois adaptadores; (2) a spec §4.1, regra 5, deve dizer que o `db` externo chamado por um neto cancelado com o topo vivo grava no ancestral vivo. Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
 - [ ] **M2-T2: runner de migrações e baseline.**
   Arquivos: `server/migrate.mjs`, `server/migrations/20261206T0000_baseline.sql`, `scripts/schema-diff.mjs`.
   Interface: `migrate(db: Db, dir?: string): Promise<{applied: string[]}>`, com `pg_advisory_lock(727001)` e a tabela `schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`. CLI: `node server/migrate.mjs`.
@@ -310,3 +310,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · M1-T2 · concluída · `e0d7416` · createApp e getDb entregam o Db embrulhado (sem embrulhar duas vezes). Revisão aprovada.
 - 2026-12-05 · M1-T3 · concluída · `b1b86b4` `577fd17` · helpers compartilhados assíncronos; createApp virou async; dispatchWebhookEvent fica fire-and-forget e nunca rejeita (vira fila na M3-T2). Revisão (opus) pediu correção: scripts/usuario.mjs com Db embrulhado e touchProblemFromNote atômico. Re-revisão aprovada.
 - 2026-12-05 · M1-T1b · Decisão: `tx` aninhada passa a usar SAVEPOINT em vez de lançar · Por quê: helpers transacionais (touchProblemFromNote, reserva, pagamento) serão chamados dentro de outras transações; SQLite e Postgres suportam savepoint · Custo se errado: baixo.
+- 2026-12-05 · M1-T1b · concluída · `809a43e` `82ef797` `6ce2162` `5bf3cac` · savepoints aninhados. Revisão (opus) em 3 rodadas: descendentes cancelados quando o topo termina, escrita do pai espera o filho aberto (fila só com filho ativo), filho não aguardado é desfeito, deadlock residual documentado na spec §4.1. Duas pendências menores passam para a M2-T1.
