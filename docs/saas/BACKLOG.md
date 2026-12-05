@@ -6,11 +6,11 @@
 
 | Campo | Valor |
 |---|---|
-| Marco atual | **M0, em execução (subagent-driven)** |
-| Próxima tarefa | M0-T4 |
-| Branch de trabalho | `saas/m0` |
+| Marco atual | **M1, em execução (subagent-driven)** |
+| Próxima tarefa | M1-T1 |
+| Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | 43 passam, 4 pulados (DATASUS sem base), 0 falham, depois da M0-T1 |
+| Testes | unit 6/6; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -73,8 +73,8 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M0-T1:** (`530e29a`) triar as 5 falhas da linha de base. DATASUS vira SKIP sem base; o 404 da "Demo por função" é investigado e corrigido. Aceite: `npm test` com `0 falhou`.
 - [x] **M0-T2:** (`f4e770b`) `node:test` em `test/`, scripts `test:unit`/`test:e2e`/`test` e CI no GitHub Actions. dep: M0-T1. Aceite: CI verde no push.
 - [x] **M0-T3:** (`89a3dac`, `cf7751f`) `scripts/db-calls-report.mjs` + allowlist. dep: M0-T2. Aceite: o relatório lista as chamadas (resultado real: 794, sendo 720 no banco principal).
-- [ ] **M0-T4:** marca Bio Leitura (spec D21): nome, logo e ícone na UI, no `index.html`, nas páginas públicas e nos textos que chegam ao paciente; o Pulsinho sai. dep: M0-T2. Aceite: `grep -rn "Pulso\b" src index.html public/*.html` mostra só identificadores internos justificados no relatório, e o typecheck e os testes estão verdes.
-- [ ] **M0-REV:** portão do marco.
+- [x] **M0-T4:** (`30cb638`) marca Bio Leitura (spec D21): nome, logo e ícone na UI, no `index.html`, nas páginas públicas e nos textos que chegam ao paciente; o Pulsinho sai. dep: M0-T2. Aceite: `grep -rn "Pulso\b" src index.html public/*.html` mostra só identificadores internos justificados no relatório, e o typecheck e os testes estão verdes.
+- [x] **M0-REV:** portão do marco (unit 6/6, e2e 43 passam, 4 pulados, 0 falhas, typecheck ok; a revisão do branch vai junto com a M1-T10; PR aguardando autorização de push).
 
 ## M1: Camada de dados assíncrona (SQLite)
 
@@ -292,9 +292,14 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-05 · aprovação · Decisão: **Coolify** no lugar de Swarm + Caddy (Q12); domínio próprio por configuração dinâmica do Traefik; backup horário do Coolify (RPO ≤ 1 h), com PITR em M12-T5 · Por quê: o Coolify já está na VPS e cobre proxy, TLS, rolling, backups e ambientes · Custo se errado: médio (alternativa registrada na spec D14 e D15).
 - 2026-12-05 · aprovação · Decisão: VPS com 2 vCPU, 8 GB e 100 GB NVMe (Q22); Evolution API confirmado (Q5); execução subagent-driven · Por quê: respostas do Davi · Custo se errado: nenhum.
 
+- 2026-12-05 · M0-REV · Decisão: a revisão profunda do branch (`/code-review high`) do M0 roda junto com a do M1 (M1-T10), porque o plano é um só (M0+M1) · Por quê: o diff do M0 é pequeno e foi revisado tarefa a tarefa · Custo se errado: baixo.
+- 2026-12-05 · M0-REV · Decisão: o trabalho continua empilhado localmente (`saas/m1` a partir de `saas/m0`) sem push nem PR · Por quê: push e PR são ações externas que exigem autorização · Custo se errado: nenhum (os PRs saem depois na ordem).
+
 ## Log de execução
 
 - 2026-12-05 · M0-T1 · concluída · `530e29a` · DATASUS vira SKIP sem base; o 404 do "Demo por função" era dependência da base (routes-sus 404 sem CID). Revisão aprovada, 4 achados menores no ledger do SDD.
 Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 
 - 2026-12-05 · planejamento · concluído · (sem commit) · spec, plano M0+M1, backlog, dúvidas e guia de retomada criados.
+- 2026-12-05 · M0-T4 · concluída · `30cb638` · marca Bio Leitura (logo, ícone, textos ao paciente). Os textos jurídicos ainda descrevem o software aberto (reescrita na M10-T7). Revisão aprovada.
+- 2026-12-05 · M0-REV · concluído · `saas/m0` · portão verde. A revisão do branch vai para a M1-T10, e PR/push aguardam a autorização do Davi.
