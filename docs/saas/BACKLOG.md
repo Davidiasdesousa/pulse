@@ -7,7 +7,7 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T3 |
+| Próxima tarefa | M1-T1b |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
 | Testes | unit 22/22; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
@@ -82,8 +82,9 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 
 - [x] **M1-T1:** (`1f0c008` `ef95115` `f3c3790`) adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
 - [x] **M1-T2:** (`e0d7416`) `createApp` usa o `Db` embrulhado. dep: M1-T1
-- [ ] **M1-T3:** núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
-- [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T3
+- [x] **M1-T3:** (`b1b86b4` `577fd17`) núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
+- [ ] **M1-T1b:** `tx` aninhada vira SAVEPOINT (SAVEPOINT/RELEASE/ROLLBACK TO), pelo handle e pelo `db` externo no contexto da tx. Atualiza spec §4.1 e testes. dep: M1-T3
+- [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T1b
 - [ ] **M1-T5:** núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
 - [ ] **M1-T6.G1** ‖ routes-admin + sus-clinica. dep: M1-T5
 - [ ] **M1-T6.G2** ‖ routes-growth. dep: M1-T5
@@ -307,3 +308,5 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · M0-REV · concluído · `saas/m0` · portão verde. A revisão do branch vai para a M1-T10, e PR/push aguardam a autorização do Davi.
 - 2026-12-05 · M1-T1 · concluída · `1f0c008` `ef95115` `f3c3790` · adaptador `wrapSqlite` (server/data/db.mjs) com trava, ALS e handle por tx; `.gitignore` libera `server/data/`. Duas rodadas de correção (deadlock e handle vazado); revisão (opus) aprovada.
 - 2026-12-05 · M1-T2 · concluída · `e0d7416` · createApp e getDb entregam o Db embrulhado (sem embrulhar duas vezes). Revisão aprovada.
+- 2026-12-05 · M1-T3 · concluída · `b1b86b4` `577fd17` · helpers compartilhados assíncronos; createApp virou async; dispatchWebhookEvent fica fire-and-forget e nunca rejeita (vira fila na M3-T2). Revisão (opus) pediu correção: scripts/usuario.mjs com Db embrulhado e touchProblemFromNote atômico. Re-revisão aprovada.
+- 2026-12-05 · M1-T1b · Decisão: `tx` aninhada passa a usar SAVEPOINT em vez de lançar · Por quê: helpers transacionais (touchProblemFromNote, reserva, pagamento) serão chamados dentro de outras transações; SQLite e Postgres suportam savepoint · Custo se errado: baixo.
