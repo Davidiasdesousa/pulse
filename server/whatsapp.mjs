@@ -87,6 +87,7 @@ const MEDIA_EXT = {
 export const MEDIA_FILE_RE = /^wa_[\w-]{1,80}\.(ogg|mp3|m4a|jpg|png|webp|pdf|bin)$/;
 
 // Fila anti-bloqueio do QR: uma mensagem por vez por conversa, com "digitando..." e intervalo.
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 45_000;
 const SEND_GAP_MS = 1200;
 const SEND_GAP_JITTER_MS = 800;
 const TYPING_MS_PER_CHAR = 35;
@@ -137,24 +138,33 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   let baileysLib = null;
   const hooks = { onInbound: [], onHumanReply: [] };
 
-  /** Varios modulos ouvem (IA, multiatendimento): cada chamada acrescenta, nao substitui. */
-  function setHooks(next = {}) {
+  /**
+   * Varios modulos ouvem (IA, multiatendimento): cada chamada acrescenta, nao substitui.
+   * `prioridade`: o ouvinte roda e termina ANTES dos demais (a distribuicao da equipe escolhe
+   * quem atende antes de a IA responder; antes isso valia pela ordem sincrona).
+   */
+  function setHooks(next = {}, { prioridade = false } = {}) {
     for (const [name, fn] of Object.entries(next)) {
-      if (typeof fn === "function" && hooks[name]) hooks[name].push(fn);
+      if (typeof fn === "function" && hooks[name]) hooks[name].push({ fn, prioridade });
     }
   }
 
-  function fireHook(name, payload) {
-    for (const fn of hooks[name] || []) {
+  /**
+   * Dispara os ouvintes sem nunca rejeitar (erro vira log). Os ouvintes comecam todos
+   * na hora, na ordem de registro. onInbound: nao aguardar (a IA pode demorar);
+   * onHumanReply: aguardar, e rapido e o envio depende dele estar gravado.
+   */
+  async function fireHook(name, payload) {
+    const roda = async (fn) => {
       try {
-        const out = fn(payload);
-        if (out && typeof out.catch === "function") {
-          out.catch((err) => log.error?.(`[whatsapp] hook ${name}:`, err?.message || err));
-        }
+        await fn(payload);
       } catch (err) {
         log.error?.(`[whatsapp] hook ${name}:`, err?.message || err);
       }
-    }
+    };
+    const todos = hooks[name] || [];
+    for (const h of todos) if (h.prioridade) await roda(h.fn);
+    await Promise.all(todos.filter((h) => !h.prioridade).map((h) => roda(h.fn)));
   }
 
   async function loadBaileys() {
@@ -174,25 +184,26 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // Configuracao da conexao
   // -------------------------------------------------------------------------
 
-  function getConnection(clinicId) {
-    let row = db.prepare("SELECT * FROM wa_connections WHERE clinic_id = ?").get(clinicId);
+  async function getConnection(clinicId) {
+    let row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     if (!row) {
-      db.prepare(
+      await db.run(
         "INSERT OR IGNORE INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, 'baileys', '', ?, ?)",
-      ).run(clinicId, "pwh_" + crypto.randomBytes(20).toString("hex"), new Date().toISOString());
-      row = db.prepare("SELECT * FROM wa_connections WHERE clinic_id = ?").get(clinicId);
+        [clinicId, "pwh_" + crypto.randomBytes(20).toString("hex"), new Date().toISOString()],
+      );
+      row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     }
     return row;
   }
 
-  function getProviderConfig(clinicId, provider) {
-    const all = decryptJson(getConnection(clinicId).config_enc, {});
+  async function getProviderConfig(clinicId, provider) {
+    const all = decryptJson((await getConnection(clinicId)).config_enc, {});
     return all[provider] || {};
   }
 
   /** Configuracao para a tela: segredos nunca saem, so "configurado: sim/nao". */
-  function getPublicConfig(clinicId) {
-    const conn = getConnection(clinicId);
+  async function getPublicConfig(clinicId) {
+    const conn = await getConnection(clinicId);
     const all = decryptJson(conn.config_enc, {});
     const providers = {};
     for (const [id, def] of Object.entries(WA_PROVIDERS)) {
@@ -215,10 +226,13 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return { activeProvider: conn.provider, providers };
   }
 
-  function saveConfig(clinicId, provider, input = {}) {
+  async function saveConfig(clinicId, provider, input = {}) {
     const def = WA_PROVIDERS[provider];
     if (!def) throw Object.assign(new Error("Provedor de WhatsApp desconhecido."), { status: 400 });
-    const conn = getConnection(clinicId);
+    // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.
+    await db.tx(async (tx) => {
+    await getConnection(clinicId);
+    const conn = await tx.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     const all = decryptJson(conn.config_enc, {});
     const current = all[provider] || {};
     const next = { ...current };
@@ -248,33 +262,34 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       throw Object.assign(new Error(`Preencha: ${missing.join(", ")}.`), { status: 400 });
     }
     all[provider] = next;
-    db.prepare("UPDATE wa_connections SET provider = ?, config_enc = ?, updated_at = ? WHERE clinic_id = ?").run(
+    await tx.run("UPDATE wa_connections SET provider = ?, config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
       provider,
       encryptJson(all),
       new Date().toISOString(),
       clinicId,
-    );
-    return getPublicConfig(clinicId);
+    ]);
+    });
+    return await getPublicConfig(clinicId);
   }
 
-  function setActiveProvider(clinicId, provider) {
+  async function setActiveProvider(clinicId, provider) {
     if (!WA_PROVIDERS[provider]) throw Object.assign(new Error("Provedor desconhecido."), { status: 400 });
-    getConnection(clinicId);
-    db.prepare("UPDATE wa_connections SET provider = ?, updated_at = ? WHERE clinic_id = ?").run(
+    await getConnection(clinicId);
+    await db.run("UPDATE wa_connections SET provider = ?, updated_at = ? WHERE clinic_id = ?", [
       provider,
       new Date().toISOString(),
       clinicId,
-    );
+    ]);
   }
 
-  function rotateWebhookToken(clinicId) {
-    getConnection(clinicId);
+  async function rotateWebhookToken(clinicId) {
+    await getConnection(clinicId);
     const token = "pwh_" + crypto.randomBytes(20).toString("hex");
-    db.prepare("UPDATE wa_connections SET webhook_token = ?, updated_at = ? WHERE clinic_id = ?").run(
+    await db.run("UPDATE wa_connections SET webhook_token = ?, updated_at = ? WHERE clinic_id = ?", [
       token,
       new Date().toISOString(),
       clinicId,
-    );
+    ]);
     return token;
   }
 
@@ -293,14 +308,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     };
   }
 
-  function getStatus(clinicId) {
-    const conn = getConnection(clinicId);
+  async function getStatus(clinicId) {
+    const conn = await getConnection(clinicId);
     const provider = conn.provider;
     const def = WA_PROVIDERS[provider] || WA_PROVIDERS.baileys;
     if (provider === "baileys") {
       return { provider, label: def.label, official: false, banRisk: true, ...baileysState(clinicId) };
     }
-    const cfg = getProviderConfig(clinicId, provider);
+    const cfg = await getProviderConfig(clinicId, provider);
     const configured = def.fields.filter((f) => f.required).every((f) => Boolean(cfg[f.key]));
     return {
       provider,
@@ -319,93 +334,106 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // Contatos e mensagens
   // -------------------------------------------------------------------------
 
-  function findPatientIdByPhone(clinicId, phone) {
-    const rows = db.prepare("SELECT id, phone FROM patients WHERE clinic_id = ? ORDER BY updated_at DESC").all(clinicId);
+  // `q` e o Db ou o handle da tx em que o chamador esta (padrao: o db do servico).
+  async function findPatientIdByPhone(clinicId, phone, q = db) {
+    const rows = await q.all("SELECT id, phone FROM patients WHERE clinic_id = ? ORDER BY updated_at DESC", [clinicId]);
     const hit = rows.find((p) => samePhone(p.phone, phone));
     return hit?.id || null;
   }
 
-  function findContactByPhone(clinicId, phone) {
+  async function findContactByPhone(clinicId, phone, q = db) {
     const clean = digitsOnly(phone);
-    const exact = db.prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?").get(clinicId, clean);
+    const exact = await q.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicId, clean]);
     if (exact) return exact;
-    const candidates = db
-      .prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND substr(phone, -8) = ?")
-      .all(clinicId, clean.slice(-8));
+    const candidates = await q.all("SELECT * FROM wa_contacts WHERE clinic_id = ? AND substr(phone, -8) = ?", [clinicId, clean.slice(-8)]);
     return candidates.find((c) => samePhone(c.phone, clean)) || null;
   }
 
-  function upsertContact(clinicId, { phone, name, jid }) {
+  async function upsertContact(clinicId, { phone, name, jid }, q = db) {
     const clean = digitsOnly(phone);
     if (!clean) throw Object.assign(new Error("Telefone inválido."), { status: 400 });
-    let contact = findContactByPhone(clinicId, clean);
-    const now = new Date().toISOString();
-    if (!contact) {
-      const id = makeId("wac");
-      db.prepare(`
+    // Procura-e-cria dependentes: atomico para duas mensagens simultaneas nao criarem o contato duas vezes.
+    return await q.tx(async (tx) => {
+      let contact = await findContactByPhone(clinicId, clean, tx);
+      const now = new Date().toISOString();
+      if (!contact) {
+        const id = makeId("wac");
+        await tx.run(
+          `
         INSERT INTO wa_contacts (id, clinic_id, phone, name, jid, patient_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id,
-        clinicId,
-        clean,
-        String(name || "").trim().slice(0, 120) || `Contato ${clean.slice(-4)}`,
-        jid || null,
-        findPatientIdByPhone(clinicId, clean),
-        now,
-      );
-      contact = db.prepare("SELECT * FROM wa_contacts WHERE id = ?").get(id);
-    } else if (jid && contact.jid !== jid) {
-      db.prepare("UPDATE wa_contacts SET jid = ? WHERE id = ?").run(jid, contact.id);
-      contact.jid = jid;
-    }
-    return contact;
+      `,
+          [
+            id,
+            clinicId,
+            clean,
+            String(name || "").trim().slice(0, 120) || `Contato ${clean.slice(-4)}`,
+            jid || null,
+            await findPatientIdByPhone(clinicId, clean, tx),
+            now,
+          ],
+        );
+        contact = await tx.one("SELECT * FROM wa_contacts WHERE id = ?", [id]);
+      } else if (jid && contact.jid !== jid) {
+        await tx.run("UPDATE wa_contacts SET jid = ? WHERE id = ?", [jid, contact.id]);
+        contact.jid = jid;
+      }
+      return contact;
+    });
   }
 
-  function insertMessage(clinicId, contactId, { direction, author = "", body, meta = {}, waId = null, status, error = null }) {
+  async function insertMessage(clinicId, contactId, { direction, author = "", body, meta = {}, waId = null, status, error = null }, q = db) {
     const id = makeId("wam");
     const now = new Date().toISOString();
-    db.prepare(`
+    return await q.tx(async (tx) => {
+      await tx.run(
+        `
       INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, wa_id, status, error, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, clinicId, contactId, direction, author, body, JSON.stringify(meta || {}), waId, status, error, now);
-    const preview = String(body || "").replace(/\s+/g, " ").slice(0, 140);
-    if (direction === "in") {
-      db.prepare(
-        "UPDATE wa_contacts SET last_message_at = ?, last_preview = ?, unread_count = unread_count + 1 WHERE id = ?",
-      ).run(now, preview, contactId);
-    } else {
-      db.prepare("UPDATE wa_contacts SET last_message_at = ?, last_preview = ? WHERE id = ?").run(now, preview, contactId);
-    }
-    return db.prepare("SELECT * FROM wa_messages WHERE id = ?").get(id);
+    `,
+        [id, clinicId, contactId, direction, author, body, JSON.stringify(meta || {}), waId, status, error, now],
+      );
+      const preview = String(body || "").replace(/\s+/g, " ").slice(0, 140);
+      if (direction === "in") {
+        await tx.run("UPDATE wa_contacts SET last_message_at = ?, last_preview = ?, unread_count = unread_count + 1 WHERE id = ?", [now, preview, contactId]);
+      } else {
+        await tx.run("UPDATE wa_contacts SET last_message_at = ?, last_preview = ? WHERE id = ?", [now, preview, contactId]);
+      }
+      return await tx.one("SELECT * FROM wa_messages WHERE id = ?", [id]);
+    });
   }
 
-  function isDuplicate(clinicId, waId) {
-    return Boolean(
-      waId && db.prepare("SELECT 1 FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1").get(clinicId, waId),
-    );
+  async function isDuplicate(clinicId, waId, q = db) {
+    return Boolean(waId && (await q.one("SELECT 1 FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId])));
   }
 
   /** Mensagem recebida de um paciente/lead (qualquer provedor). */
-  function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }) {
+  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }) {
     const body = String(text || "").trim().slice(0, 8000);
     if (!digitsOnly(phone) || !body) return null;
-    if (isDuplicate(clinicId, waId)) return { duplicate: true };
-    const isNew = !findContactByPhone(clinicId, phone);
-    const contact = upsertContact(clinicId, { phone, name, jid });
-    const message = insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received" });
-    fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
+    // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
+    const gravado = await db.tx(async (tx) => {
+      if (await isDuplicate(clinicId, waId, tx)) return null;
+      const isNew = !(await findContactByPhone(clinicId, phone, tx));
+      const contact = await upsertContact(clinicId, { phone, name, jid }, tx);
+      const message = await insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received" }, tx);
+      return { contact, message, isNew };
+    });
+    if (!gravado) return { duplicate: true };
+    const { contact, message, isNew } = gravado;
+    // Fora da tx e sem aguardar: a IA pode demorar (LLM/WhatsApp).
+    void fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
     return { contactId: contact.id, messageId: message.id };
   }
 
   /** Resposta que o atendente mandou direto do celular: entra na conversa (so de contato que ja existe). */
-  function recordOutgoingFromPhone(clinicId, { phone, text, waId }) {
+  async function recordOutgoingFromPhone(clinicId, { phone, text, waId }) {
     const body = String(text || "").trim();
-    if (!body || isDuplicate(clinicId, waId)) return null;
-    const contact = findContactByPhone(clinicId, phone);
+    if (!body || (await isDuplicate(clinicId, waId))) return null;
+    const contact = await findContactByPhone(clinicId, phone);
     if (!contact) return null;
-    fireHook("onHumanReply", { clinicId, contactId: contact.id });
-    return insertMessage(clinicId, contact.id, {
+    await fireHook("onHumanReply", { clinicId, contactId: contact.id });
+    return await insertMessage(clinicId, contact.id, {
       direction: "out",
       author: "Celular",
       body,
@@ -420,9 +448,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // -------------------------------------------------------------------------
 
   async function sendViaProvider(clinicId, contact, text, { typing = false } = {}) {
-    const provider = getConnection(clinicId).provider;
+    const provider = (await getConnection(clinicId)).provider;
     const digits = digitsOnly(contact.phone);
-    const cfg = getProviderConfig(clinicId, provider);
+    const cfg = await getProviderConfig(clinicId, provider);
 
     try {
       if (provider === "baileys") {
@@ -512,12 +540,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function sendText(clinicId, contactId, text, { author = "", meta = {}, typing = false, userId = null, silentHuman = false } = {}) {
     const body = String(text || "").trim().slice(0, 4000);
     if (!body) throw Object.assign(new Error("Mensagem vazia."), { status: 400 });
-    const contact = db.prepare("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?").get(contactId, clinicId);
+    const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
     if (!contact) throw Object.assign(new Error("Conversa não encontrada."), { status: 404 });
     // Atendente (pessoa) respondeu: a IA sai de cena nesta conversa.
-    if (author !== "IA" && !silentHuman) fireHook("onHumanReply", { clinicId, contactId: contact.id, userId });
+    if (author !== "IA" && !silentHuman) await fireHook("onHumanReply", { clinicId, contactId: contact.id, userId });
     const result = await sendViaProvider(clinicId, contact, body, { typing });
-    return insertMessage(clinicId, contact.id, {
+    return await insertMessage(clinicId, contact.id, {
       direction: "out",
       author,
       body,
@@ -583,11 +611,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   async function connect(clinicId) {
-    getConnection(clinicId);
+    await getConnection(clinicId);
     let s = sessions.get(clinicId);
     if (s && (s.status === "connecting" || s.status === "connected" || s.status === "qr")) return baileysState(clinicId);
     if (!s) {
-      s = { sock: null, status: "disconnected", qrDataUrl: null, connectedUser: null, lastError: null, tries: 0, manualStop: false, sentIds: new Set(), queues: new Map() };
+      s = { sock: null, status: "disconnected", qrDataUrl: null, connectedUser: null, lastError: null, tries: 0, manualStop: false, sentIds: new Set(), queues: new Map(), upsertTail: Promise.resolve() };
       sessions.set(clinicId, s);
     }
     s.manualStop = false;
@@ -653,7 +681,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         }
       });
 
-      sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      const processarUpsert = async ({ messages, type }) => {
         if (type !== "notify" && type !== "append") return;
         for (const m of messages) {
           try {
@@ -665,9 +693,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
               const outText = m.message.conversation || m.message.extendedTextMessage?.text || "";
               if (!outText.trim() || s.sentIds.has(m.key.id)) continue;
               const phone = remoteJid.endsWith("@lid")
-                ? db.prepare("SELECT phone FROM wa_contacts WHERE clinic_id = ? AND jid = ?").get(clinicId, remoteJid)?.phone
+                ? (await db.one("SELECT phone FROM wa_contacts WHERE clinic_id = ? AND jid = ?", [clinicId, remoteJid]))?.phone
                 : remoteJid.replace(/[:@].+$/, "");
-              if (phone) recordOutgoingFromPhone(clinicId, { phone, text: outText, waId: m.key.id });
+              if (phone) await recordOutgoingFromPhone(clinicId, { phone, text: outText, waId: m.key.id });
               continue;
             }
             if (type !== "notify") continue;
@@ -676,10 +704,20 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             let meta = {};
             if (!body.trim()) {
               let media = null;
+              // O download do Baileys nao tem timeout; sem este limite uma midia travada pararia a fila da sessao.
+              let timer;
               try {
-                media = await readIncomingMedia(clinicId, m, downloadMediaMessage);
+                media = await Promise.race([
+                  readIncomingMedia(clinicId, m, downloadMediaMessage),
+                  new Promise((_, rejeita) => {
+                    timer = setTimeout(() => rejeita(new Error("timeout no download da midia")), MEDIA_DOWNLOAD_TIMEOUT_MS);
+                  }),
+                ]);
               } catch (err) {
                 media = { text: "📎 Mídia recebida (não foi possível baixar)", meta: {} };
+              }
+              finally {
+                clearTimeout(timer);
               }
               if (!media) continue;
               body = media.text;
@@ -688,7 +726,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             // Contas novas chegam como @lid: o numero real vem em senderPn.
             const pnJid = remoteJid.endsWith("@lid") ? m.key.senderPn || remoteJid : remoteJid;
             const phone = pnJid.replace(/[:@].+$/, "");
-            handleInbound(clinicId, {
+            await handleInbound(clinicId, {
               phone,
               name: m.pushName,
               text: body,
@@ -700,6 +738,13 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             log.error?.("[whatsapp] erro ao processar mensagem:", err?.message || err);
           }
         }
+      };
+
+      // Eventos em fila por sessao: a ordem de chegada das mensagens se mantem mesmo com o banco assincrono.
+      sock.ev.on("messages.upsert", (evento) => {
+        s.upsertTail = s.upsertTail
+          .then(() => processarUpsert(evento))
+          .catch((err) => log.error?.("[whatsapp] erro ao processar lote:", err?.message || err));
       });
     } catch (err) {
       s.status = "disconnected";
@@ -729,7 +774,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
 
   /** Ao subir o servidor: reconecta as clinicas que ja tinham lido o QR. */
   async function resumeSavedSessions() {
-    const rows = db.prepare("SELECT clinic_id FROM wa_connections WHERE provider = 'baileys'").all();
+    const rows = await db.all("SELECT clinic_id FROM wa_connections WHERE provider = 'baileys'");
     for (const r of rows) {
       if (fs.existsSync(path.join(authDir(r.clinic_id), "creds.json"))) {
         connect(r.clinic_id).catch(() => {});
@@ -758,10 +803,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // Webhook (API oficial + gateways)
   // -------------------------------------------------------------------------
 
-  function checkWebhookAuth(clinicId, req) {
-    const conn = db.prepare("SELECT * FROM wa_connections WHERE clinic_id = ?").get(clinicId);
+  async function checkWebhookAuth(clinicId, req) {
+    const conn = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     if (!conn) return { ok: false };
-    const meta = getProviderConfig(clinicId, "meta");
+    const meta = await getProviderConfig(clinicId, "meta");
     const sig = String(req.headers["x-hub-signature-256"] || "");
     if (meta.appSecret && sig && req.rawBody) {
       const expected = "sha256=" + crypto.createHmac("sha256", meta.appSecret).update(req.rawBody).digest("hex");
@@ -773,8 +818,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return { ok: provided.length === expected.length && crypto.timingSafeEqual(provided, expected), conn };
   }
 
-  function verifyMetaChallenge(clinicId, query) {
-    const meta = getProviderConfig(clinicId, "meta");
+  async function verifyMetaChallenge(clinicId, query) {
+    const meta = await getProviderConfig(clinicId, "meta");
     if (query["hub.mode"] === "subscribe" && meta.verifyToken && query["hub.verify_token"] === meta.verifyToken) {
       return String(query["hub.challenge"] || "");
     }
@@ -782,7 +827,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   /** Le o payload de qualquer provedor e grava as mensagens recebidas. Devolve quantas entraram. */
-  function ingestWebhook(clinicId, body = {}) {
+  async function ingestWebhook(clinicId, body = {}) {
     let count = 0;
     const take = (r) => {
       if (r && !r.duplicate) count += 1;
@@ -798,7 +843,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             const text = msg.text?.body || msg.button?.text || msg.interactive?.button_reply?.title || "";
             if (!from || !text) continue;
             const name = (val.contacts || []).find((c) => digitsOnly(c.wa_id) === from)?.profile?.name || from;
-            take(handleInbound(clinicId, { phone: from, name, text, waId: msg.id }));
+            take(await handleInbound(clinicId, { phone: from, name, text, waId: msg.id }));
           }
         }
       }
@@ -812,7 +857,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       const direct = jid.endsWith("@c.us") || jid.endsWith("@s.whatsapp.net");
       if (body.event === "message" && !p.fromMe && direct && p.body) {
         take(
-          handleInbound(clinicId, {
+          await handleInbound(clinicId, {
             phone: jid.split("@")[0],
             name: p._data?.notifyName || p._data?.pushName || "",
             text: String(p.body),
@@ -838,7 +883,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       Boolean(body.isGroup || body.message?.isGroup) || /@g\.us$|@broadcast$|@newsletter$|-group$/i.test(chat);
     if (!fromMe && !notChat && phone && text) {
       take(
-        handleInbound(clinicId, {
+        await handleInbound(clinicId, {
           phone,
           name: body.pushName || body.senderName || "",
           text: String(text),

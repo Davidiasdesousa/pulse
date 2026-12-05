@@ -187,45 +187,47 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     model: a.model || "",
   });
 
-  function listAgents(clinicId) {
-    return db.prepare("SELECT * FROM wa_ai_agents WHERE clinic_id = ? ORDER BY created_at").all(clinicId).map(formatAgent);
+  async function listAgents(clinicId) {
+    return (await db.all("SELECT * FROM wa_ai_agents WHERE clinic_id = ? ORDER BY created_at", [clinicId])).map(formatAgent);
   }
 
-  function getAgent(clinicId, agentId) {
+  async function getAgent(clinicId, agentId) {
     if (!agentId) return null;
-    const a = db.prepare("SELECT * FROM wa_ai_agents WHERE id = ? AND clinic_id = ?").get(agentId, clinicId);
+    const a = await db.one("SELECT * FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [agentId, clinicId]);
     return a ? formatAgent(a) : null;
   }
 
   /** Agente ativo que atende este setor (null = conversas sem setor, a triagem). */
-  function agentForDepartment(clinicId, departmentId) {
+  async function agentForDepartment(clinicId, departmentId) {
     const a = departmentId
-      ? db.prepare("SELECT * FROM wa_ai_agents WHERE clinic_id = ? AND department_id = ? AND active = 1 ORDER BY created_at LIMIT 1").get(clinicId, departmentId)
-      : db.prepare("SELECT * FROM wa_ai_agents WHERE clinic_id = ? AND department_id IS NULL AND active = 1 ORDER BY created_at LIMIT 1").get(clinicId);
+      ? await db.one("SELECT * FROM wa_ai_agents WHERE clinic_id = ? AND department_id = ? AND active = 1 ORDER BY created_at LIMIT 1", [clinicId, departmentId])
+      : await db.one("SELECT * FROM wa_ai_agents WHERE clinic_id = ? AND department_id IS NULL AND active = 1 ORDER BY created_at LIMIT 1", [clinicId]);
     return a ? formatAgent(a) : null;
   }
 
-  function saveAgent(clinicId, { id, name, instructions, departmentId, active, model }) {
+  async function saveAgent(clinicId, { id, name, instructions, departmentId, active, model }) {
     const fail = (status, message, code) => Object.assign(new Error(message), { status, code });
     const cleanName = String(name || "").trim().slice(0, 40);
     if (!cleanName) throw fail(400, "Dê um nome ao agente.", "INVALID_NAME");
     const dep = departmentId ? String(departmentId) : null;
-    if (dep && !db.prepare("SELECT 1 FROM wa_departments WHERE id = ? AND clinic_id = ?").get(dep, clinicId)) {
+    if (dep && !(await db.one("SELECT 1 FROM wa_departments WHERE id = ? AND clinic_id = ?", [dep, clinicId]))) {
       throw fail(404, "Setor não encontrado.", "NOT_FOUND");
     }
     const text = String(instructions || "").slice(0, 4000);
     const on = active === false ? 0 : 1;
     const modelo = String(model || "").trim().slice(0, 120);
     if (id) {
-      const cur = db.prepare("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?").get(id, clinicId);
-      if (!cur) throw fail(404, "Agente não encontrado.", "NOT_FOUND");
-      db.prepare("UPDATE wa_ai_agents SET name = ?, instructions = ?, department_id = ?, active = ?, model = ? WHERE id = ?").run(cleanName, text, dep, on, modelo, id);
-      // Desligado ou mudou de setor: as conversas dele voltam para a fila do setor.
-      if (!on) db.prepare("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?").run(clinicId, id);
-      return getAgent(clinicId, id);
+      await db.tx(async (tx) => {
+        const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [id, clinicId]);
+        if (!cur) throw fail(404, "Agente não encontrado.", "NOT_FOUND");
+        await tx.run("UPDATE wa_ai_agents SET name = ?, instructions = ?, department_id = ?, active = ?, model = ? WHERE id = ?", [cleanName, text, dep, on, modelo, id]);
+        // Desligado ou mudou de setor: as conversas dele voltam para a fila do setor.
+        if (!on) await tx.run("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?", [clinicId, id]);
+      });
+      return await getAgent(clinicId, id);
     }
     const newId = `agt_${crypto.randomBytes(8).toString("hex")}`;
-    db.prepare("INSERT INTO wa_ai_agents (id, clinic_id, name, instructions, department_id, active, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    await db.run("INSERT INTO wa_ai_agents (id, clinic_id, name, instructions, department_id, active, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
       newId,
       clinicId,
       cleanName,
@@ -234,15 +236,17 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
       on,
       modelo,
       new Date().toISOString(),
-    );
-    return getAgent(clinicId, newId);
+    ]);
+    return await getAgent(clinicId, newId);
   }
 
-  function deleteAgent(clinicId, agentId) {
-    const cur = db.prepare("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?").get(agentId, clinicId);
-    if (!cur) throw Object.assign(new Error("Agente não encontrado."), { status: 404, code: "NOT_FOUND" });
-    db.prepare("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?").run(clinicId, agentId);
-    db.prepare("DELETE FROM wa_ai_agents WHERE id = ?").run(agentId);
+  async function deleteAgent(clinicId, agentId) {
+    await db.tx(async (tx) => {
+      const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [agentId, clinicId]);
+      if (!cur) throw Object.assign(new Error("Agente não encontrado."), { status: 404, code: "NOT_FOUND" });
+      await tx.run("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?", [clinicId, agentId]);
+      await tx.run("DELETE FROM wa_ai_agents WHERE id = ?", [agentId]);
+    });
   }
 
   const turns = new Map(); // contactId -> ticket da ultima mensagem que agendou resposta
@@ -252,7 +256,11 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   // Configuracao
   // ---------------------------------------------------------------------------
 
-  function getRow(clinicId) {
+  // FRONTEIRA (M1-T6.INT): getSettings, getProviderConfig, saveSettings e saveProviderConfig
+  // continuam sincronos (repasse legado db.prepare) porque fila.mjs (G4) e scripts/run-tests.mjs
+  // (nucleo) os chamam sem await. Os pares assincronos (getRow/lerSettings/lerProviderConfig/
+  // salvarSettings/salvarProviderConfig) sao o caminho interno deste grupo.
+  function getRowSync(clinicId) {
     let row = db.prepare("SELECT * FROM clinic_ai WHERE clinic_id = ?").get(clinicId);
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO clinic_ai (clinic_id, updated_at) VALUES (?, ?)").run(clinicId, new Date().toISOString());
@@ -261,11 +269,32 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     return row;
   }
 
+  async function getRow(clinicId) {
+    let row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
+    if (!row) {
+      await db.run("INSERT OR IGNORE INTO clinic_ai (clinic_id, updated_at) VALUES (?, ?)", [clinicId, new Date().toISOString()]);
+      row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
+    }
+    return row;
+  }
+
   function getSettings(clinicId) {
     let cur = {};
     try {
-      cur = JSON.parse(getRow(clinicId).settings_json || "{}");
+      cur = JSON.parse(getRowSync(clinicId).settings_json || "{}");
     } catch {}
+    return montarSettings(cur);
+  }
+
+  async function lerSettings(clinicId) {
+    let cur = {};
+    try {
+      cur = JSON.parse((await getRow(clinicId)).settings_json || "{}");
+    } catch {}
+    return montarSettings(cur);
+  }
+
+  function montarSettings(cur) {
     return {
       ...AI_SETTINGS_DEFAULTS,
       ...cur,
@@ -281,8 +310,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     };
   }
 
-  function saveSettings(clinicId, input = {}) {
-    const base = getSettings(clinicId);
+  function calcSettings(base, input = {}) {
     const clampNum = (v, min, max, fallback) => {
       const n = Number(v);
       return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
@@ -341,7 +369,13 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     };
     if (input.publicBaseUrl !== undefined) next.publicBaseUrl = String(input.publicBaseUrl || "").slice(0, 200);
     else if (base.publicBaseUrl) next.publicBaseUrl = base.publicBaseUrl;
-    getRow(clinicId);
+    return next;
+  }
+
+  /** Versao sincrona (fronteira): ver comentario acima. */
+  function saveSettings(clinicId, input = {}) {
+    const next = calcSettings(getSettings(clinicId), input);
+    getRowSync(clinicId);
     db.prepare("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?").run(
       JSON.stringify(next),
       new Date().toISOString(),
@@ -350,18 +384,43 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     return next;
   }
 
+  async function salvarSettings(clinicId, input = {}) {
+    // Le-mescla-grava na mesma tx: gravacoes simultaneas nao perdem campos umas das outras.
+    return await db.tx(async (tx) => {
+      const next = calcSettings(await lerSettings(clinicId), input);
+      await getRow(clinicId);
+      await tx.run("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?", [
+        JSON.stringify(next),
+        new Date().toISOString(),
+        clinicId,
+      ]);
+      return next;
+    });
+  }
+
   /** Guarda o endereco publico do Pulso (para a IA mandar o link de agendamento). */
-  function rememberPublicBaseUrl(clinicId, origin) {
-    const s = getSettings(clinicId);
-    if (origin && s.publicBaseUrl !== origin) saveSettings(clinicId, { publicBaseUrl: origin });
+  async function rememberPublicBaseUrl(clinicId, origin) {
+    await db.tx(async () => {
+      const s = await lerSettings(clinicId);
+      if (origin && s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
+    });
   }
 
   function getProviderConfig(clinicId) {
-    return decryptJson(getRow(clinicId).config_enc, {});
+    return decryptJson(getRowSync(clinicId).config_enc, {});
   }
 
-  function getPublicProviderConfig(clinicId) {
-    const cfg = getProviderConfig(clinicId);
+  async function lerProviderConfig(clinicId) {
+    return decryptJson((await getRow(clinicId)).config_enc, {});
+  }
+
+  async function getPublicProviderConfig(clinicId) {
+    return publicProviderConfig(await lerProviderConfig(clinicId));
+  }
+
+  const modeloPadrao = (cfg) => (cfg.provider ? cfg.model || AI_PROVIDERS[cfg.provider]?.defaultModel || "" : "");
+
+  function publicProviderConfig(cfg) {
     return {
       provider: cfg.provider || "",
       model: cfg.model || "",
@@ -377,10 +436,9 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     };
   }
 
-  function saveProviderConfig(clinicId, input = {}) {
+  function calcProviderConfig(cur, input = {}) {
     const provider = String(input.provider || "");
     if (!AI_PROVIDERS[provider]) throw Object.assign(new Error("Provedor de IA desconhecido."), { status: 400 });
-    const cur = getProviderConfig(clinicId);
     const apiKey = String(input.apiKey || "").trim();
     const next = {
       provider,
@@ -403,13 +461,32 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     if (AI_PROVIDERS[provider].needsKey && !next.apiKey) {
       throw Object.assign(new Error("Cole a chave de API do provedor."), { status: 400 });
     }
-    getRow(clinicId);
+    return next;
+  }
+
+  /** Versao sincrona (fronteira): ver comentario acima. */
+  function saveProviderConfig(clinicId, input = {}) {
+    const next = calcProviderConfig(getProviderConfig(clinicId), input);
+    getRowSync(clinicId);
     db.prepare("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?").run(
       encryptJson(next),
       new Date().toISOString(),
       clinicId,
     );
-    return getPublicProviderConfig(clinicId);
+    return publicProviderConfig(getProviderConfig(clinicId));
+  }
+
+  async function salvarProviderConfig(clinicId, input = {}) {
+    return await db.tx(async (tx) => {
+      const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
+      await getRow(clinicId);
+      await tx.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
+        encryptJson(next),
+        new Date().toISOString(),
+        clinicId,
+      ]);
+      return await getPublicProviderConfig(clinicId);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -421,12 +498,12 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
    * `model` troca o modelo só nesta chamada (modelo do uso ou do agente).
    */
   async function callModel(clinicId, { system, messages, maxTokens = 400, temperature = 0.4, feature = "outro", model: modeloDoUso = "", agentId = null, who = "" }) {
-    const cfg = getProviderConfig(clinicId);
+    const cfg = await lerProviderConfig(clinicId);
     const provider = cfg.provider;
     if (!provider || !AI_PROVIDERS[provider]) return { ok: false, noKey: true, error: "IA não configurada." };
     if (AI_PROVIDERS[provider].needsKey && !cfg.apiKey) return { ok: false, noKey: true, error: "Chave de IA ausente." };
     const model = String(modeloDoUso || "").trim() || cfg.model || AI_PROVIDERS[provider].defaultModel;
-    const { custos } = getSettings(clinicId);
+    const { custos } = await lerSettings(clinicId);
     const tetoCents = Math.round((Number(custos.tetoMensalReais) || 0) * 100);
     if (tetoCents > 0 && (await gastoDoMesCents(db, clinicId, custos.dolar)) >= tetoCents) {
       return { ok: false, limite: true, error: "A IA atingiu o teto de gasto do mês. A gestão pode subir o teto em IA da clínica." };
@@ -529,12 +606,12 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   // Contexto da clinica (so o necessario, nada de prontuario)
   // ---------------------------------------------------------------------------
 
-  function buildSystemPrompt(clinicId, contact, agent = null) {
-    const base = buildBasePrompt(clinicId, contact);
+  async function buildSystemPrompt(clinicId, contact, agent = null) {
+    const base = await buildBasePrompt(clinicId, contact);
     if (!agent) return base;
-    const deps = db.prepare("SELECT id, name FROM wa_departments WHERE clinic_id = ? ORDER BY sort_order, name").all(clinicId);
+    const deps = await db.all("SELECT id, name FROM wa_departments WHERE clinic_id = ? ORDER BY sort_order, name", [clinicId]);
     const here = deps.find((d) => d.id === agent.departmentId);
-    const others = getSettings(clinicId).permissoes.whatsapp.encaminharSetor ? deps.filter((d) => d.id !== agent.departmentId).map((d) => d.name) : [];
+    const others = (await lerSettings(clinicId)).permissoes.whatsapp.encaminharSetor ? deps.filter((d) => d.id !== agent.departmentId).map((d) => d.name) : [];
     return `${base}
 
 VOCÊ É O AGENTE "${agent.name}"${here ? `, do setor ${here.name}` : ", da triagem (primeiro contato)"}.
@@ -548,31 +625,27 @@ As regras de saúde e segurança acima valem sempre, acima das instruções abai
 ${agent.instructions ? `\nINSTRUÇÕES DESTE AGENTE:\n${agent.instructions}` : ""}`;
   }
 
-  function buildBasePrompt(clinicId, contact) {
-    const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(clinicId);
-    const settings = getSettings(clinicId);
-    const services = db
-      .prepare(
-        "SELECT name, category, duration_min, price_cents, deposit_cents FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order, name",
-      )
-      .all(clinicId);
-    const professionals = db
-      .prepare("SELECT name, role FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY name")
-      .all(clinicId);
+  async function buildBasePrompt(clinicId, contact) {
+    const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [clinicId]);
+    const settings = await lerSettings(clinicId);
+    const services = await db.all(
+      "SELECT name, category, duration_min, price_cents, deposit_cents FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order, name",
+      [clinicId],
+    );
+    const professionals = await db.all("SELECT name, role FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY name", [clinicId]);
 
     let patientLine = "Ainda não identificado como paciente da clínica.";
     if (contact.patient_id) {
-      const p = db.prepare("SELECT name FROM patients WHERE id = ? AND clinic_id = ?").get(contact.patient_id, clinicId);
-      const next = db
-        .prepare(`
+      const p = await db.one("SELECT name FROM patients WHERE id = ? AND clinic_id = ?", [contact.patient_id, clinicId]);
+      const next = await db
+        .one(`
           SELECT a.starts_at, pr.name AS professional, s.name AS service
           FROM appointments a
           LEFT JOIN professionals pr ON pr.id = a.professional_id
           LEFT JOIN services s ON s.id = a.service_id
           WHERE a.patient_id = ? AND a.clinic_id = ? AND a.starts_at >= ? AND a.status NOT IN ('cancelled', 'no_show')
           ORDER BY a.starts_at ASC LIMIT 1
-        `)
-        .get(contact.patient_id, clinicId, nowSpLocal());
+        `, [contact.patient_id, clinicId, nowSpLocal()]);
       patientLine = `Paciente cadastrado: ${p?.name || contact.name}.`;
       if (next) {
         const quando = new Date(`${next.starts_at}${/[zZ]|[+-]\d\d:?\d\d$/.test(next.starts_at) ? "" : "-03:00"}`).toLocaleString("pt-BR", {
@@ -650,13 +723,13 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
    * O que a clinica mandou depois da ultima mensagem do paciente vai em `alreadySent`,
    * para entrar no prompt como "ja enviado, nao repita". Nada se perde.
    */
-  function buildHistory(contactId) {
-    const rows = db
-      .prepare(
+  async function buildHistory(contactId) {
+    const rows = (
+      await db.all(
         "SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, rowid DESC LIMIT 16",
+        [contactId],
       )
-      .all(contactId)
-      .reverse();
+    ).reverse();
     const msgs = [];
     for (const r of rows) {
       let meta = {};
@@ -680,11 +753,11 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
 
   /** Gera a resposta (sem enviar). Devolve { ok, text, handoff } ou { ok:false, error }. */
   async function draftReply(clinicId, contactId) {
-    const contact = db.prepare("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?").get(contactId, clinicId);
+    const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
     if (!contact) return { ok: false, error: "Conversa não encontrada." };
-    const agent = getAgent(clinicId, contact.assigned_agent_id);
-    const { messages, alreadySent } = buildHistory(contactId);
-    let system = buildSystemPrompt(clinicId, contact, agent?.active ? agent : null);
+    const agent = await getAgent(clinicId, contact.assigned_agent_id);
+    const { messages, alreadySent } = await buildHistory(contactId);
+    let system = await buildSystemPrompt(clinicId, contact, agent?.active ? agent : null);
     if (!messages.length) {
       // So acontece na sugestao manual: o paciente nunca escreveu.
       messages.push({ role: "user", content: "(O paciente ainda não escreveu. Escreva uma mensagem curta de retomada de contato.)" });
@@ -699,7 +772,7 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
       system,
       messages,
       feature: "whatsapp",
-      model: ativo?.model || getSettings(clinicId).modelos.whatsapp,
+      model: ativo?.model || (await lerSettings(clinicId)).modelos.whatsapp,
       agentId: ativo?.id || null,
     });
     if (!res.ok) return res;
@@ -719,34 +792,33 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
     return Boolean(contact?.ai_paused_until && Date.parse(contact.ai_paused_until) > Date.now());
   }
 
-  function pause(clinicId, contactId, hours = getSettings(clinicId).humanPauseHours) {
+  async function pause(clinicId, contactId, hours) {
+    if (hours === undefined) hours = (await lerSettings(clinicId)).humanPauseHours;
     const h = Number(hours) || 0;
     const until = h > 0 ? new Date(Date.now() + h * 3600_000).toISOString() : null;
-    db.prepare("UPDATE wa_contacts SET ai_paused_until = ? WHERE id = ? AND clinic_id = ?").run(until, contactId, clinicId);
+    await db.run("UPDATE wa_contacts SET ai_paused_until = ? WHERE id = ? AND clinic_id = ?", [until, contactId, clinicId]);
     return until;
   }
 
-  function resume(clinicId, contactId) {
-    db.prepare("UPDATE wa_contacts SET ai_paused_until = NULL, needs_human = 0, ai_error = NULL WHERE id = ? AND clinic_id = ?").run(
+  async function resume(clinicId, contactId) {
+    await db.run("UPDATE wa_contacts SET ai_paused_until = NULL, needs_human = 0, ai_error = NULL WHERE id = ? AND clinic_id = ?", [
       contactId,
       clinicId,
-    );
+    ]);
   }
 
-  function repliesToday(clinicId) {
+  async function repliesToday(clinicId) {
     return (
-      db
-        .prepare("SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND author = 'IA' AND created_at >= ?")
-        .get(clinicId, todayStartIso())?.n || 0
+      (await db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND author = 'IA' AND created_at >= ?", [clinicId, todayStartIso()]))?.n || 0
     );
   }
 
-  function pickRule(clinicId, contact, text, isNew) {
-    const s = getSettings(clinicId);
-    const clinic = db.prepare("SELECT name FROM clinics WHERE id = ?").get(clinicId);
+  async function pickRule(clinicId, contact, text, isNew) {
+    const s = await lerSettings(clinicId);
+    const clinic = await db.one("SELECT name FROM clinics WHERE id = ?", [clinicId]);
     // Nome da ficha vale mais que o apelido do WhatsApp.
     const patient = contact.patient_id
-      ? db.prepare("SELECT name FROM patients WHERE id = ? AND clinic_id = ?").get(contact.patient_id, clinicId)
+      ? await db.one("SELECT name FROM patients WHERE id = ? AND clinic_id = ?", [contact.patient_id, clinicId])
       : null;
     const primeiro = String(patient?.name || contact.name || "").split(" ")[0] || "";
     const fill = (t) => String(t).replaceAll("{nome}", primeiro).replaceAll("{clinica}", clinic?.name || "clínica").trim();
@@ -778,36 +850,36 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   }
 
   async function replyWithAi(clinicId, contactId, depth = 0) {
-    const contact = db.prepare("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?").get(contactId, clinicId);
+    const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
     if (!contact || isPaused(contact)) return null;
     // Conversa com uma pessoa e sem agente: com agentes configurados, quem responde é a pessoa.
-    if (contact.assigned_user_id && !contact.assigned_agent_id && listAgents(clinicId).some((a) => a.active)) return null;
-    const s = getSettings(clinicId);
+    if (contact.assigned_user_id && !contact.assigned_agent_id && (await listAgents(clinicId)).some((a) => a.active)) return null;
+    const s = await lerSettings(clinicId);
     if (!s.autoReply) return null;
-    if (repliesToday(clinicId) >= s.maxRepliesPerDay) return null;
+    if ((await repliesToday(clinicId)) >= s.maxRepliesPerDay) return null;
     const draft = await draftReply(clinicId, contactId);
     if (!draft.ok) {
       // Nada de resposta pronta para o paciente: a conversa vai para a equipe, com o motivo.
       if (!draft.noKey) log.error?.("[ia] erro:", draft.error);
-      db.prepare("UPDATE wa_contacts SET needs_human = 1, ai_error = ? WHERE id = ?").run(
+      await db.run("UPDATE wa_contacts SET needs_human = 1, ai_error = ? WHERE id = ?", [
         String(draft.error || "A IA não respondeu.").slice(0, 300),
         contactId,
-      );
+      ]);
       return null;
     }
     // Atendente pode ter assumido enquanto a IA pensava.
-    if (isPaused(db.prepare("SELECT ai_paused_until FROM wa_contacts WHERE id = ?").get(contactId))) return null;
+    if (isPaused(await db.one("SELECT ai_paused_until FROM wa_contacts WHERE id = ?", [contactId]))) return null;
     const agentMeta = draft.agent ? { agentId: draft.agent.id, agentName: draft.agent.name } : {};
     const msg = await sendAuto(clinicId, contactId, draft.text, { ai: true, handoff: draft.handoff, ...agentMeta });
-    if (msg) db.prepare("UPDATE wa_contacts SET ai_error = NULL WHERE id = ?").run(contactId);
+    if (msg) await db.run("UPDATE wa_contacts SET ai_error = NULL WHERE id = ?", [contactId]);
     if (draft.handoff) {
-      db.prepare("UPDATE wa_contacts SET needs_human = 1 WHERE id = ?").run(contactId);
-      pause(clinicId, contactId);
-      if (draft.agent) teamBridge.handoff(clinicId, contactId, draft.agent);
+      await db.run("UPDATE wa_contacts SET needs_human = 1 WHERE id = ?", [contactId]);
+      await pause(clinicId, contactId);
+      if (draft.agent) await teamBridge.handoff(clinicId, contactId, draft.agent);
     } else if (draft.route && draft.agent) {
       // Triagem: o agente mandou para outro setor. Se lá tiver outro agente, ele já continua.
-      const moved = teamBridge.route(clinicId, contactId, draft.agent, draft.route);
-      const now = db.prepare("SELECT assigned_agent_id FROM wa_contacts WHERE id = ?").get(contactId);
+      const moved = await teamBridge.route(clinicId, contactId, draft.agent, draft.route);
+      const now = await db.one("SELECT assigned_agent_id FROM wa_contacts WHERE id = ?", [contactId]);
       if (moved && depth === 0 && now?.assigned_agent_id && now.assigned_agent_id !== draft.agent.id) {
         return replyWithAi(clinicId, contactId, depth + 1);
       }
@@ -817,11 +889,11 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
 
   /** Chamado pelo WhatsApp a cada mensagem recebida. */
   async function onInbound({ clinicId, contactId, text, mediaOnly, isNew }) {
-    const s = getSettings(clinicId);
-    const contact = db.prepare("SELECT * FROM wa_contacts WHERE id = ?").get(contactId);
+    const s = await lerSettings(clinicId);
+    const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
     if (!contact || isPaused(contact)) return;
     if (!mediaOnly) {
-      const rule = pickRule(clinicId, contact, text, isNew);
+      const rule = await pickRule(clinicId, contact, text, isNew);
       if (rule) {
         if (rule.text) await sendAuto(clinicId, contactId, rule.text, { rule: rule.kind });
         // Boas-vindas deixa a IA continuar; palavra-chave e fora do horario encerram.
@@ -849,10 +921,10 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   }
 
   /** Atendente respondeu (pelo Pulso ou pelo celular): a IA sai de cena por um tempo. */
-  function onHumanReply({ clinicId, contactId }) {
+  async function onHumanReply({ clinicId, contactId }) {
     turns.set(contactId, (turns.get(contactId) || 0) + 1);
-    pause(clinicId, contactId);
-    db.prepare("UPDATE wa_contacts SET needs_human = 0, ai_error = NULL WHERE id = ?").run(contactId);
+    await pause(clinicId, contactId);
+    await db.run("UPDATE wa_contacts SET needs_human = 0, ai_error = NULL WHERE id = ?", [contactId]);
   }
 
   async function testConnection(clinicId) {
@@ -871,8 +943,8 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
    * remédios em uso e o rascunho do SOAP. Nunca nome, CPF, telefone ou endereço.
    */
   async function assistenteMedico(clinicId, { contexto = "", messages = [], who = "" }) {
-    const s = getSettings(clinicId);
-    const clinic = db.prepare("SELECT name, specialty FROM clinics WHERE id = ?").get(clinicId);
+    const s = await lerSettings(clinicId);
+    const clinic = await db.one("SELECT name, specialty FROM clinics WHERE id = ?", [clinicId]);
     const system = `Você é um assistente clínico de apoio à decisão para um profissional de saúde habilitado, dentro do prontuário da ${clinic?.name || "clínica"}${clinic?.specialty ? ` (${clinic.specialty})` : ""}.
 Fale em português do Brasil, direto e técnico, como um colega experiente. Organize em tópicos curtos. Texto simples, sem Markdown: nada de #, ** ou tabelas; tópicos começam com "- " e títulos são uma linha terminada em ":". O texto pode ir direto para o prontuário.
 Quem decide é o profissional: você sugere hipóteses, diagnósticos diferenciais, exames, condutas e doses usuais, sempre lembrando de conferir contraindicações, interações e a bula, e citando sinais de alarme quando houver.
@@ -893,7 +965,7 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
   }
 
   async function gastos(clinicId) {
-    const { custos } = getSettings(clinicId);
+    const { custos } = await lerSettings(clinicId);
     return await resumoGastosIa(db, clinicId, { dolar: custos.dolar, tetoCents: Math.round((Number(custos.tetoMensalReais) || 0) * 100) });
   }
 
@@ -905,6 +977,9 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
     rememberPublicBaseUrl,
     getPublicProviderConfig,
     saveProviderConfig,
+    salvarSettings,
+    salvarProviderConfig,
+    lerSettings,
     draftReply,
     pause,
     resume,
@@ -921,10 +996,10 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
     assistenteMedico,
     gastos,
     /** Modelos para escolher (sugeridos + os que a clínica já usa), com preço por milhão de tokens. */
-    catalogo: (clinicId) => {
-      const cfg = getProviderConfig(clinicId);
-      const s = getSettings(clinicId);
-      const usados = [s.modelos.whatsapp, s.modelos.medico, cfg.model, ...listAgents(clinicId).map((a) => a.model), ...Object.keys(s.custos.precos)];
+    catalogo: async (clinicId) => {
+      const cfg = await lerProviderConfig(clinicId);
+      const s = await lerSettings(clinicId);
+      const usados = [s.modelos.whatsapp, s.modelos.medico, cfg.model, ...(await listAgents(clinicId)).map((a) => a.model), ...Object.keys(s.custos.precos)];
       const nomes = [...new Set([...(MODELOS_SUGERIDOS[cfg.provider] || []), ...usados].map((m) => String(m || "").trim()).filter(Boolean))];
       return nomes.map((modelo) => {
         const p = precoDoModelo(modelo, s.custos);
@@ -933,9 +1008,12 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
         return { modelo, ...p, fonte, sugerido: (MODELOS_SUGERIDOS[cfg.provider] || []).includes(modelo) };
       });
     },
+    /** Versao assincrona de getProviderModel (a sincrona e fronteira: fila.mjs). */
+    lerProviderModel: async (clinicId) => {
+      return modeloPadrao(await lerProviderConfig(clinicId));
+    },
     getProviderModel: (clinicId) => {
-      const cfg = getProviderConfig(clinicId);
-      return cfg.provider ? cfg.model || AI_PROVIDERS[cfg.provider]?.defaultModel || "" : "";
+      return modeloPadrao(getProviderConfig(clinicId));
     },
   };
 }
