@@ -564,8 +564,8 @@ export function createGestaoRouter(db) {
       return falhou(err);
     }
   };
-  const getContract = async (req) => {
-    const c = await db.one("SELECT * FROM contracts WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
+  const getContract = async (req, h = db) => {
+    const c = await h.one("SELECT * FROM contracts WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
     if (!c) throw fail(404, "Contrato não encontrado.", "NOT_FOUND");
     // Recepção fecha contrato com paciente; convênio, prefeitura e empresa são da gestão.
     if (c.kind !== "paciente" && !hasAccess(req)) throw fail(403, "Contrato de convênio fica com a gestão.", "ROLE_FORBIDDEN");
@@ -646,15 +646,18 @@ export function createGestaoRouter(db) {
   router.put(
     "/contracts/:id",
     handle(async (req, res) => {
-      const current = await getContract(req);
+      await getContract(req); // 404/403 antes de abrir a tx
+      // Releitura, validação e escrita na mesma transação (D20): corre contra /status.
+      const current = await db.tx(async (tx) => {
+      const current = await getContract(req, tx);
       if (current.status === "cancelado" || current.status === "encerrado") throw fail(409, "Contrato encerrado ou cancelado não muda mais.", "CONTRACT_CLOSED");
-      const data = await readBody(db, req.clinic, req.body || {}, current);
+      const data = await readBody(tx, req.clinic, req.body || {}, current);
       // Parcelas já geradas: valor, parcelas e paciente ficam travados.
       if (current.status === "ativo" && current.kind === "paciente") {
         const locked = ["total_cents", "installments", "first_due_date", "patient_id", "method"].filter((k) => String(data[k] ?? "") !== String(current[k] ?? ""));
         if (locked.length) throw fail(409, "Contrato ativo: valor, parcelas e paciente não mudam. Cancele e faça outro.", "CONTRACT_LOCKED");
       }
-      await db.run(`
+      await tx.run(`
         UPDATE contracts SET title = ?, patient_id = ?, proposal_id = ?, client_type = ?, client_name = ?, client_doc = ?, client_contact = ?, client_email = ?, client_phone = ?,
           items_json = ?, total_cents = ?, installments = ?, first_due_date = ?, method = ?, monthly_cap_cents = ?, billing_day = ?, starts_on = ?, ends_on = ?, terms = ?, notes = ?, updated_at = ?
         WHERE id = ?
@@ -663,6 +666,8 @@ export function createGestaoRouter(db) {
         data.items_json, data.total_cents, data.installments, data.first_due_date, data.method, data.monthly_cap_cents, data.billing_day, data.starts_on, data.ends_on,
         data.terms, data.notes, new Date().toISOString(), current.id,
       ]);
+      return current;
+      });
       await audit(db, req, "contract.updated", { meta: { contractId: current.id } });
       return res.json({ contract: await formatContract(db, await getContract(req), { detail: true }) });
     }),
@@ -671,17 +676,19 @@ export function createGestaoRouter(db) {
   router.post(
     "/contracts/:id/status",
     handle(async (req, res) => {
-      const c = await getContract(req);
+      const c = await getContract(req); // 404/403 antes de abrir a tx
       const next = clip(req.body?.status, 20);
       if (!STATUSES.has(next) || next === "rascunho") throw fail(400, "Situação inválida.", "INVALID_STATUS");
       const allowed = { rascunho: ["ativo", "cancelado"], ativo: ["encerrado", "cancelado"], encerrado: [], cancelado: [] };
-      if (!allowed[c.status].includes(next)) throw fail(409, "Não dá para mudar o contrato para essa situação.", "INVALID_TRANSITION");
       const now = new Date().toISOString();
       let created = 0;
       let cancelledInstallments = 0;
       await db.tx(async (tx) => {
+        // Situação relida dentro da tx: a transição é validada contra o estado atual (D20).
+        const atual = await getContract(req, tx);
+        if (!allowed[atual.status].includes(next)) throw fail(409, "Não dá para mudar o contrato para essa situação.", "INVALID_TRANSITION");
         await tx.run("UPDATE contracts SET status = ?, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?", [next, next === "ativo" ? now : null, now, c.id]);
-        if (next === "ativo") created = await createInstallments(tx, req.clinic, { ...c, status: next });
+        if (next === "ativo") created = await createInstallments(tx, req.clinic, { ...atual, status: next });
         if (next === "cancelado") {
           cancelledInstallments = Number((await tx.run("UPDATE transactions SET status = 'cancelled' WHERE contract_id = ? AND status = 'pending'", [c.id])).changes || 0);
         }
@@ -695,8 +702,11 @@ export function createGestaoRouter(db) {
     "/contracts/:id",
     handle(async (req, res) => {
       const c = await getContract(req);
-      if (c.status !== "rascunho") throw fail(409, "Só rascunho pode ser apagado. Contrato ativo se cancela.", "CONTRACT_NOT_DRAFT");
-      await db.run("DELETE FROM contracts WHERE id = ?", [c.id]);
+      await db.tx(async (tx) => {
+        const atual = await getContract(req, tx);
+        if (atual.status !== "rascunho") throw fail(409, "Só rascunho pode ser apagado. Contrato ativo se cancela.", "CONTRACT_NOT_DRAFT");
+        await tx.run("DELETE FROM contracts WHERE id = ?", [c.id]);
+      });
       await audit(db, req, "contract.deleted", { meta: { contractId: c.id } });
       return res.json({ ok: true });
     }),
