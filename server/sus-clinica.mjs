@@ -118,25 +118,47 @@ function codeSituation(susDb, code, latest, previous, history) {
 
 const ALERT = new Set(["revogado", "nao_encontrado", "caiu", "regra"]);
 
+const SQL_USO_30D = `SELECT service_id, COUNT(*) AS n FROM appointments
+                WHERE clinic_id = ? AND status = 'completed' AND kind != 'block' AND substr(starts_at, 1, 10) >= ?
+                GROUP BY service_id`;
+const SQL_SERVICOS = "SELECT id, name, category, price_cents, sigtap_code, sigtap_name FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order, name";
+const SQL_CONTRATOS = `SELECT id, number, title, client_type, client_name, status, items_json, monthly_cap_cents, starts_on, ends_on
+              FROM contracts WHERE clinic_id = ? AND kind = 'convenio' AND status IN ('rascunho', 'ativo') ORDER BY status, client_name`;
+
+function desde30Dias() {
+  return new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Versao sincrona (repasse legado do banco principal): usada por routes-sus.mjs (nucleo).
+ * Fronteira da M1-T6.G1; a integracao (M1-T6.INT) converte junto com o chamador.
+ */
 export function buildClinicSusRadar(db, susDb, clinicId) {
+  const since = desde30Dias();
+  const usageRows = db.prepare(SQL_USO_30D).all(clinicId, since);
+  const serviceRows = db.prepare(SQL_SERVICOS).all(clinicId);
+  const contractRows = db.prepare(SQL_CONTRATOS).all(clinicId);
+  return montarRadar(susDb, usageRows, serviceRows, contractRows);
+}
+
+/** Versao assincrona: o banco principal `db` e a interface Db; o sus.sqlite (susDb) segue sincrono. */
+export async function buildClinicSusRadarAsync(db, susDb, clinicId) {
+  const since = desde30Dias();
+  const usageRows = await db.all(SQL_USO_30D, [clinicId, since]);
+  const serviceRows = await db.all(SQL_SERVICOS, [clinicId]);
+  const contractRows = await db.all(SQL_CONTRATOS, [clinicId]);
+  return montarRadar(susDb, usageRows, serviceRows, contractRows);
+}
+
+function montarRadar(susDb, usageRows, serviceRows, contractRows) {
   const available = susDb ? getAvailableCompetencias(susDb) : [];
   const latest = available[0] || null;
   const previous = available[1] || null;
   const history = available.slice(0, 6);
 
-  const since = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-  const usage = new Map(
-    db
-      .prepare(`SELECT service_id, COUNT(*) AS n FROM appointments
-                WHERE clinic_id = ? AND status = 'completed' AND kind != 'block' AND substr(starts_at, 1, 10) >= ?
-                GROUP BY service_id`)
-      .all(clinicId, since)
-      .map((r) => [r.service_id, r.n]),
-  );
+  const usage = new Map(usageRows.map((r) => [r.service_id, r.n]));
 
-  const services = db
-    .prepare("SELECT id, name, category, price_cents, sigtap_code, sigtap_name FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order, name")
-    .all(clinicId)
+  const services = serviceRows
     .map((s) => {
       const base = {
         serviceId: s.id,
@@ -159,10 +181,7 @@ export function buildClinicSusRadar(db, susDb, clinicId) {
       };
     });
 
-  const contracts = db
-    .prepare(`SELECT id, number, title, client_type, client_name, status, items_json, monthly_cap_cents, starts_on, ends_on
-              FROM contracts WHERE clinic_id = ? AND kind = 'convenio' AND status IN ('rascunho', 'ativo') ORDER BY status, client_name`)
-    .all(clinicId)
+  const contracts = contractRows
     .map((c) => {
       let items = [];
       try {
@@ -222,9 +241,9 @@ export function buildClinicSusRadar(db, susDb, clinicId) {
 }
 
 /** Número do selo no menu: só o que pede ação nesta clínica. */
-export function countClinicSusAlerts(db, susDb, clinicId) {
+export async function countClinicSusAlerts(db, susDb, clinicId) {
   try {
-    return buildClinicSusRadar(db, susDb, clinicId).summary.alerts;
+    return (await buildClinicSusRadarAsync(db, susDb, clinicId)).summary.alerts;
   } catch {
     return 0;
   }
