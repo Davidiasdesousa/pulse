@@ -282,12 +282,12 @@ try {
     // Dia demo: tem gente na fila hoje (e não duplica num segundo login).
     const fila = await httpJson("/api/admin/fila", { headers: med.H });
     assert.equal(fila.status, 200);
-    const n1 = db.prepare("SELECT COUNT(*) AS n FROM appointments WHERE id LIKE 'apt_demo_%'").get().n;
+    const n1 = (await db.one("SELECT COUNT(*) AS n FROM appointments WHERE id LIKE 'apt_demo_%'")).n;
     await entrar("medico");
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM appointments WHERE id LIKE 'apt_demo_%'").get().n, n1);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM appointments WHERE id LIKE 'apt_demo_%'")).n, n1);
 
     // Problemas: médico resolve e o histórico guarda; enfermagem só vê; recepção não vê.
-    const pid = db.prepare("SELECT id FROM patients WHERE clinic_id = 'cli_helena' ORDER BY id LIMIT 1").get().id;
+    const pid = (await db.one("SELECT id FROM patients WHERE clinic_id = 'cli_helena' ORDER BY id LIMIT 1")).id;
     const novo = await httpJson(`/api/admin/patients/${pid}/problemas`, { method: "POST", headers: med.H, body: JSON.stringify({ label: "Dor lombar" }) });
     assert.equal(novo.status, 201, JSON.stringify(novo.json));
     const prob = novo.json.problems.find((p) => p.label === "Dor lombar");
@@ -311,7 +311,7 @@ try {
     const perf = await httpJson("/api/admin/me/perfil", { method: "PUT", headers: med.H, body: JSON.stringify({ name: "Dr. Rafael Nogueira", professional: { roomName: "Consultório 07", slotIntervalMin: 20 } }) });
     assert.equal(perf.status, 200, JSON.stringify(perf.json));
     assert.equal(perf.json.professional.roomName, "Consultório 07");
-    assert.equal(db.prepare("SELECT slot_interval_min FROM professionals WHERE id = 'prof_rafael'").get().slot_interval_min, 20);
+    assert.equal((await db.one("SELECT slot_interval_min FROM professionals WHERE id = 'prof_rafael'")).slot_interval_min, 20);
     assert.equal((await httpJson("/api/admin/me/perfil", { method: "PUT", headers: med.H, body: JSON.stringify({ professional: { slotIntervalMin: 7 } }) })).status, 400);
     const pr = await httpJson("/api/admin/me/perfil", { headers: rec.H });
     assert.equal(pr.status, 200);
@@ -334,7 +334,7 @@ try {
     };
     const rec = await entrar("recepcao");
     const enf = await entrar("enfermagem");
-    db.prepare("UPDATE clinics SET pix_key = COALESCE(NULLIF(pix_key, ''), 'financeiro@helena.test') WHERE id = 'cli_helena'").run();
+    await db.run("UPDATE clinics SET pix_key = COALESCE(NULLIF(pix_key, ''), 'financeiro@helena.test') WHERE id = 'cli_helena'");
     const fila = await httpJson("/api/admin/fila", { headers: rec });
     const [a, b] = fila.json.items.filter((i) => i.patient && i.priceCents > 0 && (i.paidCents || 0) < i.priceCents);
     assert.ok(a && b, "precisa de dois atendimentos com valor em aberto");
@@ -348,19 +348,19 @@ try {
     assert.ok(pix.json.pix.qrDataUrl.startsWith("data:image/png"));
     const pix2 = await httpJson(`/api/admin/fila/${a.id}/pix`, { method: "POST", headers: rec, body: JSON.stringify({ amountCents: 15000 }) });
     assert.equal(pix2.json.transactionId, pix.json.transactionId);
-    const pend = db.prepare("SELECT status, method, amount_cents FROM transactions WHERE id = ?").get(pix.json.transactionId);
+    const pend = await db.one("SELECT status, method, amount_cents FROM transactions WHERE id = ?", [pix.json.transactionId]);
     assert.equal(pend.status, "pending");
     // Caiu: confirma a mesma cobrança, sem lançar outra.
     const ok = await httpJson(`/api/admin/fila/${a.id}/pagamento`, { method: "POST", headers: rec, body: JSON.stringify({ method: "pix", transactionId: pix.json.transactionId }) });
     assert.equal(ok.status, 201, JSON.stringify(ok.json));
     assert.equal(ok.json.transactionId, pix.json.transactionId);
-    assert.equal(db.prepare("SELECT status FROM transactions WHERE id = ?").get(pix.json.transactionId).status, "paid");
+    assert.equal((await db.one("SELECT status FROM transactions WHERE id = ?", [pix.json.transactionId])).status, "paid");
 
     // Gerou Pix mas o paciente pagou em dinheiro: o Pix pendente é cancelado.
     const pixB = await httpJson(`/api/admin/fila/${b.id}/pix`, { method: "POST", headers: rec, body: JSON.stringify({ amountCents: 9000 }) });
     const din = await httpJson(`/api/admin/fila/${b.id}/pagamento`, { method: "POST", headers: rec, body: JSON.stringify({ method: "dinheiro", amountCents: 9000 }) });
     assert.equal(din.status, 201);
-    assert.equal(db.prepare("SELECT status FROM transactions WHERE id = ?").get(pixB.json.transactionId).status, "cancelled");
+    assert.equal((await db.one("SELECT status FROM transactions WHERE id = ?", [pixB.json.transactionId])).status, "cancelled");
 
     // Caixa do dia: entrou 150 no Pix e 90 em dinheiro; a fila mostra o que já foi pago.
     const cx = await httpJson("/api/admin/caixa/hoje", { headers: rec });
@@ -439,7 +439,7 @@ try {
         body: JSON.stringify({ serviceId: comSinal.id, professionalId: prof.id, startsAt: livre.startsAt, patientName: "Paga Na Clinica", patientPhone: "11966554433", pagarNaClinica: true }),
       });
       assert.equal(naClinica.status, 201, JSON.stringify(naClinica.json));
-      assert.equal(db.prepare("SELECT deposit_cents FROM appointments WHERE id = ?").get(naClinica.json.appointment.id).deposit_cents, 0);
+      assert.equal((await db.one("SELECT deposit_cents FROM appointments WHERE id = ?", [naClinica.json.appointment.id])).deposit_cents, 0);
       assert.ok(!naClinica.json.pix?.payload, "sem sinal, sem Pix");
     }
 
@@ -586,26 +586,22 @@ try {
   // SEGURANCA: cada teste abaixo e um ataque que precisa FALHAR.
   // ======================================================================
 
-  function createUserWithClinic(email, password, { legacyHash = false } = {}) {
+  async function createUserWithClinic(email, password, { legacyHash = false } = {}) {
     const userId = `usr_${crypto.randomBytes(6).toString("hex")}`;
     const clinicId = `cli_${crypto.randomBytes(6).toString("hex")}`;
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       "INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ).run(clinicId, clinicId.replace("_", "-"), `Clinica de ${email}`, "Teste", now, now);
+    [clinicId, clinicId.replace("_", "-"), `Clinica de ${email}`, "Teste", now, now]);
     let hash = hashPassword(password);
     if (legacyHash) {
       const salt = crypto.randomBytes(16).toString("hex");
       hash = `scrypt$${salt}$${crypto.scryptSync(password, salt, 64).toString("hex")}`;
     }
-    db.prepare(
+    await db.run(
       "INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, ?, ?, ?, 'owner', ?, 1, ?)",
-    ).run(userId, email, email, hash, clinicId, now);
-    db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(
-      userId,
-      clinicId,
-      now,
-    );
+    [userId, email, email, hash, clinicId, now]);
+    await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [userId, clinicId, now]);
     return { userId, clinicId };
   }
 
@@ -622,7 +618,7 @@ try {
   let intruderCookie = "";
 
   await test("Seguranca: usuario de outra clinica NAO acessa, lista, clona nem apaga a clinica A", async () => {
-    intruder = createUserWithClinic("intruso@teste.com", "senha-do-intruso-123");
+    intruder = await createUserWithClinic("intruso@teste.com", "senha-do-intruso-123");
     const login = await loginAs("intruso@teste.com", "senha-do-intruso-123");
     assert.equal(login.status, 200, JSON.stringify(login.json));
     intruderCookie = login.cookie;
@@ -648,7 +644,7 @@ try {
       headers: { Cookie: intruderCookie },
     });
     assert.equal(del.status, 403);
-    assert.ok(db.prepare("SELECT id FROM clinics WHERE id = ?").get(clinicA.id), "Clinica A tem que continuar existindo");
+    assert.ok(await db.one("SELECT id FROM clinics WHERE id = ?", [clinicA.id]), "Clinica A tem que continuar existindo");
 
     const clone = await httpJson("/api/admin/agency/clinics/clone", {
       method: "POST",
@@ -688,7 +684,7 @@ try {
   });
 
   await test("Seguranca: forca bruta trava a conta e X-Forwarded-For forjado nao burla o limite", async () => {
-    createUserWithClinic("alvo@teste.com", "senha-correta-do-alvo");
+    await createUserWithClinic("alvo@teste.com", "senha-correta-do-alvo");
     for (let i = 0; i < 8; i++) {
       const r = await httpJson("/api/auth/login", {
         method: "POST",
@@ -706,12 +702,12 @@ try {
   });
 
   await test("Seguranca: senha antiga e re-hasheada (scrypt2 N=2^17) e cookie e HttpOnly+SameSite=Strict", async () => {
-    const legacy = createUserWithClinic("legado@teste.com", "senha-legada-123", { legacyHash: true });
+    const legacy = await createUserWithClinic("legado@teste.com", "senha-legada-123", { legacyHash: true });
     const r = await loginAs("legado@teste.com", "senha-legada-123");
     assert.equal(r.status, 200);
     const setCookie = r.headers.get("set-cookie") || "";
     assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("SameSite=Strict"));
-    const stored = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(legacy.userId).password_hash;
+    const stored = (await db.one("SELECT password_hash FROM users WHERE id = ?", [legacy.userId])).password_hash;
     assert.ok(stored.startsWith("scrypt2$131072$"), stored.slice(0, 20));
   });
 
@@ -752,7 +748,7 @@ try {
       });
       assert.equal(demo.status, 403);
       await hardenInstallation(db, { log: {} });
-      const row = db.prepare("SELECT active FROM users WHERE email = 'admin@pulso.clinic'").get();
+      const row = await db.one("SELECT active FROM users WHERE email = 'admin@pulso.clinic'");
       assert.equal(row.active, 0, "Conta demo com senha publica tem que ser desativada");
       const me = await httpJson("/api/auth/me", { headers: { Cookie: adminCookie } });
       assert.equal(me.json.authenticated, false, "Sessoes da conta demo caem junto");
@@ -777,14 +773,10 @@ try {
 
   await test("WhatsApp: credenciais criptografadas no banco e segredo nunca volta para a tela", async () => {
     const ownerId = `usr_${crypto.randomBytes(6).toString("hex")}`;
-    db.prepare(
+    await db.run(
       "INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, 'Dona A', ?, ?, 'owner', ?, 1, ?)",
-    ).run(ownerId, owner.email, hashPassword(owner.password), clinicA.id, new Date().toISOString());
-    db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(
-      ownerId,
-      clinicA.id,
-      new Date().toISOString(),
-    );
+    [ownerId, owner.email, hashPassword(owner.password), clinicA.id, new Date().toISOString()]);
+    await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [ownerId, clinicA.id, new Date().toISOString()]);
     ownerCookie = (await loginAs(owner.email, owner.password)).cookie;
     const H = { "Content-Type": "application/json", Cookie: ownerCookie };
 
@@ -809,7 +801,7 @@ try {
     assert.equal(meta.find((f) => f.key === "token").configured, true);
     assert.equal(meta.find((f) => f.key === "phoneNumberId").value, "998877");
 
-    const raw = db.prepare("SELECT config_enc FROM wa_connections WHERE clinic_id = ?").get(clinicA.id).config_enc;
+    const raw = (await db.one("SELECT config_enc FROM wa_connections WHERE clinic_id = ?", [clinicA.id])).config_enc;
     assert.ok(raw.startsWith("enc1:") && !raw.includes("SEGREDO") && !raw.includes("998877"), "Banco so guarda cifrado");
 
     // Salvar de novo sem o token mantem o token antigo.
@@ -896,7 +888,7 @@ try {
     const mine = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: intruderNow } });
     assert.equal(mine.status, 200);
     assert.equal(mine.json.conversations.length, 0);
-    const convA = db.prepare("SELECT id FROM wa_contacts WHERE clinic_id = ? LIMIT 1").get(clinicA.id);
+    const convA = await db.one("SELECT id FROM wa_contacts WHERE clinic_id = ? LIMIT 1", [clinicA.id]);
     const peek = await httpJson(`/api/admin/whatsapp/conversations/${convA.id}/messages`, { headers: { Cookie: intruderNow } });
     assert.equal(peek.status, 404, "Id de conversa alheia nao abre");
 
@@ -1017,11 +1009,11 @@ try {
     const waitFor = async (fn, ms = 3000) => {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) {
-        const v = fn();
+        const v = await fn();
         if (v) return v;
         await new Promise((r) => setTimeout(r, 30));
       }
-      return fn();
+      return await fn();
     };
     const hook = `/api/public/whatsapp/${clinicA.id}/webhook?token=${waToken}`;
     const inbound = (phone, text, id) =>
@@ -1030,8 +1022,8 @@ try {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data: { key: { remoteJid: `${phone}@s.whatsapp.net`, id } }, pushName: "Mariana", message: {}, text: { message: text } , phone }),
       });
-    const iaMsgs = (contactId) =>
-      db.prepare("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid").all(contactId);
+    const iaMsgs = async (contactId) =>
+      await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid", [contactId]);
 
     try {
       await httpJson("/api/admin/whatsapp/provider", { method: "POST", headers: H, body: JSON.stringify({ provider: "baileys" }) });
@@ -1051,7 +1043,7 @@ try {
       assert.equal(save.status, 200, JSON.stringify(save.json));
       assert.equal(save.json.hasApiKey, true);
       assert.ok(!JSON.stringify(save.json).includes("SEGREDO"), "Chave nao volta para a tela");
-      const rawAi = db.prepare("SELECT config_enc FROM clinic_ai WHERE clinic_id = ?").get(clinicA.id).config_enc;
+      const rawAi = (await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = ?", [clinicA.id])).config_enc;
       assert.ok(rawAi.startsWith("enc1:") && !rawAi.includes("SEGREDO"), "Chave da IA criptografada no banco");
 
       const t = await httpJson("/api/admin/whatsapp/ai/test", { method: "POST", headers: H, body: "{}" });
@@ -1069,12 +1061,12 @@ try {
       });
       assert.equal(settings.json.autoReply, true);
 
-      const conv = db.prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone LIKE '%88124401'").get(clinicA.id);
-      db.prepare("UPDATE wa_contacts SET ai_paused_until = NULL, needs_human = 0 WHERE id = ?").run(conv.id);
+      const conv = await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone LIKE '%88124401'", [clinicA.id]);
+      await db.run("UPDATE wa_contacts SET ai_paused_until = NULL, needs_human = 0 WHERE id = ?", [conv.id]);
 
       // 1) Pergunta de preco: a IA responde sozinha.
       await inbound("5511988124401", "Quanto custa a consulta?", "IA-1");
-      const r1 = await waitFor(() => iaMsgs(conv.id).length >= 1 && iaMsgs(conv.id));
+      const r1 = await waitFor(async () => { const m = await iaMsgs(conv.id); return m.length >= 1 && m; });
       assert.ok(r1, "IA tinha que responder");
       assert.ok(r1[0].body.includes("R$ 380"));
       assert.ok(!r1[0].body.startsWith("Claro"), "Humanizador tira o 'Claro!' de robo");
@@ -1082,7 +1074,7 @@ try {
       assert.ok(prompt.includes("192 (SAMU)") && prompt.includes("Nunca dê diagnóstico"), "Regras de saude no prompt");
       assert.ok(prompt.includes(`/c/${clinicA.slug}`), "Link de agendamento da clinica no prompt");
       assert.ok(prompt.includes("Mariana Albuquerque"), "Sabe quem e o paciente vinculado");
-      const pat = db.prepare("SELECT allergies, medications FROM patients WHERE id = ?").get(conv.patient_id);
+      const pat = await db.one("SELECT allergies, medications FROM patients WHERE id = ?", [conv.patient_id]);
       for (const sensitive of [pat.allergies, pat.medications].filter((v) => v && v.length > 3)) {
         assert.ok(!prompt.includes(sensitive), "Dado clinico do prontuario nao vai para a IA");
       }
@@ -1090,13 +1082,13 @@ try {
       // 2) Palavra-chave responde por regra, sem gastar IA.
       const before = calls.length;
       await inbound("5511988124401", "Qual o endereço de vocês?", "IA-2");
-      const r2 = await waitFor(() => iaMsgs(conv.id).length >= 2 && iaMsgs(conv.id));
+      const r2 = await waitFor(async () => { const m = await iaMsgs(conv.id); return m.length >= 2 && m; });
       assert.ok(r2[1].body.includes("Mariana") && r2[1].body.includes(clinicA.name), r2[1].body);
       assert.equal(calls.length, before, "Regra nao chama a IA");
 
       // 3) Emergencia: manda para o SAMU, marca 'precisa de atendente' e pausa a IA.
       await inbound("5511988124401", "Estou com dor no peito forte", "IA-3");
-      const r3 = await waitFor(() => iaMsgs(conv.id).length >= 3 && iaMsgs(conv.id));
+      const r3 = await waitFor(async () => { const m = await iaMsgs(conv.id); return m.length >= 3 && m; });
       assert.ok(r3[2].body.includes("192") && !r3[2].body.includes("[ATENDENTE]"), r3[2].body);
       const flagged = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: ownerCookie } });
       const fc = flagged.json.conversations.find((c) => c.id === conv.id);
@@ -1106,7 +1098,7 @@ try {
       const callsBefore = calls.length;
       await inbound("5511988124401", "alo?", "IA-4");
       await new Promise((r) => setTimeout(r, 200));
-      assert.equal(iaMsgs(conv.id).length, 3, "Pausada: IA nao responde por cima da equipe");
+      assert.equal((await iaMsgs(conv.id)).length, 3, "Pausada: IA nao responde por cima da equipe");
       assert.equal(calls.length, callsBefore);
 
       // 4) Retomar a IA e depois o atendente responder: pausa de novo.
@@ -1122,15 +1114,15 @@ try {
         headers: H,
         body: JSON.stringify({ text: "Oi Mariana, aqui é a Dra. Helena." }),
       });
-      const afterHuman = db.prepare("SELECT ai_paused_until FROM wa_contacts WHERE id = ?").get(conv.id);
+      const afterHuman = await db.one("SELECT ai_paused_until FROM wa_contacts WHERE id = ?", [conv.id]);
       assert.ok(afterHuman.ai_paused_until && Date.parse(afterHuman.ai_paused_until) > Date.now(), "Humano respondeu: IA pausa");
 
       // 5) Sugestao de resposta: gera texto mas nao envia.
-      const countBefore = db.prepare("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ?").get(conv.id).n;
+      const countBefore = (await db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ?", [conv.id])).n;
       const draft = await httpJson(`/api/admin/whatsapp/conversations/${conv.id}/ai-draft`, { method: "POST", headers: H, body: "{}" });
       assert.equal(draft.status, 200, JSON.stringify(draft.json));
       assert.ok(draft.json.text.length > 5);
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ?").get(conv.id).n, countBefore);
+      assert.equal((await db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ?", [conv.id])).n, countBefore);
 
       // 6) Lista de pacientes mostra a conversa do WhatsApp.
       const pts = await httpJson("/api/admin/patients", { headers: { Cookie: ownerCookie } });
@@ -1191,11 +1183,11 @@ try {
     const waitFor = async (fn, ms = 3000) => {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) {
-        const v = fn();
+        const v = await fn();
         if (v) return v;
         await new Promise((r) => setTimeout(r, 30));
       }
-      return fn();
+      return await fn();
     };
     try {
       await httpJson("/api/admin/whatsapp/config", {
@@ -1221,10 +1213,10 @@ try {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone: "5511955554444", senderName: "Joana Prado", text: { message: "Oi! Quanto custa a consulta?" }, messageId: "C5-1" }),
       });
-      const contact = await waitFor(() => db.prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = '5511955554444'").get(clinicA.id));
+      const contact = await waitFor(async () => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = '5511955554444'", [clinicA.id]));
       assert.ok(contact, "Contato criado");
-      const outs = await waitFor(() => {
-        const r = db.prepare("SELECT * FROM wa_messages WHERE contact_id = ? AND direction = 'out' ORDER BY created_at, rowid").all(contact.id);
+      const outs = await waitFor(async () => {
+        const r = await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND direction = 'out' ORDER BY created_at, rowid", [contact.id]);
         return r.length >= 2 && r;
       });
       assert.ok(outs, "Boas-vindas + resposta da IA");
@@ -1244,8 +1236,8 @@ try {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone: "5511955554444", senderName: "Joana Prado", text: { message: "E tem horário amanhã?" }, messageId: "C5-2" }),
       });
-      const flagged = await waitFor(() => {
-        const c = db.prepare("SELECT * FROM wa_contacts WHERE id = ?").get(contact.id);
+      const flagged = await waitFor(async () => {
+        const c = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contact.id]);
         return c.ai_error && c;
       });
       assert.ok(flagged, "Falha da IA marcada");
@@ -1290,8 +1282,8 @@ try {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone, senderName: "Paciente Fila", text: { message: text }, messageId: id }),
       });
-    const contactByPhone = (phone) => db.prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?").get(clinicA.id, phone);
-    const timeline = (id) => db.prepare("SELECT * FROM wa_messages WHERE contact_id = ? ORDER BY created_at, rowid").all(id);
+    const contactByPhone = async (phone) => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicA.id, phone]);
+    const timeline = async (id) => await db.all("SELECT * FROM wa_messages WHERE contact_id = ? ORDER BY created_at, rowid", [id]);
     try {
       await httpJson("/api/admin/whatsapp/config", {
         method: "PUT",
@@ -1354,24 +1346,20 @@ try {
       });
       for (const m of team.members) {
         if (m.id !== ana.id && m.id !== bruno.id) {
-          db.prepare("INSERT OR REPLACE INTO wa_agent_status (clinic_id, user_id, available, updated_at) VALUES (?, ?, 0, ?)").run(
-            clinicA.id,
-            m.id,
-            new Date().toISOString(),
-          );
+          await db.run("INSERT OR REPLACE INTO wa_agent_status (clinic_id, user_id, available, updated_at) VALUES (?, ?, 0, ?)", [clinicA.id, m.id, new Date().toISOString()]);
         }
       }
       await httpJson("/api/admin/whatsapp/team/me", { method: "PUT", headers: HB, body: JSON.stringify({ available: false }) });
       await inbound("5511933332222", "Oi, quero marcar consulta", "MA-1");
-      let c1 = contactByPhone("5511933332222");
+      let c1 = await contactByPhone("5511933332222");
       assert.equal(c1.assigned_user_id, ana.id, "Bruno indisponivel: vai para a Ana");
-      assert.ok(timeline(c1.id).some((m) => m.direction === "event" && m.body.includes("Distribuída automaticamente")));
+      assert.ok((await timeline(c1.id)).some((m) => m.direction === "event" && m.body.includes("Distribuída automaticamente")));
       await httpJson("/api/admin/whatsapp/team/me", { method: "PUT", headers: HB, body: JSON.stringify({ available: true }) });
       await inbound("5511933331111", "Boa tarde", "MA-2");
-      assert.equal(contactByPhone("5511933331111").assigned_user_id, bruno.id, "Vai para quem tem menos conversas");
+      assert.equal((await contactByPhone("5511933331111")).assigned_user_id, bruno.id, "Vai para quem tem menos conversas");
 
       // 2b) Atendente nao entra em prontuario, financeiro, resumo, configuracoes nem SUS.
-      const patientId = db.prepare("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1").get(clinicA.id).id;
+      const patientId = (await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id])).id;
       for (const url of [
         "/api/admin/overview",
         `/api/admin/patients/${patientId}/notes`,
@@ -1384,7 +1372,7 @@ try {
         assert.equal(r.status, 403, `atendente em ${url} deveria dar 403 (deu ${r.status})`);
       }
       // Recepcao abre a ficha (cadastro, agenda, planos), mas sem nenhum dado clinico.
-      db.prepare("UPDATE patients SET allergies = 'Dipirona', medications = 'Losartana', chief_complaint = 'Dor no peito' WHERE id = ?").run(patientId);
+      await db.run("UPDATE patients SET allergies = 'Dipirona', medications = 'Losartana', chief_complaint = 'Dor no peito' WHERE id = ?", [patientId]);
       const fichaAna = await httpJson(`/api/admin/patients/${patientId}`, { headers: { Cookie: anaCookie } });
       assert.equal(fichaAna.status, 200);
       assert.equal(fichaAna.json.redacted, true);
@@ -1395,7 +1383,7 @@ try {
       assert.ok(!agTxt.includes("Dipirona"), "agenda da recepcao sem alergia");
       const patchAna = await httpJson(`/api/admin/patients/${patientId}`, { method: "PATCH", headers: HA, body: JSON.stringify({ allergies: "Nenhuma", name: "Paciente Renomeado" }) });
       assert.equal(patchAna.status, 200);
-      const after = db.prepare("SELECT name, allergies FROM patients WHERE id = ?").get(patientId);
+      const after = await db.one("SELECT name, allergies FROM patients WHERE id = ?", [patientId]);
       assert.equal(after.allergies, "Dipirona", "recepcao nao grava campo clinico");
       assert.equal(after.name, "Paciente Renomeado");
       const delPatient = await httpJson(`/api/admin/patients/${patientId}`, { method: "DELETE", headers: HA });
@@ -1418,7 +1406,7 @@ try {
       assert.equal(tr.json.conversation.departmentName, "Financeiro");
       assert.equal(tr.json.conversation.assignedUserId, bruno.id);
       assert.equal(tr.json.visible, false, "Ana nao e do Financeiro: a conversa sai da lista dela");
-      const tl = timeline(c1.id);
+      const tl = await timeline(c1.id);
       assert.ok(tl.some((m) => m.direction === "event" && m.body.includes("transferiu para setor Financeiro")));
       const note = tl.find((m) => m.direction === "note");
       assert.ok(note && note.body.includes("parcelar"));
@@ -1458,18 +1446,12 @@ try {
       const mediaDirA = path.join(tmpWaDir, "media", clinicA.id.replace(/[^\w-]/g, ""));
       fs.mkdirSync(mediaDirA, { recursive: true });
       fs.writeFileSync(path.join(mediaDirA, "wa_setor-teste.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-      db.prepare("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'in', '', '📷 Imagem', ?, 'received', ?)").run(
-        "wam_setor_foto",
-        clinicA.id,
-        c1.id,
-        JSON.stringify({ media: { kind: "image", file: "wa_setor-teste.jpg", mimetype: "image/jpeg" } }),
-        new Date().toISOString(),
-      );
+      await db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'in', '', '📷 Imagem', ?, 'received', ?)", ["wam_setor_foto", clinicA.id, c1.id, JSON.stringify({ media: { kind: "image", file: "wa_setor-teste.jpg", mimetype: "image/jpeg" } }), new Date().toISOString()]);
       assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: anaCookie } })).status, 404, "Arquivo de outro setor");
       assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: ownerCookie } })).status, 200);
       // Setor sem ninguem fixo: toda a recepcao ve. Conversa que esta com a Ana: ela ve em qualquer setor.
       const pos = (await httpJson("/api/admin/whatsapp/departments", { method: "POST", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [] }) })).json.departments.find((d) => d.name === "Pós-consulta");
-      const c2 = contactByPhone("5511933331111");
+      const c2 = await contactByPhone("5511933331111");
       await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ departmentId: pos.id, userId: null }) });
       assert.equal((await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/messages`, { headers: { Cookie: anaCookie } })).status, 200, "Setor aberto: Ana ve");
       await httpJson(`/api/admin/whatsapp/departments/${pos.id}`, { method: "PUT", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [bruno.id] }) });
@@ -1478,8 +1460,8 @@ try {
       assert.equal((await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/messages`, { headers: { Cookie: anaCookie } })).status, 200, "Esta com ela: ve");
       // Medico nao atende WhatsApp: nao recebe conversa nem entra em setor.
       await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Caio", email: "caio@clinica-a.com", password: "senha-inicial-forte" }) });
-      const caioId = db.prepare("SELECT id FROM users WHERE email = 'caio@clinica-a.com'").get().id;
-      db.prepare("UPDATE clinic_members SET accesses = 'profissional' WHERE clinic_id = ? AND user_id = ?").run(clinicA.id, caioId);
+      const caioId = (await db.one("SELECT id FROM users WHERE email = 'caio@clinica-a.com'")).id;
+      await db.run("UPDATE clinic_members SET accesses = 'profissional' WHERE clinic_id = ? AND user_id = ?", [clinicA.id, caioId]);
       const toDoctor = await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ userId: caioId }) });
       assert.equal(toDoctor.status, 400, "Conversa nao vai para quem nao abre as Conversas");
       const depDoctor = await httpJson(`/api/admin/whatsapp/departments/${pos.id}`, { method: "PUT", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [caioId, bruno.id] }) });
@@ -1503,10 +1485,10 @@ try {
       assert.equal(done.json.conversation.status, "resolved");
       assert.ok(gwSent.some((g) => JSON.stringify(g).includes("Atendimento finalizado")));
       await inbound("5511933332222", "Esqueci de perguntar uma coisa", "MA-3");
-      c1 = contactByPhone("5511933332222");
+      c1 = await contactByPhone("5511933332222");
       assert.equal(c1.conv_status, "open");
       assert.equal(c1.assigned_user_id, bruno.id, "Volta para quem atendia");
-      assert.ok(timeline(c1.id).some((m) => m.direction === "event" && m.body.includes("reaberta")));
+      assert.ok((await timeline(c1.id)).some((m) => m.direction === "event" && m.body.includes("reaberta")));
 
       // 7) Devolver para a fila e quem responder primeiro assume.
       await httpJson("/api/admin/whatsapp/team/settings", { method: "PUT", headers: H, body: JSON.stringify({ autoAssign: "off" }) });
@@ -1522,8 +1504,8 @@ try {
         headers: HA,
         body: JSON.stringify({ text: "Oi! Eu te ajudo." }),
       });
-      assert.equal(contactByPhone("5511933332222").assigned_user_id, ana.id);
-      assert.ok(timeline(c1.id).some((m) => m.direction === "event" && m.body.includes("Ana assumiu ao responder")));
+      assert.equal((await contactByPhone("5511933332222")).assigned_user_id, ana.id);
+      assert.ok((await timeline(c1.id)).some((m) => m.direction === "event" && m.body.includes("Ana assumiu ao responder")));
 
       // 8) IA nunca ve nota nem evento.
       const draftCalls = [];
@@ -1561,7 +1543,7 @@ try {
       // 10) Remover atendente devolve as conversas dela para a fila.
       const rm = await httpJson(`/api/admin/whatsapp/team/members/${ana.id}`, { method: "DELETE", headers: H });
       assert.equal(rm.status, 200);
-      assert.equal(contactByPhone("5511933332222").assigned_user_id, null);
+      assert.equal((await contactByPhone("5511933332222")).assigned_user_id, null);
       const anaAfter = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: anaCookie } });
       assert.ok([403, 404].includes(anaAfter.status), "Quem saiu da equipe perde o acesso na hora");
     } finally {
@@ -1570,7 +1552,7 @@ try {
   });
   await test("Prontuario: evolucao guarda o mapa do corpo e a receita (campo drug do painel)", async () => {
     const H = { "Content-Type": "application/json", Cookie: ownerCookie, "X-Clinic-Id": clinicA.id };
-    const patientId = db.prepare("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1").get(clinicA.id).id;
+    const patientId = (await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id])).id;
     const r = await httpJson(`/api/admin/patients/${patientId}/notes`, {
       method: "POST",
       headers: H,
@@ -1610,7 +1592,7 @@ try {
     const mk = async (name, email) => {
       const r = await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: H, body: JSON.stringify({ name, email, password: "senha-inicial-forte" }) });
       assert.equal(r.status, 201, JSON.stringify(r.json));
-      return db.prepare("SELECT id FROM users WHERE email = ?").get(email).id;
+      return (await db.one("SELECT id FROM users WHERE email = ?", [email])).id;
     };
     const ritaId = await mk("Rita Recepção", "rita@clinica-a.com");
     const caioId = await mk("Dr. Caio", "caio@clinica-a.com");
@@ -1619,13 +1601,13 @@ try {
     const prof = db
       .prepare("SELECT id FROM professionals p WHERE clinic_id = ? AND active = 1 AND NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.professional_id = p.id) ORDER BY created_at LIMIT 1")
       .get(clinicA.id);
-    const service = db.prepare("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 LIMIT 1").get(clinicA.id);
+    const service = await db.one("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 LIMIT 1", [clinicA.id]);
 
     // Acessos: medico sem cadastro na agenda ganha um na hora, com o nome dele; dono nunca perde a gestao.
     const noProf = await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"] }) });
     assert.equal(noProf.status, 200, JSON.stringify(noProf.json));
     assert.equal(noProf.json.professionalCreated, true);
-    const autoProf = db.prepare("SELECT * FROM professionals WHERE id = ?").get(noProf.json.professionalId);
+    const autoProf = await db.one("SELECT * FROM professionals WHERE id = ?", [noProf.json.professionalId]);
     assert.equal(autoProf.name, "Dr. Caio");
     assert.equal(autoProf.clinic_id, clinicA.id);
     const again = await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional", "enfermagem"] }) });
@@ -1633,10 +1615,10 @@ try {
     assert.equal(again.json.professionalCreated, false);
     const takenByCaio = await httpJson(`/api/admin/acessos/${liaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"], professionalId: autoProf.id }) });
     assert.equal(takenByCaio.status, 400, "Um cadastro da agenda e de uma pessoa so");
-    db.prepare("DELETE FROM professionals WHERE id = ?").run(autoProf.id);
+    await db.run("DELETE FROM professionals WHERE id = ?", [autoProf.id]);
     assert.equal((await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"], professionalId: prof.id }) })).status, 200);
     assert.equal((await httpJson(`/api/admin/acessos/${liaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["enfermagem"] }) })).status, 200);
-    const ownerId = db.prepare("SELECT id FROM users WHERE email = ?").get(owner.email).id;
+    const ownerId = (await db.one("SELECT id FROM users WHERE email = ?", [owner.email])).id;
     assert.equal((await httpJson(`/api/admin/acessos/${ownerId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"] }) })).status, 400);
 
     const rita = await loginAs("rita@clinica-a.com", "senha-inicial-forte");
@@ -1708,7 +1690,7 @@ try {
     assert.equal(pay.status, 201);
     tasks = (await httpJson("/api/admin/tarefas", { headers: HR })).json.tasks;
     assert.ok(tasks.find((t) => t.id === cobrar.id).doneAt, "cobranca baixada");
-    assert.equal(db.prepare("SELECT status FROM transactions WHERE id = ?").get(pay.json.transactionId).status, "paid");
+    assert.equal((await db.one("SELECT status FROM transactions WHERE id = ?", [pay.json.transactionId])).status, "paid");
 
     // 5) Exame: recepcao registra a chegada (com PDF), nao abre o resultado; medico avalia e deixa recado.
     const [hemo, ferr] = ex.json.exams;
@@ -1764,7 +1746,7 @@ try {
 
   await test("Configurações: dono cadastra, troca senha e apaga funcionário; recepção não mexe no WhatsApp; modo visitante", async () => {
     const H = { "Content-Type": "application/json", Cookie: ownerCookie };
-    const prof = db.prepare("SELECT id FROM professionals WHERE clinic_id = ? AND active = 1 LIMIT 1").get(clinicA.id);
+    const prof = await db.one("SELECT id FROM professionals WHERE clinic_id = ? AND active = 1 LIMIT 1", [clinicA.id]);
 
     // Cadastro: validações e só o dono põe alguém na gestão.
     assert.equal((await httpJson("/api/admin/acessos", { method: "POST", headers: H, body: JSON.stringify({ name: "X", email: "x@clinica-a.com", password: "curta", accesses: ["recepcao"] }) })).status, 400, "senha fraca");
@@ -1777,7 +1759,7 @@ try {
     const gilLogin = await loginAs("gil@clinica-a.com", "senha-inicial-forte");
     const HG = { "Content-Type": "application/json", Cookie: gilLogin.cookie };
     assert.equal((await httpJson("/api/admin/acessos", { method: "POST", headers: HG, body: JSON.stringify({ name: "Outro", email: "outro@clinica-a.com", password: "senha-inicial-forte", accesses: ["gestao"] }) })).status, 403, "gestor não cria gestor");
-    const ownerId = db.prepare("SELECT id FROM users WHERE email = ?").get(owner.email).id;
+    const ownerId = (await db.one("SELECT id FROM users WHERE email = ?", [owner.email])).id;
     assert.equal((await httpJson(`/api/admin/acessos/${ownerId}`, { method: "DELETE", headers: HG })).status, 403, "ninguém apaga o dono");
     assert.equal((await httpJson(`/api/admin/acessos/${gil.json.id}/senha`, { method: "PUT", headers: HG, body: JSON.stringify({ password: "outra-senha-forte" }) })).status, 400, "a própria senha é pelo perfil");
 
@@ -1822,13 +1804,13 @@ try {
     assert.equal(del.status, 200);
     assert.equal(del.json.deactivated, true);
     assert.equal((await loginAs("bia@clinica-a.com", "senha-nova-da-bia")).status, 401, "apagada não entra");
-    assert.ok(!db.prepare("SELECT 1 FROM clinic_members WHERE user_id = ?").get(bia.json.id));
+    assert.ok(!await db.one("SELECT 1 FROM clinic_members WHERE user_id = ?", [bia.json.id]));
     await backfillClinicMembers(db); // o que roda a cada vez que o servidor sobe
-    assert.ok(!db.prepare("SELECT 1 FROM clinic_members WHERE user_id = ?").get(bia.json.id), "apagada não volta quando o servidor reinicia");
+    assert.ok(!await db.one("SELECT 1 FROM clinic_members WHERE user_id = ?", [bia.json.id]), "apagada não volta quando o servidor reinicia");
 
     // Modo visitante: o dono vê como a recepção (sem dado clínico) e nada é gravado.
-    const pac = db.prepare("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1").get(clinicA.id);
-    db.prepare("UPDATE patients SET allergies = 'Penicilina' WHERE id = ?").run(pac.id);
+    const pac = await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id]);
+    await db.run("UPDATE patients SET allergies = 'Penicilina' WHERE id = ?", [pac.id]);
     const HV = { ...H, "X-Pulso-Ver-Como": "recepcao" };
     const fichaVisitante = await httpJson(`/api/admin/patients/${pac.id}`, { headers: HV });
     assert.equal(fichaVisitante.status, 200);
@@ -1847,7 +1829,7 @@ try {
 
   await test("Anexos do atendimento: médico anexa foto/PDF, arquivo falso é barrado, recepção não vê, servido em caixa de areia", async () => {
     const H = { "Content-Type": "application/json", Cookie: ownerCookie };
-    const pac = db.prepare("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1").get(clinicA.id);
+    const pac = await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id]);
     const caio = await loginAs("caio@clinica-a.com", "senha-inicial-forte");
     const HC = { "Content-Type": "application/json", Cookie: caio.cookie };
     const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n").toString("base64");
@@ -1916,11 +1898,11 @@ try {
     assert.equal((await httpJson("/api/admin/studio/services", { method: "POST", headers: { "Content-Type": "application/json", Cookie: caio.cookie }, body: JSON.stringify({ name: "X" }) })).status, 403);
 
     // Apagar serviço que já está na agenda só desativa.
-    const usado = db.prepare("SELECT service_id FROM appointments WHERE clinic_id = ? AND service_id IS NOT NULL LIMIT 1").get(clinicA.id);
+    const usado = await db.one("SELECT service_id FROM appointments WHERE clinic_id = ? AND service_id IS NOT NULL LIMIT 1", [clinicA.id]);
     const del = await httpJson(`/api/admin/studio/services/${usado.service_id}`, { method: "DELETE", headers: H });
     assert.equal(del.json.archived, true);
-    assert.ok(db.prepare("SELECT 1 FROM services WHERE id = ? AND active = 0").get(usado.service_id), "continua no banco, desativado");
-    db.prepare("UPDATE services SET active = 1 WHERE id = ?").run(usado.service_id);
+    assert.ok(await db.one("SELECT 1 FROM services WHERE id = ? AND active = 0", [usado.service_id]), "continua no banco, desativado");
+    await db.run("UPDATE services SET active = 1 WHERE id = ?", [usado.service_id]);
     const delNovo = await httpJson(`/api/admin/studio/services/${ok.json.service.id}`, { method: "DELETE", headers: H });
     assert.equal(delNovo.json.archived, false, "Sem consulta: apaga de vez");
 
@@ -1932,17 +1914,17 @@ try {
     });
     assert.equal(doc.status, 201, JSON.stringify(doc.json));
     assert.equal(doc.json.professionalCreated, true);
-    const marta = db.prepare("SELECT * FROM professionals WHERE id = ?").get(doc.json.professionalId);
+    const marta = await db.one("SELECT * FROM professionals WHERE id = ?", [doc.json.professionalId]);
     assert.equal(marta.name, "Dra. Marta Lins");
     assert.equal(marta.role, "Dermatologista");
     assert.equal(marta.registry, "CRM-SP 123456");
     assert.equal(marta.active, 1, "Já aparece na agenda e no site");
-    assert.equal(db.prepare("SELECT professional_id FROM clinic_members WHERE user_id = ?").get(doc.json.id).professional_id, marta.id);
+    assert.equal((await db.one("SELECT professional_id FROM clinic_members WHERE user_id = ?", [doc.json.id])).professional_id, marta.id);
     // Senha fraca: nada é criado (nem o cadastro da agenda).
-    const antes = db.prepare("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?").get(clinicA.id).n;
+    const antes = (await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [clinicA.id])).n;
     const fraca = await httpJson("/api/admin/acessos", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Fraco", email: "fraco@clinica-a.com", password: "123", accesses: ["profissional"] }) });
     assert.equal(fraca.status, 400);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?").get(clinicA.id).n, antes);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [clinicA.id])).n, antes);
     // Recepção não ganha cadastro na agenda.
     const rec = await httpJson("/api/admin/acessos", { method: "POST", headers: H, body: JSON.stringify({ name: "Rui Recepção", email: "rui@clinica-a.com", password: "senha-inicial-forte", accesses: ["recepcao"] }) });
     assert.equal(rec.status, 201);
@@ -1974,18 +1956,18 @@ try {
     const waitFor = async (fn, ms = 3000) => {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) {
-        const v = fn();
+        const v = await fn();
         if (v) return v;
         await new Promise((r) => setTimeout(r, 30));
       }
-      return fn();
+      return await fn();
     };
     const hook = `/api/public/whatsapp/${clinicA.id}/webhook?token=${waToken}`;
     const inbound = (phone, text, id) =>
       httpJson(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, senderName: "Paula", text: { message: text }, messageId: id }) });
-    const contact = (phone) => db.prepare("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?").get(clinicA.id, phone);
-    const aiMsgs = (id) => db.prepare("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid").all(id);
-    const events = (id) => db.prepare("SELECT body FROM wa_messages WHERE contact_id = ? AND direction = 'event' ORDER BY created_at, rowid").all(id).map((m) => m.body);
+    const contact = async (phone) => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicA.id, phone]);
+    const aiMsgs = async (id) => await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid", [id]);
+    const events = async (id) => (await db.all("SELECT body FROM wa_messages WHERE contact_id = ? AND direction = 'event' ORDER BY created_at, rowid", [id])).map((m) => m.body);
     try {
       await httpJson("/api/admin/whatsapp/ai/provider", {
         method: "PUT",
@@ -2009,17 +1991,17 @@ try {
 
       // 1) Paciente novo: a triagem (Lia) pega, manda para Cobrança, e o Fin já responde.
       await inbound("5511944440001", "Oi, quero pagar meu boleto", "AG-1");
-      let c = contact("5511944440001");
-      await waitFor(() => aiMsgs(c.id).length >= 2);
-      c = contact("5511944440001");
+      let c = await contact("5511944440001");
+      await waitFor(async () => (await aiMsgs(c.id)).length >= 2);
+      c = await contact("5511944440001");
       assert.equal(c.department_id, cob.id, "Triagem mandou para Cobrança");
       assert.equal(c.assigned_agent_id, fin.id, "Agente do setor assumiu");
-      const sent = aiMsgs(c.id).map((m) => ({ body: m.body, agent: JSON.parse(m.meta_json || "{}").agentName }));
+      const sent = (await aiMsgs(c.id)).map((m) => ({ body: m.body, agent: JSON.parse(m.meta_json || "{}").agentName }));
       assert.equal(sent[0].agent, "Lia");
       assert.ok(!sent[0].body.includes("[SETOR"), "Marcador nunca vai para o paciente");
       assert.equal(sent[1].agent, "Fin");
-      assert.ok(events(c.id).some((e) => e.includes("Atendida pelo agente Lia")));
-      assert.ok(events(c.id).some((e) => e.includes("Lia transferiu para setor Cobrança")));
+      assert.ok((await events(c.id)).some((e) => e.includes("Atendida pelo agente Lia")));
+      assert.ok((await events(c.id)).some((e) => e.includes("Lia transferiu para setor Cobrança")));
       const liaPrompt = prompts.find((p) => p.includes('AGENTE "Lia"'));
       assert.ok(liaPrompt.includes("assistente virtual") && liaPrompt.includes("Faça a triagem com carinho.") && liaPrompt.includes("Cobrança"));
       assert.ok(liaPrompt.includes("Nunca dê diagnóstico"), "Regras de saúde continuam no agente");
@@ -2028,22 +2010,22 @@ try {
 
       // 2) Paciente pede humano: o Fin passa para a equipe e sai.
       await inbound("5511944440001", "Quero falar com um humano", "AG-2");
-      await waitFor(() => !contact("5511944440001").assigned_agent_id);
-      c = contact("5511944440001");
+      await waitFor(async () => !(await contact("5511944440001")).assigned_agent_id);
+      c = await contact("5511944440001");
       assert.equal(c.assigned_agent_id, null);
       assert.equal(c.needs_human, 1);
-      assert.ok(events(c.id).some((e) => e.includes("Fin passou para a equipe")));
-      const n = aiMsgs(c.id).length;
+      assert.ok((await events(c.id)).some((e) => e.includes("Fin passou para a equipe")));
+      const n = (await aiMsgs(c.id)).length;
       await inbound("5511944440001", "Alô?", "AG-3");
       await new Promise((r) => setTimeout(r, 150));
-      assert.equal(aiMsgs(c.id).length, n, "Depois de passar para a equipe, a IA não volta sozinha");
+      assert.equal((await aiMsgs(c.id)).length, n, "Depois de passar para a equipe, a IA não volta sozinha");
 
       // 3) A equipe devolve para o agente; depois a dona assume e o agente sai.
       const back = await httpJson(`/api/admin/whatsapp/conversations/${c.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ agentId: fin.id }) });
       assert.equal(back.status, 200);
       assert.equal(back.json.conversation.assignedAgentId, fin.id);
-      assert.equal(contact("5511944440001").needs_human, 0);
-      const ownerId = db.prepare("SELECT id FROM users WHERE email = ?").get(owner.email).id;
+      assert.equal((await contact("5511944440001")).needs_human, 0);
+      const ownerId = (await db.one("SELECT id FROM users WHERE email = ?", [owner.email])).id;
       const take = await httpJson(`/api/admin/whatsapp/conversations/${c.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ userId: ownerId }) });
       assert.equal(take.json.conversation.assignedAgentId, null);
       assert.equal(take.json.conversation.assignedUserId, ownerId);
@@ -2052,11 +2034,11 @@ try {
       await httpJson(`/api/admin/whatsapp/agents/${lia.id}`, { method: "PUT", headers: H, body: JSON.stringify({ name: "Lia", active: false }) });
       await inbound("5511944440002", "Bom dia", "AG-4");
       await new Promise((r) => setTimeout(r, 100));
-      assert.equal(contact("5511944440002").assigned_agent_id, null, "Lia desligada");
-      await httpJson(`/api/admin/whatsapp/conversations/${contact("5511944440002").id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ departmentId: cob.id }) });
-      assert.equal(contact("5511944440002").assigned_agent_id, fin.id, "Mandar para o setor entrega ao agente de lá");
+      assert.equal((await contact("5511944440002")).assigned_agent_id, null, "Lia desligada");
+      await httpJson(`/api/admin/whatsapp/conversations/${(await contact("5511944440002")).id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ departmentId: cob.id }) });
+      assert.equal((await contact("5511944440002")).assigned_agent_id, fin.id, "Mandar para o setor entrega ao agente de lá");
       await httpJson(`/api/admin/whatsapp/agents/${fin.id}`, { method: "DELETE", headers: H });
-      assert.equal(contact("5511944440002").assigned_agent_id, null);
+      assert.equal((await contact("5511944440002")).assigned_agent_id, null);
     } finally {
       await httpJson("/api/admin/whatsapp/ai/settings", { method: "PUT", headers: H, body: JSON.stringify({ autoReply: false }) });
       for (const a of (await httpJson("/api/admin/whatsapp/team", { headers: { Cookie: ownerCookie } })).json.agents || []) {
@@ -2084,7 +2066,7 @@ try {
     try {
       await httpJson("/api/admin/whatsapp/config", { method: "PUT", headers: H, body: JSON.stringify({ provider: "waha", fields: { url: `http://127.0.0.1:${gw.address().port}`, apiKey: "k" } }) });
       await httpJson("/api/admin/whatsapp/provider", { method: "POST", headers: H, body: JSON.stringify({ provider: "waha" }) });
-      const pat = db.prepare("SELECT id, name, phone FROM patients WHERE clinic_id = ? AND length(phone) >= 10 LIMIT 1").get(clinicA.id);
+      const pat = await db.one("SELECT id, name, phone FROM patients WHERE clinic_id = ? AND length(phone) >= 10 LIMIT 1", [clinicA.id]);
       const payload = { patientId: pat.id, queueType: "overdue_return", potentialCents: 35000, scriptTitle: "Retorno", text: "Oi! Já faz um tempo da sua última consulta. Vamos marcar o retorno?" };
 
       // Só a gestão (quem vê o Radar).
@@ -2092,16 +2074,16 @@ try {
       assert.equal((await httpJson("/api/admin/whatsapp/recovery-send", { method: "POST", headers: { "Content-Type": "application/json", Cookie: rita.cookie }, body: JSON.stringify(payload) })).status, 403);
       assert.equal((await httpJson("/api/admin/whatsapp/recovery-send", { method: "POST", headers: H, body: JSON.stringify({ ...payload, queueType: "x" }) })).status, 400);
 
-      const antes = db.prepare("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?").get(clinicA.id).n;
+      const antes = (await db.one("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?", [clinicA.id])).n;
       const ok = await httpJson("/api/admin/whatsapp/recovery-send", { method: "POST", headers: H, body: JSON.stringify(payload) });
       assert.equal(ok.status, 201, JSON.stringify(ok.json));
       assert.ok(gwSent.some((g) => JSON.stringify(g).includes("marcar o retorno")), "Saiu pelo WhatsApp da clínica");
-      const conv = db.prepare("SELECT * FROM wa_contacts WHERE id = ?").get(ok.json.conversationId);
+      const conv = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [ok.json.conversationId]);
       assert.equal(conv.patient_id, pat.id, "Conversa ligada à ficha");
-      assert.ok(db.prepare("SELECT 1 FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND body LIKE '%marcar o retorno%'").get(conv.id), "Fica na conversa");
+      assert.ok(await db.one("SELECT 1 FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND body LIKE '%marcar o retorno%'", [conv.id]), "Fica na conversa");
       assert.equal(ok.json.action.status, "contacted");
       assert.equal(ok.json.action.channel, "whatsapp");
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?").get(clinicA.id).n, antes + 1);
+      assert.equal((await db.one("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?", [clinicA.id])).n, antes + 1);
 
       // Recuperado e dispensado (a tela manda "outcome"): antes viravam "contatado".
       const rec = await httpJson("/api/admin/recovery/actions", { method: "POST", headers: H, body: JSON.stringify({ patientId: pat.id, queueType: "overdue_return", outcome: "recovered", potentialCents: 35000 }) });
@@ -2113,12 +2095,12 @@ try {
       // WhatsApp fora do ar: a mensagem fica na conversa como não enviada e não conta como contato.
       gw.close();
       await new Promise((r) => setTimeout(r, 50));
-      const n = db.prepare("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?").get(clinicA.id).n;
+      const n = (await db.one("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?", [clinicA.id])).n;
       const off = await httpJson("/api/admin/whatsapp/recovery-send", { method: "POST", headers: H, body: JSON.stringify({ ...payload, text: "Tentativa com o WhatsApp fora" }) });
       assert.equal(off.status, 502);
       assert.equal(off.json.code, "NOT_SENT");
       assert.equal(off.json.message.status, "failed");
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?").get(clinicA.id).n, n);
+      assert.equal((await db.one("SELECT COUNT(*) AS n FROM recovery_actions WHERE clinic_id = ?", [clinicA.id])).n, n);
     } finally {
       gw.close();
     }
@@ -2127,24 +2109,24 @@ try {
   await test("Relatórios e contratos: números do mês, pacote com parcelas e sessões, convênio com teto e cobrança, só a gestão", async () => {
     const H = { "Content-Type": "application/json", Cookie: ownerCookie };
     const now = new Date().toISOString();
-    const prof = db.prepare("SELECT id, commission_pct FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at LIMIT 1").get(clinicA.id);
-    const svc = db.prepare("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 ORDER BY created_at LIMIT 1").get(clinicA.id);
-    const pats = db.prepare("SELECT id FROM patients WHERE clinic_id = ? ORDER BY created_at LIMIT 2").all(clinicA.id);
-    const ap = (id, patient, day, status, price = svc.price_cents) =>
-      db.prepare(`INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min, status, price_cents, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'consultation', 'Teste', ?, ?, 30, ?, ?, ?, ?)`).run(id, clinicA.id, patient, prof.id, svc.id, `2030-03-${day}T10:00:00-03:00`, `2030-03-${day}T10:30:00-03:00`, status, price, now, now);
-    ap("apt_rel_1", pats[0].id, "04", "completed");
-    ap("apt_rel_2", pats[1].id, "05", "completed");
-    ap("apt_rel_3", pats[1].id, "06", "no_show");
-    ap("apt_rel_4", pats[1].id, "07", "cancelled");
-    db.prepare(`INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min, status, price_cents, created_at, updated_at)
-      VALUES ('apt_rel_prev', ?, ?, ?, ?, 'consultation', 'Teste', '2030-02-10T10:00:00-03:00', '2030-02-10T10:30:00-03:00', 30, 'completed', 100, ?, ?)`).run(clinicA.id, pats[0].id, prof.id, svc.id, now, now);
-    const tx = (id, type, amount, status, due, paid) =>
-      db.prepare(`INSERT INTO transactions (id, clinic_id, professional_id, type, category, description, amount_cents, method, status, due_date, paid_at, created_at)
-        VALUES (?, ?, ?, ?, 'consulta', 'Teste', ?, 'pix', ?, ?, ?, ?)`).run(id, clinicA.id, type === "income" ? prof.id : null, type, amount, status, due, paid, now);
-    tx("tx_rel_1", "income", 50000, "paid", "2030-03-04", "2030-03-04T12:00:00-03:00");
-    tx("tx_rel_2", "expense", 20000, "paid", "2030-03-10", "2030-03-10T12:00:00-03:00");
-    tx("tx_rel_3", "income", 7000, "pending", "2030-03-20", null);
+    const prof = await db.one("SELECT id, commission_pct FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at LIMIT 1", [clinicA.id]);
+    const svc = await db.one("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 ORDER BY created_at LIMIT 1", [clinicA.id]);
+    const pats = await db.all("SELECT id FROM patients WHERE clinic_id = ? ORDER BY created_at LIMIT 2", [clinicA.id]);
+    const ap = async (id, patient, day, status, price = svc.price_cents) =>
+      await db.run(`INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min, status, price_cents, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'consultation', 'Teste', ?, ?, 30, ?, ?, ?, ?)`, [id, clinicA.id, patient, prof.id, svc.id, `2030-03-${day}T10:00:00-03:00`, `2030-03-${day}T10:30:00-03:00`, status, price, now, now]);
+    await ap("apt_rel_1", pats[0].id, "04", "completed");
+    await ap("apt_rel_2", pats[1].id, "05", "completed");
+    await ap("apt_rel_3", pats[1].id, "06", "no_show");
+    await ap("apt_rel_4", pats[1].id, "07", "cancelled");
+    await db.run(`INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min, status, price_cents, created_at, updated_at)
+      VALUES ('apt_rel_prev', ?, ?, ?, ?, 'consultation', 'Teste', '2030-02-10T10:00:00-03:00', '2030-02-10T10:30:00-03:00', 30, 'completed', 100, ?, ?)`, [clinicA.id, pats[0].id, prof.id, svc.id, now, now]);
+    const tx = async (id, type, amount, status, due, paid) =>
+      await db.run(`INSERT INTO transactions (id, clinic_id, professional_id, type, category, description, amount_cents, method, status, due_date, paid_at, created_at)
+        VALUES (?, ?, ?, ?, 'consulta', 'Teste', ?, 'pix', ?, ?, ?, ?)`, [id, clinicA.id, type === "income" ? prof.id : null, type, amount, status, due, paid, now]);
+    await tx("tx_rel_1", "income", 50000, "paid", "2030-03-04", "2030-03-04T12:00:00-03:00");
+    await tx("tx_rel_2", "expense", 20000, "paid", "2030-03-10", "2030-03-10T12:00:00-03:00");
+    await tx("tx_rel_3", "income", 7000, "pending", "2030-03-20", null);
 
     const rep = await httpJson("/api/admin/reports/month?month=2030-03", { headers: H });
     assert.equal(rep.status, 200, JSON.stringify(rep.json));
@@ -2188,7 +2170,7 @@ try {
     assert.equal(c1.status, "rascunho");
     assert.equal(c1.sessions.total, 3);
     assert.equal(c1.sessions.used, 1, "Atendimento feito do paciente no serviço conta como sessão");
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?").get(c1.id).n, 0, "Rascunho não lança nada");
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?", [c1.id])).n, 0, "Rascunho não lança nada");
     const act = await httpJson(`/api/admin/contracts/${c1.id}/status`, { method: "POST", headers: H, body: JSON.stringify({ status: "ativo" }) });
     assert.equal(act.status, 200, JSON.stringify(act.json));
     assert.equal(act.json.installmentsCreated, 3);
@@ -2201,11 +2183,11 @@ try {
     await httpJson(`/api/admin/finance/transactions/${sched[0].id}/pay`, { method: "POST", headers: H, body: "{}" });
 
     // Recepção cobra a parcela no Pix (copia e cola + WhatsApp) e marca como recebida.
-    const ctClinic = db.prepare("SELECT clinic_id FROM contracts WHERE id = ?").get(c1.id).clinic_id;
-    const oldKey = db.prepare("SELECT pix_key FROM clinics WHERE id = ?").get(ctClinic).pix_key;
-    db.prepare("UPDATE clinics SET pix_key = '' WHERE id = ?").run(ctClinic);
+    const ctClinic = (await db.one("SELECT clinic_id FROM contracts WHERE id = ?", [c1.id])).clinic_id;
+    const oldKey = (await db.one("SELECT pix_key FROM clinics WHERE id = ?", [ctClinic])).pix_key;
+    await db.run("UPDATE clinics SET pix_key = '' WHERE id = ?", [ctClinic]);
     assert.equal((await httpJson(`/api/admin/contracts/${c1.id}/parcelas/${sched[1].id}/pix`, { method: "POST", headers: RH, body: "{}" })).json.code, "NO_PIX_KEY", "Sem chave Pix avisa");
-    db.prepare("UPDATE clinics SET pix_key = 'financeiro@clinica-a.com', pix_key_type = 'email' WHERE id = ?").run(ctClinic);
+    await db.run("UPDATE clinics SET pix_key = 'financeiro@clinica-a.com', pix_key_type = 'email' WHERE id = ?", [ctClinic]);
     const ppix = await httpJson(`/api/admin/contracts/${c1.id}/parcelas/${sched[1].id}/pix`, { method: "POST", headers: RH, body: "{}" });
     assert.equal(ppix.status, 200, JSON.stringify(ppix.json));
     assert.match(ppix.json.payload, /^000201/, "Pix copia e cola no padrão do Banco Central");
@@ -2214,11 +2196,11 @@ try {
     assert.equal((await httpJson(`/api/admin/contracts/${c1.id}/parcelas/${sched[0].id}/pix`, { method: "POST", headers: RH, body: "{}" })).json.code, "NOT_PENDING", "Parcela paga não gera Pix");
     const rec = await httpJson(`/api/admin/contracts/${c1.id}/parcelas/${sched[1].id}/recebido`, { method: "POST", headers: RH, body: JSON.stringify({ method: "dinheiro" }) });
     assert.equal(rec.status, 200, JSON.stringify(rec.json));
-    assert.equal(db.prepare("SELECT status, method FROM transactions WHERE id = ?").get(sched[1].id).method, "dinheiro");
-    db.prepare("UPDATE clinics SET pix_key = ? WHERE id = ?").run(oldKey, ctClinic);
+    assert.equal((await db.one("SELECT status, method FROM transactions WHERE id = ?", [sched[1].id])).method, "dinheiro");
+    await db.run("UPDATE clinics SET pix_key = ? WHERE id = ?", [oldKey, ctClinic]);
     const cancel = await httpJson(`/api/admin/contracts/${c1.id}/status`, { method: "POST", headers: H, body: JSON.stringify({ status: "cancelado" }) });
     assert.equal(cancel.json.installmentsCancelled, 1);
-    assert.equal(db.prepare("SELECT status FROM transactions WHERE id = ?").get(sched[0].id).status, "paid", "Parcela paga continua paga");
+    assert.equal((await db.one("SELECT status FROM transactions WHERE id = ?", [sched[0].id])).status, "paid", "Parcela paga continua paga");
 
     // Contrato a partir de proposta já cobrada: a cobrança da proposta entra no contrato, sem cobrar duas vezes.
     const prop = await httpJson(`/api/admin/patients/${pats[1].id}/proposals`, { method: "POST", headers: H, body: JSON.stringify({ title: "Plano teste", items: [{ name: "Item", qty: 1, unitCents: 40000 }], depositCents: 10000 }) });
@@ -2266,8 +2248,8 @@ try {
 
     // Outra clínica não enxerga: dona só da clínica B.
     const donoB = `usr_${crypto.randomBytes(6).toString("hex")}`;
-    db.prepare("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, 'Dono B', 'dono@clinica-b.com', ?, 'owner', ?, 1, ?)").run(donoB, hashPassword("senha-do-dono-b-1"), clinicB.id, now);
-    db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(donoB, clinicB.id, now);
+    await db.run("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, 'Dono B', 'dono@clinica-b.com', ?, 'owner', ?, 1, ?)", [donoB, hashPassword("senha-do-dono-b-1"), clinicB.id, now]);
+    await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [donoB, clinicB.id, now]);
     const BH = { "Content-Type": "application/json", Cookie: (await loginAs("dono@clinica-b.com", "senha-do-dono-b-1")).cookie };
     assert.equal((await httpJson(`/api/admin/contracts/${cid}`, { headers: BH })).status, 404);
     assert.equal((await httpJson(`/api/admin/contracts/${cid}/bill`, { method: "POST", headers: BH, body: JSON.stringify({ month: "2030-04" }) })).status, 404);
@@ -2288,7 +2270,7 @@ try {
       WHERE a.competencia = ? AND a.valor_amb_cents < b.valor_amb_cents LIMIT 1`).get(previous, latest);
     assert.ok(same && gone && down, "A base de teste tem os três casos");
 
-    const svcs = db.prepare("SELECT id FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order LIMIT 4").all(clinicA.id);
+    const svcs = await db.all("SELECT id FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order LIMIT 4", [clinicA.id]);
     const link = async (id, code) =>
       assert.equal((await httpJson(`/api/admin/studio/services/${id}`, { method: "PUT", headers: H, body: JSON.stringify({ sigtapCode: code, sigtapName: "Teste" }) })).status, 200);
     await link(svcs[0].id, same.codigo);
@@ -2356,7 +2338,7 @@ try {
     assert.ok(r2.json.passos.some((p) => /Financeiro/.test(p.texto)));
     const r3 = await httpJson("/api/admin/whatsapp/simulador", { method: "POST", headers: H, body: JSON.stringify({ text: "Estou com muita dor depois do procedimento" }) });
     assert.ok(r3.json.passos.some((p) => p.tipo === "equipe"), "Saúde vai para pessoa");
-    assert.equal(db.prepare("SELECT needs_human FROM wa_contacts WHERE id = ?").get(id).needs_human, 1);
+    assert.equal((await db.one("SELECT needs_human FROM wa_contacts WHERE id = ?", [id])).needs_human, 1);
   });
 
   await test("Fotos: logo, capa, galeria e foto do profissional pela gestão; cada um troca a própria; só imagem de verdade; aparece no site", async () => {
@@ -2386,7 +2368,7 @@ try {
     const pf = await httpJson("/api/admin/midia", { method: "POST", headers: H, body: JSON.stringify({ alvo: "profissional", professionalId: prof.id, file }) });
     assert.equal(pf.json.professionals.find((p) => p.id === prof.id).avatarUrl, pf.json.url);
     // O site público mostra logo, capa e a foto do profissional.
-    const clinicRow = db.prepare("SELECT slug FROM clinics WHERE logo_url = ?").get(logo.json.logoUrl);
+    const clinicRow = await db.one("SELECT slug FROM clinics WHERE logo_url = ?", [logo.json.logoUrl]);
     const pub = await httpJson(`/api/public/clinic/${clinicRow.slug}`);
     assert.equal(pub.json.clinic.logoUrl, logo.json.logoUrl);
     assert.equal(pub.json.clinic.heroImage, capa.json.url);
@@ -2405,7 +2387,7 @@ try {
 
   await test("IA: grava tokens e custo, respeita o teto do mês e o modelo de cada uso; recepção não usa o assistente", async () => {
     const { createAiService } = await import("../server/ai.mjs");
-    const clinicId = db.prepare("SELECT id FROM clinics ORDER BY created_at LIMIT 1").get().id;
+    const clinicId = (await db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
     let ultimoModelo = "";
     const fetchFalso = async (_url, init) => {
       ultimoModelo = JSON.parse(init.body).model;
@@ -2417,7 +2399,7 @@ try {
     const r = await ai.assistenteMedico(clinicId, { contexto: "Idade: 40 anos", messages: [{ role: "user", content: "Diferenciais?" }], who: "Dra. Teste" });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(ultimoModelo, "claude-haiku-5-5", "o assistente usa o modelo escolhido para ele");
-    const u = db.prepare("SELECT * FROM ai_usage WHERE clinic_id = ? AND feature = 'medico' ORDER BY created_at DESC LIMIT 1").get(clinicId);
+    const u = await db.one("SELECT * FROM ai_usage WHERE clinic_id = ? AND feature = 'medico' ORDER BY created_at DESC LIMIT 1", [clinicId]);
     assert.equal(u.input_tokens, 1000);
     assert.equal(u.output_tokens, 500);
     // Haiku 5.5: US$ 0,10 entrada e US$ 0,50 saída por milhão -> 0,0001 + 0,00025 = US$ 0,00035
@@ -2425,12 +2407,12 @@ try {
     const g = await ai.gastos(clinicId);
     assert.ok(g.chamadas >= 1 && g.porUso.some((x) => x.id === "medico"));
     // Teto atingido: a IA para.
-    db.prepare("INSERT INTO ai_usage (id, clinic_id, feature, provider, model, cost_usd_micros, created_at) VALUES ('aiu_teto', ?, 'whatsapp', 'anthropic', 'x', 10000000, ?)").run(clinicId, new Date().toISOString());
+    await db.run("INSERT INTO ai_usage (id, clinic_id, feature, provider, model, cost_usd_micros, created_at) VALUES ('aiu_teto', ?, 'whatsapp', 'anthropic', 'x', 10000000, ?)", [clinicId, new Date().toISOString()]);
     await ai.salvarSettings(clinicId, { custos: { tetoMensalReais: 10 } });
     const bloqueada = await ai.assistenteMedico(clinicId, { messages: [{ role: "user", content: "De novo?" }] });
     assert.equal(bloqueada.ok, false);
     assert.equal(bloqueada.limite, true);
-    db.prepare("DELETE FROM ai_usage WHERE clinic_id = ?").run(clinicId);
+    await db.run("DELETE FROM ai_usage WHERE clinic_id = ?", [clinicId]);
     // Recepção nunca chega no assistente.
     const rita = await loginAs("rita@clinica-a.com", "senha-inicial-forte");
     const resp = await httpJson("/api/admin/fila/qualquer/ia", { method: "POST", headers: { "Content-Type": "application/json", Cookie: rita.cookie }, body: JSON.stringify({ messages: [{ role: "user", content: "oi" }] }) });
@@ -2450,10 +2432,10 @@ try {
   await test("Primeiro acesso: dono só com a clínica de exemplo cria a dele; demo e equipe nunca veem; exemplo não é alterado", async () => {
     const { hashPassword: hp } = await import("../server/db.mjs");
     const novoId = `usr_${crypto.randomBytes(6).toString("hex")}`;
-    db.prepare("UPDATE clinics SET exemplo = 1 WHERE id = ?").run(clinicA.id);
+    await db.run("UPDATE clinics SET exemplo = 1 WHERE id = ?", [clinicA.id]);
     try {
-      db.prepare("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, 'Joana Lima', 'joana@nova.com', ?, 'owner', ?, 1, ?)").run(novoId, hp("senha-da-joana-123"), clinicA.id, new Date().toISOString());
-      db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(novoId, clinicA.id, new Date().toISOString());
+      await db.run("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, 'Joana Lima', 'joana@nova.com', ?, 'owner', ?, 1, ?)", [novoId, hp("senha-da-joana-123"), clinicA.id, new Date().toISOString()]);
+      await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [novoId, clinicA.id, new Date().toISOString()]);
       const joana = await loginAs("joana@nova.com", "senha-da-joana-123");
       const J = { "Content-Type": "application/json", Cookie: joana.cookie };
       const st = await httpJson("/api/admin/primeiro-acesso", { headers: J });
@@ -2473,17 +2455,17 @@ try {
       assert.equal(nova.status, 201, nova.text);
       const cid = nova.json.clinic.id;
       const JC = { ...J, "X-Clinic-Id": cid };
-      assert.equal(db.prepare("SELECT google_rating, google_reviews_count FROM clinics WHERE id = ?").get(cid).google_rating, 0, "clínica nova sem nota inventada");
+      assert.equal((await db.one("SELECT google_rating, google_reviews_count FROM clinics WHERE id = ?", [cid])).google_rating, 0, "clínica nova sem nota inventada");
       const st2 = await httpJson("/api/admin/primeiro-acesso", { headers: JC });
       assert.equal(st2.json.modo, "completar", JSON.stringify(st2.json));
       assert.equal(st2.json.clinica.nome, "Clínica Bem Viver");
       const eu = await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "CRM-SP 1234" }) });
       assert.equal(eu.status, 200, eu.text);
-      const m = db.prepare("SELECT accesses, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?").get(novoId, cid);
+      const m = await db.one("SELECT accesses, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [novoId, cid]);
       assert.ok(m.professional_id && m.accesses.includes("gestao") && m.accesses.includes("profissional"), JSON.stringify(m));
       // De novo não duplica o cadastro.
       await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "" }) });
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?").get(cid).n, 1);
+      assert.equal((await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [cid])).n, 1);
       const fim = await httpJson("/api/admin/primeiro-acesso/concluir", { method: "POST", headers: JC, body: "{}" });
       assert.equal(fim.status, 200);
       const st3 = await httpJson("/api/admin/primeiro-acesso", { headers: JC });
@@ -2492,7 +2474,7 @@ try {
       const st4 = await httpJson("/api/admin/primeiro-acesso", { headers: { ...J, "X-Clinic-Id": clinicA.id } });
       assert.equal(st4.json.mostrar, false);
     } finally {
-      db.prepare("UPDATE clinics SET exemplo = 0 WHERE id = ?").run(clinicA.id);
+      await db.run("UPDATE clinics SET exemplo = 0 WHERE id = ?", [clinicA.id]);
     }
   });
 
@@ -2514,7 +2496,7 @@ try {
     }
     const rita = await loginAs("rita@clinica-a.com", "senha-inicial-forte");
     const RH = { Cookie: rita.cookie };
-    const pac = db.prepare("SELECT id FROM patients WHERE clinic_id = ? AND allergies != '' LIMIT 1").get(clinicA.id) || db.prepare("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1").get(clinicA.id);
+    const pac = await db.one("SELECT id FROM patients WHERE clinic_id = ? AND allergies != '' LIMIT 1", [clinicA.id]) || await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id]);
     for (const base of ["/api/admin", "/API/ADMIN", "/Api/Admin"]) {
       const notas = await fetch(`${BASE}${base}/patients/${pac.id}/notes`, { headers: RH });
       assert.notEqual(notas.status, 200, `${base}/patients/:id/notes não abre para a recepção`);
@@ -2589,7 +2571,7 @@ try {
       const r = await httpJson(hook + q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(falsa) });
       assert.equal(r.status, 401, `webhook${q || " sem token"} é recusado`);
     }
-    assert.equal(db.prepare("SELECT 1 FROM wa_contacts WHERE clinic_id = ? AND phone LIKE '%900000999%'").get(clinicA.id), undefined, "nada foi salvo");
+    assert.equal(await db.one("SELECT 1 FROM wa_contacts WHERE clinic_id = ? AND phone LIKE '%900000999%'", [clinicA.id]), undefined, "nada foi salvo");
     const H = { Cookie: adminCookie };
     for (const f of ["..%2F..%2Fpulso.sqlite", "..%2Fsecrets.json", "wa_x.sqlite", "%2Fetc%2Fpasswd"]) {
       const r = await fetch(`${BASE}/api/admin/whatsapp/media/${f}`, { headers: H });
@@ -2597,7 +2579,7 @@ try {
       const txt = await r.text();
       assert.ok(!txt.includes("SQLite format"), "o banco nunca sai pela mídia");
     }
-    const conversa = db.prepare("SELECT id FROM wa_contacts WHERE clinic_id = ? LIMIT 1").get(clinicA.id);
+    const conversa = await db.one("SELECT id FROM wa_contacts WHERE clinic_id = ? LIMIT 1", [clinicA.id]);
     if (conversa) {
       const intruso = (await loginAs("intruso@teste.com", "nova-senha-bem-forte")).cookie;
       const r = await httpJson(`/api/admin/whatsapp/conversations/${conversa.id}`, { headers: { Cookie: intruso } });
@@ -2608,8 +2590,8 @@ try {
   });
 
   await test("Segurança/agendamento público: quem sabe o telefone não lê nem troca a ficha; triagem só soma alergia; link não usa Host forjado", async () => {
-    const pac = db.prepare("SELECT id, phone FROM patients WHERE clinic_id = ? AND phone != '' ORDER BY id LIMIT 1").get(clinicA.id);
-    db.prepare("UPDATE patients SET name = 'Maria Original', cpf = '111.111.111-11', email = 'maria@real.test', allergies = 'Dipirona', medications = 'Losartana', blood_type = 'O+' WHERE id = ?").run(pac.id);
+    const pac = await db.one("SELECT id, phone FROM patients WHERE clinic_id = ? AND phone != '' ORDER BY id LIMIT 1", [clinicA.id]);
+    await db.run("UPDATE patients SET name = 'Maria Original', cpf = '111.111.111-11', email = 'maria@real.test', allergies = 'Dipirona', medications = 'Losartana', blood_type = 'O+' WHERE id = ?", [pac.id]);
     const pub = await httpJson(`/api/public/clinic/${clinicA.slug}`);
     const svc = pub.json.services[0];
     const prof = pub.json.professionals[0];
@@ -2623,7 +2605,7 @@ try {
     assert.equal(book.status, 201, JSON.stringify(book.json));
     assert.ok(!JSON.stringify(book.json).includes("site-falso"), "link não pode usar o Host do pedido");
     assert.ok(!(await origemPublica(db)).includes("site-falso"));
-    const ficha = { ...db.prepare("SELECT name, cpf, email FROM patients WHERE id = ?").get(pac.id) };
+    const ficha = { ...await db.one("SELECT name, cpf, email FROM patients WHERE id = ?", [pac.id]) };
     assert.deepEqual(ficha, { name: "Maria Original", cpf: "111.111.111-11", email: "maria@real.test" });
     // O link da triagem vai para quem agendou: nada da ficha antiga.
     const tok = book.json.appointment.triageToken;
@@ -2633,41 +2615,41 @@ try {
     for (const segredo of ["Dipirona", "Losartana", "111.111.111-11", "Original", "O+"]) assert.ok(!dump.includes(segredo), `triagem vazou ${segredo}`);
     // Formulário vazio não apaga; alergia nova soma; CPF e sangue não são trocados.
     await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "", medications: "", cpf: "222.222.222-22", bloodType: "AB-" }) });
-    let depois = { ...db.prepare("SELECT allergies, medications, cpf, blood_type FROM patients WHERE id = ?").get(pac.id) };
+    let depois = { ...await db.one("SELECT allergies, medications, cpf, blood_type FROM patients WHERE id = ?", [pac.id]) };
     assert.deepEqual(depois, { allergies: "Dipirona", medications: "Losartana", cpf: "111.111.111-11", blood_type: "O+" });
     await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "Penicilina", medications: "nenhum" }) });
-    depois = db.prepare("SELECT allergies, medications FROM patients WHERE id = ?").get(pac.id);
+    depois = await db.one("SELECT allergies, medications FROM patients WHERE id = ?", [pac.id]);
     assert.equal(depois.allergies, "Dipirona; Penicilina");
     assert.equal(depois.medications, "Losartana");
   });
 
   await test("Segurança/recepção e equipe: salvar a ficha não devolve dado clínico; só o dono cria ou tira admin; TV com código", async () => {
     const now = new Date().toISOString();
-    const criar = (id, email, role, accesses) => {
-      db.prepare("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)").run(id, email, email, hashPassword("senha-forte-da-equipe-1"), role, clinicA.id, now);
-      db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, accesses, created_at) VALUES (?, ?, ?, ?, ?)").run(id, clinicA.id, role, accesses, now);
+    const criar = async (id, email, role, accesses) => {
+      await db.run("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)", [id, email, email, hashPassword("senha-forte-da-equipe-1"), role, clinicA.id, now]);
+      await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, accesses, created_at) VALUES (?, ?, ?, ?, ?)", [id, clinicA.id, role, accesses, now]);
     };
-    criar("usr_sec_rec", "rec@seg.test", "atendente", "recepcao");
-    criar("usr_sec_adm", "adm@seg.test", "admin", "gestao");
-    criar("usr_sec_enf", "enf@seg.test", "atendente", "enfermagem");
+    await criar("usr_sec_rec", "rec@seg.test", "atendente", "recepcao");
+    await criar("usr_sec_adm", "adm@seg.test", "admin", "gestao");
+    await criar("usr_sec_enf", "enf@seg.test", "atendente", "enfermagem");
     const H = async (email) => ({ "Content-Type": "application/json", Cookie: (await loginAs(email, "senha-forte-da-equipe-1")).cookie, "X-Clinic-Id": clinicA.id });
     const rec = await H("rec@seg.test");
     const adm = await H("adm@seg.test");
     const enf = await H("enf@seg.test");
 
-    const pid = db.prepare("SELECT id FROM patients WHERE clinic_id = ? AND allergies != '' LIMIT 1").get(clinicA.id).id;
-    const alergia = db.prepare("SELECT allergies FROM patients WHERE id = ?").get(pid).allergies;
+    const pid = (await db.one("SELECT id FROM patients WHERE clinic_id = ? AND allergies != '' LIMIT 1", [clinicA.id])).id;
+    const alergia = (await db.one("SELECT allergies FROM patients WHERE id = ?", [pid])).allergies;
     const lida = await httpJson(`/api/admin/patients/${pid}`, { headers: rec });
     assert.ok(!JSON.stringify(lida.json).includes(alergia), "leitura da recepção sem alergia");
     const salva = await httpJson(`/api/admin/patients/${pid}`, { method: "PATCH", headers: rec, body: "{}" });
     assert.ok(salva.status < 500, salva.text);
     assert.ok(!JSON.stringify(salva.json).includes(alergia), "resposta do PATCH da recepção não pode trazer alergia");
-    assert.equal(db.prepare("SELECT allergies FROM patients WHERE id = ?").get(pid).allergies, alergia, "e nada é apagado");
+    assert.equal((await db.one("SELECT allergies FROM patients WHERE id = ?", [pid])).allergies, alergia, "e nada é apagado");
 
     // Admin que não é dono não cria nem tira admin pela equipe do WhatsApp.
     const novoAdm = await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: adm, body: JSON.stringify({ name: "Outro Admin", email: "outro-adm@seg.test", password: "senha-inicial-forte", role: "admin" }) });
     assert.equal(novoAdm.status, 403, novoAdm.text);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'outro-adm@seg.test'").get().n, 0);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM users WHERE email = 'outro-adm@seg.test'")).n, 0);
     const tira = await httpJson("/api/admin/whatsapp/team/members/usr_sec_adm", { method: "DELETE", headers: { ...adm } });
     assert.equal(tira.status, 403);
     const atendente = await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: adm, body: JSON.stringify({ name: "Atendente Nova", email: "atendente-nova@seg.test", password: "senha-inicial-forte" }) });
@@ -2686,8 +2668,8 @@ try {
   await test("LGPD: gestão baixa os dados do paciente; remover arquiva quem tem prontuário e apaga quem nunca foi atendido; recepção não faz nenhum dos dois", async () => {
     const G = { "Content-Type": "application/json", Cookie: adminCookie, "X-Clinic-Id": clinicA.id };
     const rec = { "Content-Type": "application/json", Cookie: (await loginAs("rec@seg.test", "senha-forte-da-equipe-1")).cookie, "X-Clinic-Id": clinicA.id };
-    const comFicha = db.prepare("SELECT p.id FROM patients p WHERE p.clinic_id = ? AND EXISTS (SELECT 1 FROM clinical_notes n WHERE n.patient_id = p.id) LIMIT 1").get(clinicA.id).id;
-    const notas = db.prepare("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?").get(comFicha).n;
+    const comFicha = (await db.one("SELECT p.id FROM patients p WHERE p.clinic_id = ? AND EXISTS (SELECT 1 FROM clinical_notes n WHERE n.patient_id = p.id) LIMIT 1", [clinicA.id])).id;
+    const notas = (await db.one("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?", [comFicha])).n;
 
     assert.equal((await httpJson(`/api/admin/patients/${comFicha}/export`, { headers: rec })).status, 403);
     const exp = await httpJson(`/api/admin/patients/${comFicha}/export`, { headers: G });
@@ -2701,17 +2683,17 @@ try {
     const arq = await httpJson(`/api/admin/patients/${comFicha}`, { method: "DELETE", headers: G });
     assert.equal(arq.status, 200, arq.text);
     assert.equal(arq.json.archived, true);
-    assert.ok(db.prepare("SELECT archived_at FROM patients WHERE id = ?").get(comFicha).archived_at);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?").get(comFicha).n, notas, "prontuário continua guardado");
+    assert.ok((await db.one("SELECT archived_at FROM patients WHERE id = ?", [comFicha])).archived_at);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?", [comFicha])).n, notas, "prontuário continua guardado");
     const lista = await httpJson("/api/admin/patients", { headers: G });
     assert.ok(!JSON.stringify(lista.json).includes(comFicha), "arquivado some da lista");
 
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pat_lgpd_lead', ?, 'Contato Só Do Site', '11900001111', ?, ?)").run(clinicA.id, now, now);
+    await db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pat_lgpd_lead', ?, 'Contato Só Do Site', '11900001111', ?, ?)", [clinicA.id, now, now]);
     const apaga = await httpJson("/api/admin/patients/pat_lgpd_lead", { method: "DELETE", headers: G });
     assert.equal(apaga.json.archived, false);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM patients WHERE id = 'pat_lgpd_lead'").get().n, 0);
-    const acoes = db.prepare("SELECT action FROM audit_log WHERE action IN ('patient.export', 'patient.archive', 'patient.delete')").all().map((r) => r.action);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM patients WHERE id = 'pat_lgpd_lead'")).n, 0);
+    const acoes = (await db.all("SELECT action FROM audit_log WHERE action IN ('patient.export', 'patient.archive', 'patient.delete')")).map((r) => r.action);
     for (const a of ["patient.export", "patient.archive", "patient.delete"]) assert.ok(acoes.includes(a), `auditoria sem ${a}`);
 
     // Termos e aviso de privacidade no ar.

@@ -36,34 +36,37 @@ const db = getDb();
 await backfillClinicMembers(db);
 
 const clinics = onlyClinic
-  ? db.prepare("SELECT id FROM clinics WHERE id = ? OR slug = ?").all(onlyClinic, onlyClinic)
-  : db.prepare("SELECT id FROM clinics ORDER BY created_at ASC").all();
+  ? await db.all("SELECT id FROM clinics WHERE id = ? OR slug = ?", [onlyClinic, onlyClinic])
+  : await db.all("SELECT id FROM clinics ORDER BY created_at ASC");
 if (!clinics.length) {
   console.error("Nenhuma clinica encontrada. Rode o servidor uma vez (npm start) para criar a base.");
   process.exit(1);
 }
 
 const now = new Date().toISOString();
-const existing = db.prepare("SELECT id FROM users WHERE lower(email) = ?").get(email);
+const existing = await db.one("SELECT id FROM users WHERE lower(email) = ?", [email]);
 let userId = existing?.id;
 if (existing) {
-  db.prepare("UPDATE users SET password_hash = ?, active = 1, name = ? WHERE id = ?").run(
+  await db.run("UPDATE users SET password_hash = ?, active = 1, name = ? WHERE id = ?", [
     hashPassword(password),
     name,
     userId,
-  );
-  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+  ]);
+  await db.run("DELETE FROM sessions WHERE user_id = ?", [userId]);
 } else {
   userId = makeId("usr");
-  db.prepare(`
+  await db.run(`
     INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
     VALUES (?, ?, ?, ?, 'owner', ?, 1, ?)
-  `).run(userId, name, email, hashPassword(password), clinics[0].id, now);
+  `, [userId, name, email, hashPassword(password), clinics[0].id, now]);
 }
 
-const member = db.prepare(
-  "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)",
-);
-for (const c of clinics) member.run(userId, c.id, now);
+for (const c of clinics) {
+  await db.run(
+    "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)",
+    [userId, c.id, now],
+  );
+}
 
 console.log(`${existing ? "Atualizado" : "Criado"}: ${email} (dono de ${clinics.length} clinica(s)).`);
+await db.close();

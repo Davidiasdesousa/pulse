@@ -6,12 +6,15 @@
  */
 import crypto from "node:crypto";
 import { openDatabase } from "../server/db.mjs";
+import { wrapSqlite } from "../server/data/db.mjs";
 
-const db = openDatabase(process.env.PULSO_DB_PATH);
+const db = wrapSqlite(openDatabase(process.env.PULSO_DB_PATH));
+// Comando reutilizavel sobre a interface Db: stmt(sql).run(...params).
+const stmt = (sql) => ({ run: (...params) => db.run(sql, params) });
 // Os pacientes entram depois da agenda (a etapa do funil sai do histórico): confere as chaves no fim.
-db.exec("PRAGMA foreign_keys = OFF");
+await db.script("PRAGMA foreign_keys = OFF");
 const CLI = "cli_helena";
-if (!db.prepare("SELECT 1 FROM clinics WHERE id = ?").get(CLI)) {
+if (!(await db.one("SELECT 1 FROM clinics WHERE id = ?", [CLI]))) {
   console.error("Clínica demo não encontrada. Rode o servidor uma vez para criar o banco.");
   process.exit(1);
 }
@@ -54,19 +57,19 @@ const INICIO = somaDias(hojeSP, -91);
 const FIM = somaDias(hojeSP, 14);
 
 // ---------------------------------------------------------------- limpeza
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const t of ["wa_messages", "wa_contacts", "recovery_actions", "patient_problems", "clinical_notes", "transactions", "proposals", "appointments", "patients"]) {
-  db.prepare(`DELETE FROM ${t} WHERE id LIKE 'op3_%'`).run();
+  await db.run(`DELETE FROM ${t} WHERE id LIKE 'op3_%'`);
 }
-db.prepare("DELETE FROM wa_messages WHERE contact_id LIKE 'op3_%'").run();
+await db.run("DELETE FROM wa_messages WHERE contact_id LIKE 'op3_%'");
 // O histórico financeiro sintético destes 3 meses sai: agora cada receita vem de um atendimento.
 // O histórico sintético de receitas sai inteiro: este script refaz os 12 meses no mesmo ritmo.
-db.prepare("DELETE FROM transactions WHERE clinic_id = ? AND id LIKE 'tx_hist_%' AND type = 'income'").run(CLI);
-db.exec("COMMIT");
+await db.run("DELETE FROM transactions WHERE clinic_id = ? AND id LIKE 'tx_hist_%' AND type = 'income'", [CLI]);
+});
 
 // ---------------------------------------------------------------- catálogo da clínica
-const profs = db.prepare("SELECT id, name FROM professionals WHERE clinic_id = ? AND active = 1").all(CLI);
-const servicos = db.prepare("SELECT id, name, price_cents, deposit_cents, duration_min FROM services WHERE clinic_id = ? AND active = 1").all(CLI);
+const profs = await db.all("SELECT id, name FROM professionals WHERE clinic_id = ? AND active = 1", [CLI]);
+const servicos = await db.all("SELECT id, name, price_cents, deposit_cents, duration_min FROM services WHERE clinic_id = ? AND active = 1", [CLI]);
 const srv = Object.fromEntries(servicos.map((s) => [s.id, s]));
 // Quem faz o quê (cada um puxa mais o seu).
 const SERVICOS_DE = {
@@ -74,7 +77,7 @@ const SERVICOS_DE = {
   prof_rafael: [["srv_cardiologia", 5], ["srv_checkup_executivo", 3], ["srv_retorno_exames", 2]],
   prof_camila: [["srv_protocolo_metabolico", 5], ["srv_bioimpedancia", 3], ["srv_retorno_exames", 2]],
 };
-const deptos = Object.fromEntries(db.prepare("SELECT name, id FROM wa_departments WHERE clinic_id = ?").all(CLI).map((d) => [d.name, d.id]));
+const deptos = Object.fromEntries((await db.all("SELECT name, id FROM wa_departments WHERE clinic_id = ?", [CLI])).map((d) => [d.name, d.id]));
 
 // ---------------------------------------------------------------- pacientes
 const NOMES_F = ["Ana", "Beatriz", "Camila", "Daniela", "Eduarda", "Fernanda", "Gabriela", "Helena", "Isabela", "Júlia", "Larissa", "Mariana", "Natália", "Patrícia", "Renata", "Sofia", "Tatiane", "Vanessa", "Aline", "Bruna", "Carolina", "Débora", "Elisa", "Flávia", "Giovana", "Lívia", "Luana", "Marina", "Priscila", "Raquel", "Simone", "Thaís", "Vitória", "Yasmin", "Cláudia", "Rosana", "Sandra", "Lúcia", "Márcia", "Regina"];
@@ -147,7 +150,7 @@ for (let i = 0; i < 90; i++) novoPaciente(iso(somaDias(INICIO, -30 - Math.floor(
 
 // ---------------------------------------------------------------- agenda
 const ocupado = new Set(
-  db.prepare("SELECT professional_id, starts_at FROM appointments WHERE clinic_id = ?").all(CLI).map((r) => `${r.professional_id}|${r.starts_at.slice(0, 13)}`),
+  (await db.all("SELECT professional_id, starts_at FROM appointments WHERE clinic_id = ?", [CLI])).map((r) => `${r.professional_id}|${r.starts_at.slice(0, 13)}`),
 );
 const ags = [];
 for (let dia = INICIO; dia <= FIM; dia = somaDias(dia, 1)) {
@@ -177,18 +180,18 @@ function pacientePara(dia) {
   return novoPaciente(iso(somaDias(dia, -Math.floor(rnd() * 10) - 1), 9 + Math.floor(rnd() * 10)));
 }
 
-const insAg = db.prepare(`
+const insAg = stmt(`
   INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min, status,
     price_cents, deposit_cents, deposit_status, deposit_paid_at, pix_txid, pix_payload, confirm_token, triage_token, triage_completed_at,
     confirmed_at, checked_in_at, called_at, called_room, chief_complaint, channel, notes, created_at, updated_at, risk, escuta_json,
     started_at, finished_at, desfecho_json)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, NULL, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '{}')
 `);
-const insTx = db.prepare(`
+const insTx = stmt(`
   INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, pix_txid, pix_payload, due_date, paid_at, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
 `);
-const insNota = db.prepare(`
+const insNota = stmt(`
   INSERT INTO clinical_notes (id, clinic_id, patient_id, appointment_id, professional_id, author_name, note_type, title, subjective, objective, assessment, plan, content, created_at, cid_code, cid_label, sigtap_code, sigtap_label, prescription_json, body_marks_json)
   VALUES (?, ?, ?, ?, ?, ?, 'evolution', ?, ?, ?, ?, ?, '', ?, ?, ?, '', '', '[]', '[]')
 `);
@@ -196,7 +199,7 @@ const METODOS = [["dinheiro", 26], ["cartao_credito", 30], ["cartao_debito", 16]
 const SALAS = { prof_helena: "Consultório 01", prof_rafael: "Consultório 02", prof_camila: "Consultório 03" };
 
 const cont = { ag: 0, tx: 0, notas: 0, noShow: 0, canc: 0 };
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const a of ags) {
   const p = pacientePara(a.dia);
   const sid = peso(SERVICOS_DE[a.prof.id] || [[servicos[0].id, 1]]);
@@ -236,7 +239,7 @@ for (const a of ags) {
     : "{}";
   const aid = id("apt");
   const kind = sid === "srv_retorno_exames" ? "return" : canal === "admin" && chance(0.1) ? "fit_in" : "consultation";
-  insAg.run(
+  await insAg.run(
     aid, CLI, p.id, a.prof.id, sid, kind, s.name, ini, fimAg, s.duration_min, status,
     s.price_cents, comSinal ? s.deposit_cents : 0, depStatus, depPagoEm,
     crypto.randomBytes(12).toString("hex"),
@@ -252,16 +255,16 @@ for (const a of ags) {
 
   // Dinheiro: sinal no Pix (se teve) e o resto no dia, na forma que o paciente quis.
   if (comSinal) {
-    insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "sinal_pix", `Sinal · ${s.name} (${p.nome})`, s.deposit_cents, "pix", sinalPago ? "paid" : "pending", a.dia, depPagoEm, criado);
+    await insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "sinal_pix", `Sinal · ${s.name} (${p.nome})`, s.deposit_cents, "pix", sinalPago ? "paid" : "pending", a.dia, depPagoEm, criado);
     cont.tx++;
   }
   if (atendido) {
     const resto = s.price_cents - (sinalPago ? s.deposit_cents : 0);
-    insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "consulta", `${s.name} (${p.nome})`, resto, peso(METODOS), "paid", a.dia, terminou, terminou);
+    await insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "consulta", `${s.name} (${p.nome})`, resto, peso(METODOS), "paid", a.dia, terminou, terminou);
     cont.tx++;
     if (chance(0.82)) {
       const autor = a.prof.name;
-      insNota.run(
+      await insNota.run(
         id("note"), CLI, p.id, aid, a.prof.id, autor, `${s.name}`,
         `${caso[0]}.${p.remedio ? ` Em uso de ${p.remedio}.` : ""}${p.alergia ? ` Alergia a ${p.alergia}.` : ""}`,
         `Bom estado geral, corado, hidratado. Sem outras alterações ao exame.`,
@@ -271,17 +274,17 @@ for (const a of ags) {
     }
   }
 }
-db.exec("COMMIT");
+});
 
 // ---------------------------------------------------------------- pacientes no banco (etapa do funil pelo histórico)
-const insPac = db.prepare(`
+const insPac = stmt(`
   INSERT INTO patients (id, clinic_id, name, phone, email, cpf, birth_date, stage, estimated_value_cents, source, utm_source, utm_campaign,
     allergies, medications, blood_type, chief_complaint, triage_json, tags_json, stage_history_json, notes, last_visit_at, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, '', ?, ?, ?)
 `);
 // Alguns contatos que ainda não marcaram (leads).
 for (let i = 0; i < 22; i++) novoPaciente(iso(somaDias(hojeSP, -Math.floor(rnd() * 25) - 1), 9 + Math.floor(rnd() * 11)));
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const p of pacientes) {
   const feitas = p.consultas.filter((c) => c.status === "completed");
   const futuras = p.consultas.filter((c) => c.status === "scheduled" || c.status === "confirmed");
@@ -299,23 +302,23 @@ for (const p of pacientes) {
   const ult = feitas.map((c) => c.terminou).sort().pop() || null;
   const queixa = (p.consultas[p.consultas.length - 1]?.caso || [""])[0];
   const valor = p.consultas.reduce((s, c) => s + (srv[c.sid]?.price_cents || 0), 0) || 42000;
-  insPac.run(
+  await insPac.run(
     p.id, CLI, p.nome, p.fone, p.email, p.nasc, stage, valor, p.fonte, p.fonte === "google" ? "google" : p.fonte === "instagram" ? "instagram" : "",
     p.fonte === "google" ? "checkup-dez" : "", p.alergia, p.remedio, p.sangue, queixa,
     JSON.stringify(tags), JSON.stringify([{ stage, at: p.criadoEm, note: "Cadastro inicial no funil" }]), ult, p.criadoEm, ult || p.criadoEm,
   );
 }
-db.exec("COMMIT");
+});
 const ativos = pacientes.filter((p) => p.consultas.length || p.criadoEm >= INICIO);
 
 // ---------------------------------------------------------------- lista de problemas
-const insProb = db.prepare(`
+const insProb = stmt(`
   INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, resolved_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 const nomeProf = Object.fromEntries(profs.map((p) => [p.id, p.name]));
 let nProb = 0;
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const p of ativos) {
   const vistos = new Set();
   for (const c of p.consultas.filter((x) => x.status === "completed")) {
@@ -327,14 +330,14 @@ for (const p of ativos) {
     const hist = [{ at: c.terminou, by: nomeProf[c.prof], action: "aberto", note: "Registrado na evolução" }];
     const resolvidoEm = resolvido ? maisMin(c.terminou, 60 * 24 * (7 + Math.floor(rnd() * 20))) : null;
     if (resolvido) hist.push({ at: resolvidoEm, by: nomeProf[c.prof], action: "resolvido", note: "Melhora completa no retorno" });
-    insProb.run(id("prob"), CLI, p.id, cid, rotulo, resolvido ? "resolvido" : "pendente", JSON.stringify(hist), c.terminou, resolvidoEm, resolvidoEm || c.terminou);
+    await insProb.run(id("prob"), CLI, p.id, cid, rotulo, resolvido ? "resolvido" : "pendente", JSON.stringify(hist), c.terminou, resolvidoEm, resolvidoEm || c.terminou);
     nProb++;
   }
 }
-db.exec("COMMIT");
+});
 
 // ---------------------------------------------------------------- propostas (planos de tratamento)
-const insProp = db.prepare(`
+const insProp = stmt(`
   INSERT INTO proposals (id, clinic_id, patient_id, professional_id, token, title, summary, items_json, total_cents, discount_cents, final_cents, deposit_cents,
     installments_label, guarantee_text, status, pix_txid, pix_payload, valid_until, sent_at, viewed_at, accepted_at, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)
@@ -345,7 +348,7 @@ const PLANOS = [
   ["Programa Longevidade 6 meses", "prof_helena", [["6 consultas clínicas", 6, 42000], ["Check-up executivo + ECG", 1, 68000]]],
 ];
 let nProp = 0;
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const p of ativos.filter((x) => x.consultas.some((c) => c.status === "completed")).slice(0, 26)) {
   const [titulo, prof, itens] = pick(PLANOS);
   const total = itens.reduce((s, [, q, v]) => s + q * v, 0);
@@ -355,49 +358,49 @@ for (const p of ativos.filter((x) => x.consultas.some((c) => c.status === "compl
   const criado = maisMin(p.consultas.find((c) => c.status === "completed").terminou, 30);
   const visto = st !== "sent" ? maisMin(criado, 60 * (2 + Math.floor(rnd() * 40))) : null;
   const aceito = st === "accepted" ? maisMin(visto, 60 * (1 + Math.floor(rnd() * 72))) : null;
-  insProp.run(
+  await insProp.run(
     id("prop"), CLI, p.id, prof, crypto.randomBytes(16).toString("hex"), titulo, `Plano pensado para ${p.nome.split(" ")[0]} depois da consulta.`,
     JSON.stringify(itens.map(([name, qty, unit_cents]) => ({ name, description: "", qty, unit_cents }))), total, desconto, fim, Math.round(fim * 0.2),
     `Até 6x de R$ ${(fim / 600).toFixed(2).replace(".", ",")} sem juros ou 10% à vista no Pix`, "Retorno extra sem custo se a meta não for atingida em 90 dias.",
     st, maisMin(criado, 60 * 24 * 15), criado, visto, aceito, criado, aceito || visto || criado,
   );
   if (aceito) {
-    insTx.run(id("tx"), CLI, p.id, null, prof, "income", "plano", `${titulo} (${p.nome}) · entrada`, Math.round(fim * 0.2), "pix", "paid", aceito.slice(0, 10), aceito, aceito);
+    await insTx.run(id("tx"), CLI, p.id, null, prof, "income", "plano", `${titulo} (${p.nome}) · entrada`, Math.round(fim * 0.2), "pix", "paid", aceito.slice(0, 10), aceito, aceito);
   }
   nProp++;
 }
-db.exec("COMMIT");
+});
 
 // ---------------------------------------------------------------- despesas que faltam (dezembro até hoje)
-db.exec("BEGIN");
+await db.tx(async () => {
 const mesAtual = hojeSP.slice(0, 7);
-const jaTemAluguel = db.prepare("SELECT 1 FROM transactions WHERE clinic_id = ? AND type = 'expense' AND category = 'aluguel' AND created_at LIKE ?").get(CLI, `${mesAtual}%`);
+const jaTemAluguel = await db.one("SELECT 1 FROM transactions WHERE clinic_id = ? AND type = 'expense' AND category = 'aluguel' AND created_at LIKE ?", [CLI, `${mesAtual}%`]);
 if (!jaTemAluguel && Number(hojeSP.slice(8, 10)) >= 5) {
   const at = iso(`${mesAtual}-05`, 9);
-  insTx.run(id("tx"), CLI, null, null, null, "expense", "aluguel", "Aluguel e Condomínio · Conj. 82 Jardins", 420000, "transferencia", "paid", at.slice(0, 10), at, at);
+  await insTx.run(id("tx"), CLI, null, null, null, "expense", "aluguel", "Aluguel e Condomínio · Conj. 82 Jardins", 420000, "transferencia", "paid", at.slice(0, 10), at, at);
 }
 for (const [cat, desc, valor, met, dia] of [["insumos", "Insumos clínicos e esterilização", 38000, "pix", 2], ["software", "Sistemas, internet e telefone", 38000, "cartao_credito", 3]]) {
   if (Number(hojeSP.slice(8, 10)) < dia) continue;
   const at = iso(`${mesAtual}-${pad(dia)}`, 10);
-  insTx.run(id("tx"), CLI, null, null, null, "expense", cat, desc, valor, met, "paid", at.slice(0, 10), at, at);
+  await insTx.run(id("tx"), CLI, null, null, null, "expense", cat, desc, valor, met, "paid", at.slice(0, 10), at, at);
 }
 // Contas a pagar do mês (pendentes).
 for (const [cat, desc, valor, met, dia] of [["folha", "Folha da recepção e enfermagem", 310000, "transferencia", 25], ["marketing", "Google Ads · Campanha Check-up", 110000, "cartao_credito", 15]]) {
   const due = `${mesAtual}-${pad(dia)}`;
   if (due <= hojeSP) continue;
-  insTx.run(id("tx"), CLI, null, null, null, "expense", cat, desc, valor, met, "pending", due, null, iso(`${mesAtual}-01`, 9));
+  await insTx.run(id("tx"), CLI, null, null, null, "expense", cat, desc, valor, met, "pending", due, null, iso(`${mesAtual}-01`, 9));
 }
-db.exec("COMMIT");
+});
 
 // ---------------------------------------------------------------- meses antes da janela
 // Receita dos 9 meses anteriores, subindo devagar até o ritmo atual (o gráfico de 12 meses fica contínuo).
 {
-  const porMes = db.prepare("SELECT COUNT(*) n, AVG(amount_cents) m FROM transactions WHERE clinic_id = ? AND id LIKE 'op3_tx%' AND category = 'consulta' AND created_at >= ? AND created_at < ?")
-    .get(CLI, iso(somaDias(INICIO, 0), 0), iso(somaDias(INICIO, 30), 0));
+  const porMes = await db.one("SELECT COUNT(*) n, AVG(amount_cents) m FROM transactions WHERE clinic_id = ? AND id LIKE 'op3_tx%' AND category = 'consulta' AND created_at >= ? AND created_at < ?",
+    [CLI, iso(somaDias(INICIO, 0), 0), iso(somaDias(INICIO, 30), 0)]);
   const ritmo = Math.round((porMes.n || 150) * 1.4);
   const valores = servicos.map((x) => x.price_cents);
   const primeiroDia = `${INICIO.slice(0, 7)}-01`;
-  db.exec("BEGIN");
+  await db.tx(async () => {
   for (let k = 9; k >= 1; k--) {
     const d = diaUTC(primeiroDia);
     d.setUTCMonth(d.getUTCMonth() - k);
@@ -409,7 +412,7 @@ db.exec("COMMIT");
       const dia = `${ym}-${pad(1 + Math.floor(rnd() * 28))}`;
       const at = iso(dia, 8 + Math.floor(rnd() * 10), Math.floor(rnd() * 59));
       const sv = pick(servicos);
-      insTx.run(id("tx"), CLI, null, null, pick(profs).id, "income", "consulta", `${sv.name} (${p.nome})`, pick(valores), peso(METODOS), "paid", dia, at, at);
+      await insTx.run(id("tx"), CLI, null, null, pick(profs).id, "income", "consulta", `${sv.name} (${p.nome})`, pick(valores), peso(METODOS), "paid", dia, at, at);
     }
   }
   // Até o início da janela (o mês "quebrado").
@@ -418,17 +421,17 @@ db.exec("COMMIT");
     for (let i = 0; i < Math.round(ritmo / 25); i++) {
       const sv = pick(servicos);
       const at = iso(dia, 8 + Math.floor(rnd() * 10), Math.floor(rnd() * 59));
-      insTx.run(id("tx"), CLI, null, null, pick(profs).id, "income", "consulta", `${sv.name} (${pick(pacientes).nome})`, sv.price_cents, peso(METODOS), "paid", dia, at, at);
+      await insTx.run(id("tx"), CLI, null, null, pick(profs).id, "income", "consulta", `${sv.name} (${pick(pacientes).nome})`, sv.price_cents, peso(METODOS), "paid", dia, at, at);
     }
   }
-  db.exec("COMMIT");
+  });
 }
 
 // Repasse aos profissionais (40% do que entrou de consulta), pago no dia 10 do mês seguinte.
 {
-  db.exec("BEGIN");
-  const meses = db.prepare(`SELECT substr(created_at,1,7) ym, SUM(amount_cents) c FROM transactions
-    WHERE clinic_id = ? AND type = 'income' AND status = 'paid' AND category IN ('consulta','sinal_pix') GROUP BY 1 ORDER BY 1`).all(CLI);
+  await db.tx(async () => {
+  const meses = await db.all(`SELECT substr(created_at,1,7) ym, SUM(amount_cents) c FROM transactions
+    WHERE clinic_id = ? AND type = 'income' AND status = 'paid' AND category IN ('consulta','sinal_pix') GROUP BY 1 ORDER BY 1`, [CLI]);
   for (const { ym, c } of meses) {
     if (ym > hojeSP.slice(0, 7)) continue;
     const d = diaUTC(`${ym}-10`);
@@ -436,39 +439,39 @@ db.exec("COMMIT");
     const venc = d.toISOString().slice(0, 10);
     const pago = venc <= hojeSP;
     const at = iso(venc, 9);
-    insTx.run(id("tx"), CLI, null, null, null, "expense", "repasse", `Repasse aos profissionais · ${ym.slice(5)}/${ym.slice(0, 4)}`, Math.round(c * 0.4),
+    await insTx.run(id("tx"), CLI, null, null, null, "expense", "repasse", `Repasse aos profissionais · ${ym.slice(5)}/${ym.slice(0, 4)}`, Math.round(c * 0.4),
       "transferencia", pago ? "paid" : "pending", venc, pago ? at : null, pago ? at : iso(`${ym}-28`, 9));
   }
-  db.exec("COMMIT");
+  });
 }
 
 // ---------------------------------------------------------------- recuperação (radar)
-const insRec = db.prepare(`
+const insRec = stmt(`
   INSERT INTO recovery_actions (id, clinic_id, patient_id, appointment_id, proposal_id, queue_type, status, potential_cents, recovered_cents, script_used, channel, notes, created_at, resolved_at)
   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, '', 'whatsapp', ?, ?, ?)
 `);
 let nRec = 0;
-db.exec("BEGIN");
+await db.tx(async () => {
 for (const p of ativos) {
   for (const c of p.consultas.filter((x) => x.status === "no_show" || x.status === "cancelled")) {
     if (!chance(0.75)) continue;
     const st = peso([["recovered", 5], ["contacted", 3], ["dismissed", 2]]);
     const valor = srv[c.sid]?.price_cents || 42000;
     const quando = iso(somaDias(c.dia, 1), 10);
-    insRec.run(id("rec"), CLI, p.id, c.aid, c.status === "no_show" ? "anti_noshow" : "overdue_return", st, valor, st === "recovered" ? valor : 0,
+    await insRec.run(id("rec"), CLI, p.id, c.aid, c.status === "no_show" ? "anti_noshow" : "overdue_return", st, valor, st === "recovered" ? valor : 0,
       st === "recovered" ? "Remarcou para a semana seguinte" : st === "dismissed" ? "Mudou de cidade" : "Mensagem enviada, aguardando", quando, st === "contacted" ? null : maisMin(quando, 60 * 26));
     nRec++;
   }
 }
-db.exec("COMMIT");
+});
 
 // ---------------------------------------------------------------- conversas do WhatsApp
-const insCt = db.prepare(`
+const insCt = stmt(`
   INSERT INTO wa_contacts (id, clinic_id, phone, name, jid, patient_id, unread_count, last_message_at, last_preview, created_at, ai_paused_until, needs_human, ai_error,
     assigned_user_id, department_id, conv_status, resolved_at, assigned_agent_id)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL)
 `);
-const insMsg = db.prepare(`
+const insMsg = stmt(`
   INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, wa_id, status, error, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
 `);
@@ -483,9 +486,9 @@ const ROTEIROS = [
   ["Recepção", [["in", "Vou me atrasar uns 15 minutos, tudo bem?"], ["out", "Tudo bem! Já avisei a equipe. Venha com calma."]]],
 ];
 let nConv = 0;
-db.exec("BEGIN");
+await db.tx(async () => {
 const comConversa = ativos.filter((p) => p.consultas.length).sort(() => rnd() - 0.5).slice(0, 34);
-comConversa.forEach((p, i) => {
+for (const [i, p] of comConversa.entries()) {
   const [setor, roteiro] = pick(ROTEIROS);
   const recente = i < 9;
   const baseDia = recente ? somaDias(hojeSP, -Math.floor(rnd() * 2)) : somaDias(hojeSP, -2 - Math.floor(rnd() * 80));
@@ -506,26 +509,27 @@ comConversa.forEach((p, i) => {
   };
   const lista = semResposta ? [["in", msgs.find((m) => m[0] === "in")[1], agoraMenos(3 + i * 7)]] : msgs;
   const ultima = lista[lista.length - 1];
-  insCt.run(cid, CLI, p.fone, p.nome, `${p.fone}@s.whatsapp.net`, p.id, semResposta ? 1 + (i % 2) : 0, ultima[2], ultima[1].slice(0, 120), lista[0][2],
+  await insCt.run(cid, CLI, p.fone, p.nome, `${p.fone}@s.whatsapp.net`, p.id, semResposta ? 1 + (i % 2) : 0, ultima[2], ultima[1].slice(0, 120), lista[0][2],
     0, aberta && !semResposta ? "usr_demo_recepcao" : null, deptos[setor] || null, aberta ? "open" : "resolved", aberta ? null : maisMin(ultima[2], 30));
   for (const [dir, texto, quando] of lista) {
-    insMsg.run(id("wam"), CLI, cid, dir, dir === "out" ? "Rita Souza" : "", texto, "{}", dir === "out" ? "read" : "received", quando);
+    await insMsg.run(id("wam"), CLI, cid, dir, dir === "out" ? "Rita Souza" : "", texto, "{}", dir === "out" ? "read" : "received", quando);
   }
   nConv++;
+}
 });
-db.exec("COMMIT");
 
-db.exec("PRAGMA foreign_keys = ON");
-const quebradas = db.prepare("PRAGMA foreign_key_check").all();
+await db.script("PRAGMA foreign_keys = ON");
+const quebradas = await db.all("PRAGMA foreign_key_check");
 if (quebradas.length) console.warn("Chaves quebradas:", quebradas.slice(0, 5));
 
-const resumo = db.prepare(`
+const resumo = await db.all(`
   SELECT substr(created_at,1,7) mes,
          SUM(CASE WHEN type='income' AND status='paid' THEN amount_cents ELSE 0 END)/100 receita,
          SUM(CASE WHEN type='expense' AND status='paid' THEN amount_cents ELSE 0 END)/100 despesa
   FROM transactions WHERE clinic_id = ? AND created_at >= ? GROUP BY 1 ORDER BY 1
-`).all(CLI, somaDias(INICIO, -31));
+`, [CLI, somaDias(INICIO, -31)]);
 console.log(`Janela ${INICIO} → ${FIM} (hoje ${hojeSP} fica com o dia demo)`);
 console.log(`pacientes: ${ativos.length} · agendamentos: ${cont.ag} (faltas ${cont.noShow}, cancelados ${cont.canc}) · lançamentos: ${cont.tx} · evoluções: ${cont.notas}`);
 console.log(`problemas: ${nProb} · propostas: ${nProp} · recuperação: ${nRec} · conversas: ${nConv}`);
 console.table(resumo);
+await db.close();
