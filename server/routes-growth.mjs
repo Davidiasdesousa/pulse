@@ -477,7 +477,7 @@ export async function recordRecoveryAction(db, clinic, body = {}) {
       channel,
       notes,
       nowIso,
-      resolvedAt,]);
+      resolvedAt]);
 
     if (status === "recovered" && appointmentId && body.confirmAppointment) {
       await db.run(`
@@ -1028,18 +1028,14 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
 
   let patient = null;
   if (patientId) {
-    patient = db
-      .prepare("SELECT id, name, phone FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(patientId, clinic.id);
+    patient = await db.one("SELECT id, name, phone FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [patientId, clinic.id]);
     if (!patient) {
       return { error: "Paciente informado não encontrado nesta clínica.", status: 404 };
     }
   }
 
   if (professionalId) {
-    const prof = db
-      .prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(professionalId, clinic.id);
+    const prof = await db.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [professionalId, clinic.id]);
     if (!prof) {
       return { error: "Profissional informado não encontrado nesta clínica.", status: 404 };
     }
@@ -1059,14 +1055,13 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
   const id = makeId("tx");
   const nowIso = new Date().toISOString();
 
-  db.prepare(`
+  await db.run(`
     INSERT INTO transactions (
       id, clinic_id, patient_id, appointment_id, proposal_id, professional_id,
       type, category, description, amount_cents, method, status,
       pix_txid, pix_payload, due_date, paid_at, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, 'income', ?, ?, ?, 'pix', 'pending', ?, ?, ?, NULL, ?)
-  `).run(
-    id,
+  `, [id,
     clinic.id,
     patient ? patient.id : null,
     appointmentId,
@@ -1078,18 +1073,15 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
     pix.txid,
     pix.payload,
     dueDate,
-    nowIso,
-  );
+    nowIso]);
 
-  const createdRow = db
-    .prepare(`
+  const createdRow = await db.one(`
       SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
       FROM transactions t
       LEFT JOIN patients p ON p.id = t.patient_id
       LEFT JOIN professionals pr ON pr.id = t.professional_id
       WHERE t.id = ? LIMIT 1
-    `)
-    .get(id);
+    `, [id]);
 
   const patientPhone = patient?.phone || String(body.phone || "").trim();
   const firstName = (patient?.name || String(body.payerName || "")).split(/\s+/)[0] || "olá";
@@ -1159,19 +1151,19 @@ export function createGrowthAdminRouter(db) {
     }
   });
 
-  router.patch("/recovery/actions/:id", (req, res) => {
+  router.patch("/recovery/actions/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM recovery_actions WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const body = req.body || {};
+    // Leitura + escrita dependente na mesma transacao (D20).
+    const outcome = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM recovery_actions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Ação de recuperação não encontrada.", code: "NOT_FOUND" });
+      return { status: 404, error: { error: "Ação de recuperação não encontrada.", code: "NOT_FOUND" } };
     }
 
-    const body = req.body || {};
     const status = body.status != null ? String(body.status).trim() : existing.status;
     if (!VALID_RECOVERY_STATUSES.has(status)) {
-      return res.status(400).json({ error: "Status inválido.", code: "INVALID_STATUS" });
+      return { status: 400, error: { error: "Status inválido.", code: "INVALID_STATUS" } };
     }
 
     let recoveredCents =
@@ -1190,27 +1182,27 @@ export function createGrowthAdminRouter(db) {
     const resolvedAt =
       status === "recovered" || status === "dismissed" ? existing.resolved_at || nowIso : null;
 
-    db.prepare(`
+    await tx.run(`
       UPDATE recovery_actions
       SET status = ?, recovered_cents = ?, notes = ?, resolved_at = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(status, recoveredCents, notes, resolvedAt, existing.id, clinic.id);
+    `, [status, recoveredCents, notes, resolvedAt, existing.id, clinic.id]);
 
-    const updated = db
-      .prepare(`
+    const updated = await tx.one(`
         SELECT r.*, p.name AS patient_name, p.phone AS patient_phone
         FROM recovery_actions r
         LEFT JOIN patients p ON p.id = r.patient_id
         WHERE r.id = ? LIMIT 1
-      `)
-      .get(existing.id);
+      `, [existing.id]);
 
-    const formatted = formatRecoveryActionRow(updated);
-    if (status === "recovered" && existing.status !== "recovered") {
-      void dispatchWebhookEvent(db, clinic.id, "recovery.recovered", formatted);
+    return { formatted: formatRecoveryActionRow(updated), becameRecovered: status === "recovered" && existing.status !== "recovered" };
+    });
+    if (outcome.error) return res.status(outcome.status).json(outcome.error);
+    if (outcome.becameRecovered) {
+      void dispatchWebhookEvent(db, clinic.id, "recovery.recovered", outcome.formatted);
     }
 
-    return res.json({ action: formatted });
+    return res.json({ action: outcome.formatted });
   });
 
   // =========================================================================
@@ -1223,7 +1215,7 @@ export function createGrowthAdminRouter(db) {
   });
 
   /** Painel do Financeiro: 12 meses, mês até hoje × mesmo período do mês passado, a receber, últimos recebimentos. */
-  router.get("/finance/painel", (req, res) => {
+  router.get("/finance/painel", async (req, res) => {
     const cid = req.clinic.id;
     const hojeStr = getSaoPauloTodayDateStr();
     const [y, m, d] = hojeStr.split("-").map(Number);
@@ -1236,32 +1228,27 @@ export function createGrowthAdminRouter(db) {
     const atual = meses[11];
     const anterior = meses[10];
     const dia = String(d).padStart(2, "0");
-    const porMes = db
-      .prepare(`
+    const porMes = await db.all(`
         SELECT substr(paid_at, 1, 7) AS mes,
           SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END) AS rec,
           SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END) AS desp,
           COUNT(CASE WHEN type = 'income' THEN 1 END) AS n
         FROM transactions WHERE clinic_id = ? AND status = 'paid' AND paid_at IS NOT NULL AND substr(paid_at, 1, 7) >= ?
         GROUP BY 1
-      `)
-      .all(cid, meses[0]);
+      `, [cid, meses[0]]);
     const mapa = new Map(porMes.map((r) => [r.mes, r]));
     // Mês até hoje e o mesmo pedaço do mês passado (comparação justa).
-    const ate = (mes) =>
-      db
-        .prepare(`
+    const ate = async (mes) =>
+      await db.one(`
           SELECT COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents END), 0) AS rec,
             COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents END), 0) AS desp,
             COUNT(CASE WHEN type = 'income' THEN 1 END) AS n,
             COUNT(DISTINCT CASE WHEN type = 'income' THEN patient_id END) AS pacientes
           FROM transactions WHERE clinic_id = ? AND status = 'paid' AND substr(paid_at, 1, 7) = ? AND substr(paid_at, 9, 2) <= ?
-        `)
-        .get(cid, mes, dia);
-    const agora = ate(atual);
-    const antes = ate(anterior);
-    const pend = db
-      .prepare(`
+        `, [cid, mes, dia]);
+    const agora = await ate(atual);
+    const antes = await ate(anterior);
+    const pend = await db.one(`
         SELECT
           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents END), 0) AS receber,
           COUNT(CASE WHEN type = 'income' THEN 1 END) AS nReceber,
@@ -1271,21 +1258,16 @@ export function createGrowthAdminRouter(db) {
           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents END), 0) AS pagar,
           COUNT(CASE WHEN type = 'expense' THEN 1 END) AS nPagar
         FROM transactions WHERE clinic_id = ? AND status = 'pending'
-      `)
-      .get(hojeStr, hojeStr, atual, cid);
+      `, [hojeStr, hojeStr, atual, cid]);
     const recMesTodo = mapa.get(atual)?.rec || 0;
-    const metodos = db
-      .prepare(`SELECT method, SUM(amount_cents) AS v FROM transactions WHERE clinic_id = ? AND status = 'paid' AND type = 'income' AND substr(paid_at, 1, 7) = ? GROUP BY method ORDER BY v DESC`)
-      .all(cid, atual)
+    const metodos = (await db.all(`SELECT method, SUM(amount_cents) AS v FROM transactions WHERE clinic_id = ? AND status = 'paid' AND type = 'income' AND substr(paid_at, 1, 7) = ? GROUP BY method ORDER BY v DESC`, [cid, atual]))
       .map((r) => ({ method: r.method, cents: r.v }));
-    const recentes = db
-      .prepare(`
+    const recentes = (await db.all(`
         SELECT t.id, t.description, t.amount_cents, t.method, t.paid_at, p.name AS patient_name
         FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id
         WHERE t.clinic_id = ? AND t.status = 'paid' AND t.type = 'income'
         ORDER BY t.paid_at DESC LIMIT 7
-      `)
-      .all(cid)
+      `, [cid]))
       .map((r) => ({ id: r.id, description: r.description, amountCents: r.amount_cents, method: r.method, paidAt: r.paid_at, patientName: r.patient_name || "" }));
     const pct = (a, b) => (b !== 0 ? Math.round(((a - b) / Math.abs(b)) * 1000) / 10 : null);
     return res.json({
@@ -1390,14 +1372,13 @@ export function createGrowthAdminRouter(db) {
       const nowIso = new Date().toISOString();
       const paidAt = status === "paid" ? String(body.paidAt || nowIso) : null;
 
-      db.prepare(`
+      await db.run(`
         INSERT INTO transactions (
           id, clinic_id, patient_id, appointment_id, proposal_id, professional_id,
           type, category, description, amount_cents, method, status,
           pix_txid, pix_payload, due_date, paid_at, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id,
+      `, [id,
         clinic.id,
         patientId,
         appointmentId,
@@ -1413,18 +1394,15 @@ export function createGrowthAdminRouter(db) {
         pixPayload,
         dueDate,
         paidAt,
-        nowIso,
-      );
+        nowIso]);
 
-      const created = db
-        .prepare(`
+      const created = await db.one(`
           SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
           FROM transactions t
           LEFT JOIN patients p ON p.id = t.patient_id
           LEFT JOIN professionals pr ON pr.id = t.professional_id
           WHERE t.id = ? LIMIT 1
-        `)
-        .get(id);
+        `, [id]);
 
       const formatted = formatTransactionRow(created);
       void dispatchWebhookEvent(
@@ -1459,13 +1437,12 @@ export function createGrowthAdminRouter(db) {
     }
   });
 
-  router.post("/finance/transactions/:id/pay", (req, res) => {
+  router.post("/finance/transactions/:id/pay", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Lançamento não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
 
     const body = req.body || {};
@@ -1473,19 +1450,17 @@ export function createGrowthAdminRouter(db) {
     const nowIso = new Date().toISOString();
     const paidAt = existing.paid_at || nowIso;
 
-    db.prepare(`
+    await tx.run(`
       UPDATE transactions
       SET status = 'paid', method = ?, paid_at = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(method, paidAt, existing.id, clinic.id);
+    `, [method, paidAt, existing.id, clinic.id]);
 
     let appointmentSynced = false;
     if (existing.appointment_id && existing.type === "income" && existing.category === "sinal_pix") {
-      const appt = db
-        .prepare("SELECT id, status, patient_id FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1")
-        .get(existing.appointment_id, clinic.id);
+      const appt = await tx.one("SELECT id, status, patient_id FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [existing.appointment_id, clinic.id]);
       if (appt) {
-        db.prepare(`
+        await tx.run(`
           UPDATE appointments
           SET deposit_status = 'paid',
               deposit_paid_at = COALESCE(deposit_paid_at, ?),
@@ -1493,30 +1468,31 @@ export function createGrowthAdminRouter(db) {
               confirmed_at = COALESCE(confirmed_at, ?),
               updated_at = ?
           WHERE id = ? AND clinic_id = ?
-        `).run(paidAt, paidAt, nowIso, appt.id, clinic.id);
+        `, [paidAt, paidAt, nowIso, appt.id, clinic.id]);
         appointmentSynced = true;
 
         if (appt.patient_id) {
-          db.prepare(`
+          await tx.run(`
             UPDATE patients
             SET stage = CASE WHEN stage IN ('lead_site', 'agendado') THEN 'confirmado' ELSE stage END,
                 updated_at = ?
             WHERE id = ? AND clinic_id = ?
-          `).run(nowIso, appt.patient_id, clinic.id);
+          `, [nowIso, appt.patient_id, clinic.id]);
         }
       }
     }
 
-    const updated = db
-      .prepare(`
+    const updated = await tx.one(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
         FROM transactions t
         LEFT JOIN patients p ON p.id = t.patient_id
         LEFT JOIN professionals pr ON pr.id = t.professional_id
         WHERE t.id = ? LIMIT 1
-      `)
-      .get(existing.id);
-
+      `, [existing.id]);
+    return { updated, method, appointmentSynced };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { updated, method, appointmentSynced } = out;
     const formatted = formatTransactionRow(updated);
     const evt = method === "pix" ? "pix.paid" : "transaction.paid";
     void dispatchWebhookEvent(db, clinic.id, evt, {
@@ -1530,13 +1506,12 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.patch("/finance/transactions/:id", (req, res) => {
+  router.patch("/finance/transactions/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Lançamento não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
 
     const body = req.body || {};
@@ -1552,35 +1527,34 @@ export function createGrowthAdminRouter(db) {
     const paidAt =
       status === "paid" ? existing.paid_at || new Date().toISOString() : status === "pending" ? null : existing.paid_at;
 
-    db.prepare(`
+    await tx.run(`
       UPDATE transactions
       SET description = ?, category = ?, method = ?, status = ?, amount_cents = ?,
           due_date = ?, professional_id = ?, paid_at = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(description, category, method, status, amountCents, dueDate, professionalId, paidAt, existing.id, clinic.id);
+    `, [description, category, method, status, amountCents, dueDate, professionalId, paidAt, existing.id, clinic.id]);
 
-    const updated = db
-      .prepare(`
+    const updated = await tx.one(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
         FROM transactions t
         LEFT JOIN patients p ON p.id = t.patient_id
         LEFT JOIN professionals pr ON pr.id = t.professional_id
         WHERE t.id = ? LIMIT 1
-      `)
-      .get(existing.id);
-
+      `, [existing.id]);
+    return { updated };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { updated } = out;
     return res.json({ transaction: formatTransactionRow(updated) });
   });
 
-  router.delete("/finance/transactions/:id", (req, res) => {
+  router.delete("/finance/transactions/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT id FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const existing = await db.one("SELECT id FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return res.status(404).json({ error: "Lançamento não encontrado.", code: "NOT_FOUND" });
     }
-    db.prepare("DELETE FROM transactions WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
+    await db.run("DELETE FROM transactions WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
     return res.json({ ok: true, deletedId: existing.id });
   });
 
@@ -1588,15 +1562,11 @@ export function createGrowthAdminRouter(db) {
   // 3. ESTÚDIO DO SITE (Clínica, Horários, Serviços, Equipe, Depoimentos, FAQs)
   // =========================================================================
 
-  router.get("/studio", (req, res) => {
+  router.get("/studio", async (req, res) => {
     const clinic = req.clinic;
-    const professionals = db
-      .prepare("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC")
-      .all(clinic.id)
+    const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC", [clinic.id]))
       .map(formatProfessionalRow);
-    const services = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? ORDER BY active DESC, sort_order ASC, created_at ASC")
-      .all(clinic.id)
+    const services = (await db.all("SELECT * FROM services WHERE clinic_id = ? ORDER BY active DESC, sort_order ASC, created_at ASC", [clinic.id]))
       .map(formatServiceRow);
 
     return res.json({
@@ -1608,21 +1578,20 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  function handleUpdateStudioClinic(req, res) {
+  async function handleUpdateStudioClinic(req, res) {
     const clinic = req.clinic;
     const body = req.body || {};
 
+    const out = await db.tx(async (tx) => {
     let nextSlug = clinic.slug;
     if (body.slug != null && String(body.slug).trim() !== "") {
       const cleaned = slugify(body.slug);
       if (cleaned.length < 3) {
-        return res.status(400).json({ error: "O slug deve ter pelo menos 3 caracteres.", code: "INVALID_SLUG" });
+        return { early: [400, { error: "O slug deve ter pelo menos 3 caracteres.", code: "INVALID_SLUG" }] };
       }
-      const conflict = db
-        .prepare("SELECT id FROM clinics WHERE slug = ? AND id != ? LIMIT 1")
-        .get(cleaned, clinic.id);
+      const conflict = await tx.one("SELECT id FROM clinics WHERE slug = ? AND id != ? LIMIT 1", [cleaned, clinic.id]);
       if (conflict) {
-        return res.status(409).json({ error: "Este endereço (slug) já está em uso por outra clínica.", code: "SLUG_IN_USE" });
+        return { early: [409, { error: "Este endereço (slug) já está em uso por outra clínica.", code: "SLUG_IN_USE" }] };
       }
       nextSlug = cleaned;
     }
@@ -1661,7 +1630,7 @@ export function createGrowthAdminRouter(db) {
 
     const nowIso = new Date().toISOString();
 
-    db.prepare(`
+    await tx.run(`
       UPDATE clinics SET
         slug = ?,
         name = ?,
@@ -1696,8 +1665,7 @@ export function createGrowthAdminRouter(db) {
         tv_notice = ?,
         updated_at = ?
       WHERE id = ?
-    `).run(
-      nextSlug,
+    `, [nextSlug,
       body.name != null ? String(body.name).trim().slice(0, 140) || clinic.name : clinic.name,
       body.specialty != null ? String(body.specialty).trim().slice(0, 160) : clinic.specialty,
       body.tagline != null ? String(body.tagline).trim().slice(0, 240) : clinic.tagline,
@@ -1729,20 +1697,23 @@ export function createGrowthAdminRouter(db) {
       nextFaqs,
       body.tvNotice != null ? String(body.tvNotice).trim().slice(0, 300) : clinic.tv_notice,
       nowIso,
-      clinic.id,
-    );
+      clinic.id]);
 
     if (body.payAtClinic != null) {
-      db.prepare("UPDATE clinics SET pay_at_clinic = ? WHERE id = ?").run(body.payAtClinic ? 1 : 0, clinic.id);
+      await tx.run("UPDATE clinics SET pay_at_clinic = ? WHERE id = ?", [body.payAtClinic ? 1 : 0, clinic.id]);
     }
-    const updated = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(clinic.id);
+    const updated = await tx.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [clinic.id]);
+    return { updated };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { updated } = out;
     return res.json({ clinic: formatClinicFull(updated, getBaseOrigin(req)) });
   }
 
   router.put("/studio/clinic", handleUpdateStudioClinic);
   router.patch("/studio/clinic", handleUpdateStudioClinic);
 
-  router.put("/studio/hours", (req, res) => {
+  router.put("/studio/hours", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const sanitized = sanitizeOpeningHours(
@@ -1752,49 +1723,41 @@ export function createGrowthAdminRouter(db) {
     const label =
       body.openingHoursLabel != null ? String(body.openingHoursLabel).trim().slice(0, 140) : clinic.opening_hours_label;
     const nowIso = new Date().toISOString();
-    db.prepare("UPDATE clinics SET opening_hours_json = ?, opening_hours_label = ?, updated_at = ? WHERE id = ?").run(
-      JSON.stringify(sanitized),
+    await db.run("UPDATE clinics SET opening_hours_json = ?, opening_hours_label = ?, updated_at = ? WHERE id = ?", [JSON.stringify(sanitized),
       label,
       nowIso,
-      clinic.id,
-    );
+      clinic.id]);
     return res.json({ openingHours: sanitized, openingHoursLabel: label });
   });
 
-  router.put("/studio/testimonials", (req, res) => {
+  router.put("/studio/testimonials", async (req, res) => {
     const clinic = req.clinic;
     const items = sanitizeTestimonials(req.body?.testimonials ?? req.body);
     const nowIso = new Date().toISOString();
-    db.prepare("UPDATE clinics SET testimonials_json = ?, updated_at = ? WHERE id = ?").run(
-      JSON.stringify(items),
+    await db.run("UPDATE clinics SET testimonials_json = ?, updated_at = ? WHERE id = ?", [JSON.stringify(items),
       nowIso,
-      clinic.id,
-    );
+      clinic.id]);
     return res.json({ testimonials: items });
   });
 
-  router.put("/studio/faqs", (req, res) => {
+  router.put("/studio/faqs", async (req, res) => {
     const clinic = req.clinic;
     const items = sanitizeFaqs(req.body?.faqs ?? req.body);
     const nowIso = new Date().toISOString();
-    db.prepare("UPDATE clinics SET faqs_json = ?, updated_at = ? WHERE id = ?").run(
-      JSON.stringify(items),
+    await db.run("UPDATE clinics SET faqs_json = ?, updated_at = ? WHERE id = ?", [JSON.stringify(items),
       nowIso,
-      clinic.id,
-    );
+      clinic.id]);
     return res.json({ faqs: items });
   });
 
   // --- CRUD Serviços ---
-  router.get("/studio/services", (req, res) => {
-    const services = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? ORDER BY active DESC, sort_order ASC, created_at ASC")
-      .all(req.clinic.id)
+  router.get("/studio/services", async (req, res) => {
+    const services = (await db.all("SELECT * FROM services WHERE clinic_id = ? ORDER BY active DESC, sort_order ASC, created_at ASC", [req.clinic.id]))
       .map(formatServiceRow);
     return res.json({ services });
   });
 
-  router.post("/studio/services", (req, res) => {
+  router.post("/studio/services", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 120);
@@ -1809,17 +1772,17 @@ export function createGrowthAdminRouter(db) {
     }
     const id = makeId("srv");
     const nowIso = new Date().toISOString();
+    const out = await db.tx(async (tx) => {
     const maxOrder =
-      db.prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM services WHERE clinic_id = ?").get(clinic.id)?.m || 0;
+      (await tx.one("SELECT COALESCE(MAX(sort_order), 0) AS m FROM services WHERE clinic_id = ?", [clinic.id]))?.m || 0;
 
-    db.prepare(`
+    await tx.run(`
       INSERT INTO services (
         id, clinic_id, name, category, description, duration_min,
         price_cents, deposit_cents, return_cycle_days, featured, active, sort_order, created_at,
         sigtap_code, sigtap_name
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
+    `, [id,
       clinic.id,
       name,
       String(body.category || "Consulta").trim().slice(0, 60) || "Consulta",
@@ -1833,36 +1796,37 @@ export function createGrowthAdminRouter(db) {
       body.sortOrder != null ? Math.round(Number(body.sortOrder)) : maxOrder + 1,
       nowIso,
       sigtap[0],
-      sigtap[1],
-    );
+      sigtap[1]]);
 
-    const created = db.prepare("SELECT * FROM services WHERE id = ? LIMIT 1").get(id);
+    const created = await tx.one("SELECT * FROM services WHERE id = ? LIMIT 1", [id]);
+    return { created };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { created } = out;
     return res.status(201).json({ service: formatServiceRow(created) });
   });
 
-  function handleUpdateService(req, res) {
+  async function handleUpdateService(req, res) {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Serviço não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
     const body = req.body || {};
     let sigtap;
     try {
       sigtap = cleanSigtap(body, existing);
     } catch (err) {
-      return res.status(400).json({ error: err.message, code: err.code });
+      return { early: [400, { error: err.message, code: err.code }] };
     }
-    db.prepare(`
+    await tx.run(`
       UPDATE services SET
         name = ?, category = ?, description = ?, duration_min = ?,
         price_cents = ?, deposit_cents = ?, return_cycle_days = ?,
         featured = ?, active = ?, sort_order = ?, sigtap_code = ?, sigtap_name = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(
-      body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name,
+    `, [body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name,
       body.category != null ? String(body.category).trim().slice(0, 60) : existing.category,
       body.description != null ? String(body.description).trim().slice(0, 400) : existing.description,
       body.durationMin != null ? Math.max(10, Math.min(360, Math.round(Number(body.durationMin)))) : existing.duration_min,
@@ -1875,52 +1839,52 @@ export function createGrowthAdminRouter(db) {
       sigtap[0],
       sigtap[1],
       existing.id,
-      clinic.id,
-    );
-    const updated = db.prepare("SELECT * FROM services WHERE id = ? LIMIT 1").get(existing.id);
+      clinic.id]);
+    const updated = await tx.one("SELECT * FROM services WHERE id = ? LIMIT 1", [existing.id]);
+    return { updated };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { updated } = out;
     return res.json({ service: formatServiceRow(updated) });
   }
 
   router.put("/studio/services/:id", handleUpdateService);
   router.patch("/studio/services/:id", handleUpdateService);
 
-  router.delete("/studio/services/:id", (req, res) => {
+  router.delete("/studio/services/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Serviço não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
     // Já foi usado na agenda: só desativa, para o histórico continuar dizendo o que foi feito.
-    const used = db.prepare("SELECT COUNT(*) AS n FROM appointments WHERE service_id = ?").get(existing.id)?.n || 0;
+    const used = (await tx.one("SELECT COUNT(*) AS n FROM appointments WHERE service_id = ?", [existing.id]))?.n || 0;
     if (used > 0) {
-      db.prepare("UPDATE services SET active = 0 WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
-      return res.json({ ok: true, archived: true, id: existing.id, message: "Serviço desativado (já tem consultas na agenda)." });
+      await tx.run("UPDATE services SET active = 0 WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
+      return { early: [200, { ok: true, archived: true, id: existing.id, message: "Serviço desativado (já tem consultas na agenda)." }] };
     }
-    db.prepare("DELETE FROM services WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
-    return res.json({ ok: true, deletedId: existing.id, archived: false });
+    await tx.run("DELETE FROM services WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
+    return { early: [200, { ok: true, deletedId: existing.id, archived: false }] };
+    });
+    return res.status(out.early[0]).json(out.early[1]);
   });
 
   // Serviços ativos da clínica, para o prontuário sugerir o procedimento SUS de cada um.
-  router.get("/clinic-services", (req, res) => {
-    const services = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, name ASC")
-      .all(req.clinic.id)
+  router.get("/clinic-services", async (req, res) => {
+    const services = (await db.all("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, name ASC", [req.clinic.id]))
       .map((s) => ({ id: s.id, name: s.name, category: s.category, durationMin: s.duration_min, sigtapCode: s.sigtap_code || "", sigtapName: s.sigtap_name || "" }));
     return res.json({ services });
   });
 
   // --- CRUD Profissionais ---
-  router.get("/studio/professionals", (req, res) => {
-    const professionals = db
-      .prepare("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC")
-      .all(req.clinic.id)
+  router.get("/studio/professionals", async (req, res) => {
+    const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC", [req.clinic.id]))
       .map(formatProfessionalRow);
     return res.json({ professionals });
   });
 
-  router.post("/studio/professionals", (req, res) => {
+  router.post("/studio/professionals", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 120);
@@ -1935,13 +1899,12 @@ export function createGrowthAdminRouter(db) {
         ? JSON.stringify(sanitizeOpeningHours(body.schedule, safeJsonParse(clinic.opening_hours_json, DEFAULT_OPENING_HOURS)))
         : "{}";
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO professionals (
         id, clinic_id, name, role, registry, bio, avatar_url, room_name,
         commission_pct, slot_interval_min, schedule_json, active, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
+    `, [id,
       clinic.id,
       name,
       role,
@@ -1953,20 +1916,18 @@ export function createGrowthAdminRouter(db) {
       Math.max(10, Math.min(120, Math.round(Number(body.slotIntervalMin || 30)))),
       scheduleJson,
       body.active === false ? 0 : 1,
-      nowIso,
-    );
+      nowIso]);
 
-    const created = db.prepare("SELECT * FROM professionals WHERE id = ? LIMIT 1").get(id);
+    const created = await db.one("SELECT * FROM professionals WHERE id = ? LIMIT 1", [id]);
     return res.status(201).json({ professional: formatProfessionalRow(created) });
   });
 
-  function handleUpdateProfessional(req, res) {
+  async function handleUpdateProfessional(req, res) {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Profissional não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
     const body = req.body || {};
     let scheduleJson = existing.schedule_json;
@@ -1977,13 +1938,12 @@ export function createGrowthAdminRouter(db) {
           : "{}";
     }
 
-    db.prepare(`
+    await tx.run(`
       UPDATE professionals SET
         name = ?, role = ?, registry = ?, bio = ?, avatar_url = ?,
         room_name = ?, commission_pct = ?, slot_interval_min = ?, schedule_json = ?, active = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(
-      body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name,
+    `, [body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name,
       body.role != null ? String(body.role).trim().slice(0, 120) : existing.role,
       body.registry != null ? String(body.registry).trim().slice(0, 80) : existing.registry,
       body.bio != null ? String(body.bio).trim().slice(0, 500) : existing.bio,
@@ -1994,71 +1954,70 @@ export function createGrowthAdminRouter(db) {
       scheduleJson,
       body.active != null ? (body.active ? 1 : 0) : existing.active,
       existing.id,
-      clinic.id,
-    );
+      clinic.id]);
 
-    const updated = db.prepare("SELECT * FROM professionals WHERE id = ? LIMIT 1").get(existing.id);
+    const updated = await tx.one("SELECT * FROM professionals WHERE id = ? LIMIT 1", [existing.id]);
+    return { updated };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { updated } = out;
     return res.json({ professional: formatProfessionalRow(updated) });
   }
 
   router.put("/studio/professionals/:id", handleUpdateProfessional);
   router.patch("/studio/professionals/:id", handleUpdateProfessional);
 
-  router.delete("/studio/professionals/:id", (req, res) => {
+  router.delete("/studio/professionals/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Profissional não encontrado.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
     const apptsCount =
-      db.prepare("SELECT COUNT(*) AS total FROM appointments WHERE professional_id = ?").get(existing.id)?.total || 0;
+      (await tx.one("SELECT COUNT(*) AS total FROM appointments WHERE professional_id = ?", [existing.id]))?.total || 0;
     if (apptsCount > 0) {
-      db.prepare("UPDATE professionals SET active = 0 WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
-      return res.json({
+      await tx.run("UPDATE professionals SET active = 0 WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
+      return { early: [200, {
         ok: true,
         archived: true,
         id: existing.id,
         message: "Profissional desativado (histórico de consultas preservado na agenda).",
-      });
+      }] };
     }
-    db.prepare("DELETE FROM professionals WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
-    return res.json({ ok: true, deletedId: existing.id, archived: false });
+    await tx.run("DELETE FROM professionals WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
+    return { early: [200, { ok: true, deletedId: existing.id, archived: false }] };
+    });
+    return res.status(out.early[0]).json(out.early[1]);
   });
 
   // =========================================================================
   // 4. MODO AGÊNCIA (Multi-Clínica + Clonador de Clínica-Demo Instantânea)
   // =========================================================================
 
-  router.get("/agency/clinics", (req, res) => {
+  router.get("/agency/clinics", async (req, res) => {
     const baseOrigin = getBaseOrigin(req);
     const start30dDate = addDaysToDateStr(getSaoPauloTodayDateStr(), -29);
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT c.* FROM clinics c
         JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
         ORDER BY c.is_demo ASC, c.created_at ASC
-      `)
-      .all(req.user.id);
+      `, [req.user.id]);
 
-    const clinics = rows.map((c) => {
+    const clinics = [];
+    for (const c of rows) {
       const patientsCount =
-        db.prepare("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ?").get(c.id)?.n || 0;
+        (await db.one("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ?", [c.id]))?.n || 0;
       const appointments30dCount =
-        db
-          .prepare("SELECT COUNT(*) AS n FROM appointments WHERE clinic_id = ? AND kind != 'block' AND starts_at >= ?")
-          .get(c.id, `${start30dDate}T00:00:00`)?.n || 0;
+        (await db.one("SELECT COUNT(*) AS n FROM appointments WHERE clinic_id = ? AND kind != 'block' AND starts_at >= ?", [c.id, `${start30dDate}T00:00:00`]))?.n || 0;
       const revenue30dCents =
-        db
-          .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM transactions WHERE clinic_id = ? AND type = 'income' AND status = 'paid' AND due_date >= ?")
-          .get(c.id, start30dDate)?.s || 0;
+        (await db.one("SELECT COALESCE(SUM(amount_cents), 0) AS s FROM transactions WHERE clinic_id = ? AND type = 'income' AND status = 'paid' AND due_date >= ?", [c.id, start30dDate]))?.s || 0;
       const servicesCount =
-        db.prepare("SELECT COUNT(*) AS n FROM services WHERE clinic_id = ? AND active = 1").get(c.id)?.n || 0;
+        (await db.one("SELECT COUNT(*) AS n FROM services WHERE clinic_id = ? AND active = 1", [c.id]))?.n || 0;
       const professionalsCount =
-        db.prepare("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ? AND active = 1").get(c.id)?.n || 0;
+        (await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ? AND active = 1", [c.id]))?.n || 0;
 
-      return {
+      clinics.push({
         ...formatClinicFull(c, baseOrigin),
         metrics: {
           patientsCount,
@@ -2067,8 +2026,8 @@ export function createGrowthAdminRouter(db) {
           servicesCount,
           professionalsCount,
         },
-      };
-    });
+      });
+    }
 
     return res.json({
       total: clinics.length,
@@ -2082,7 +2041,6 @@ export function createGrowthAdminRouter(db) {
     if (!name) {
       return res.status(400).json({ error: "Informe o nome da clínica.", code: "MISSING_NAME" });
     }
-    const slug = await ensureUniqueSlug(db, body.slug || name);
     const specialty = String(body.specialty || "Clínica Médica & Especialidades").trim().slice(0, 160);
     const palette = String(body.palette || "azul").trim().toLowerCase();
     const preset = PALETTE_PRESETS.find((p) => p.key === palette) || PALETTE_PRESETS[0];
@@ -2098,7 +2056,9 @@ export function createGrowthAdminRouter(db) {
     const city = String(body.city || "São Paulo").trim().slice(0, 80);
     const state = String(body.state || "SP").trim().toUpperCase().slice(0, 2);
 
-    db.prepare(`
+    await db.tx(async (tx) => {
+    const slug = await ensureUniqueSlug(tx, body.slug || name);
+    await tx.run(`
       INSERT INTO clinics (
         id, slug, name, specialty, tagline, hero_headline, hero_subheadline,
         palette, primary_color, phone, whatsapp, email, address, city, state, maps_url,
@@ -2106,8 +2066,7 @@ export function createGrowthAdminRouter(db) {
         deposit_policy, deposit_required, avg_ticket_cents, opening_hours_json, opening_hours_label,
         hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?, ?, ?, ?, 1, ?, ?, 'Segunda a sexta, 8h às 19h', '/clinica/medico-1.webp', '[]', '[]', '[]', ?, ?, ?, ?)
-    `).run(
-      id,
+    `, [id,
       slug,
       name,
       specialty,
@@ -2132,12 +2091,12 @@ export function createGrowthAdminRouter(db) {
       "Bem-vindo! Acompanhe sua chamada no painel da recepção.",
       body.isDemo ? 1 : 0,
       nowIso,
-      nowIso,
-    );
+      nowIso]);
 
-    await addClinicMember(db, req.user.id, id, "owner");
+    await addClinicMember(tx, req.user.id, id, "owner");
+    });
     await audit(db, req, "clinic.create", { clinicId: id, status: 201 });
-    const created = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(id);
+    const created = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [id]);
     return res.status(201).json({ clinic: formatClinicFull(created, getBaseOrigin(req)) });
   });
 
@@ -2154,15 +2113,12 @@ export function createGrowthAdminRouter(db) {
     const sourceId = String(body.sourceClinicId || req.clinic.id || "cli_helena").trim();
     // So da para clonar uma clinica da qual voce e membro.
     const source =
-      db
-        .prepare(`
+      await db.one(`
           SELECT c.* FROM clinics c
           JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
           WHERE c.id = ? OR c.slug = ? LIMIT 1
-        `)
-        .get(req.user.id, sourceId, sourceId) || req.clinic;
+        `, [req.user.id, sourceId, sourceId]) || req.clinic;
 
-    const slug = await ensureUniqueSlug(db, body.slug || name);
     const specialty = String(body.specialty || source.specialty).trim().slice(0, 160);
     const palette = String(body.palette || source.palette || "azul").trim().toLowerCase();
     const preset = PALETTE_PRESETS.find((p) => p.key === palette);
@@ -2190,19 +2146,16 @@ export function createGrowthAdminRouter(db) {
     const newClinicId = makeId("cli");
     const nowIso = new Date().toISOString();
 
-    const sourceProfessionals = db
-      .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC")
-      .all(source.id);
-    const sourceServices = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, created_at ASC")
-      .all(source.id);
+    const sourceProfessionals = await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [source.id]);
+    const sourceServices = await db.all("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC, created_at ASC", [source.id]);
 
     const profIdMap = new Map();
     const srvIdMap = new Map();
 
-    db.exec("BEGIN");
     try {
-      db.prepare(`
+      await db.tx(async (tx) => {
+      const slug = await ensureUniqueSlug(tx, body.slug || name);
+      await tx.run(`
         INSERT INTO clinics (
           id, slug, name, specialty, tagline, hero_headline, hero_subheadline,
           palette, primary_color, phone, whatsapp, email, address, city, state, maps_url,
@@ -2210,8 +2163,7 @@ export function createGrowthAdminRouter(db) {
           deposit_policy, deposit_required, avg_ticket_cents, opening_hours_json, opening_hours_label,
           hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(
-        newClinicId,
+      `, [newClinicId,
         slug,
         name,
         specialty,
@@ -2244,21 +2196,19 @@ export function createGrowthAdminRouter(db) {
         source.faqs_json,
         `Bem-vindo à ${name}! Acompanhe sua chamada no painel ou confirme pelo celular.`,
         nowIso,
-        nowIso,
-      );
+        nowIso]);
 
       for (let i = 0; i < sourceProfessionals.length; i += 1) {
         const sp = sourceProfessionals[i];
         const newProfId = makeId("prof");
         profIdMap.set(sp.id, newProfId);
         const clonedName = i === 0 && doctorName ? doctorName : sp.name;
-        db.prepare(`
+        await tx.run(`
           INSERT INTO professionals (
             id, clinic_id, name, role, registry, bio, avatar_url, room_name,
             commission_pct, slot_interval_min, schedule_json, active, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-        `).run(
-          newProfId,
+        `, [newProfId,
           newClinicId,
           clonedName,
           sp.role,
@@ -2269,20 +2219,18 @@ export function createGrowthAdminRouter(db) {
           sp.commission_pct,
           sp.slot_interval_min,
           sp.schedule_json,
-          nowIso,
-        );
+          nowIso]);
       }
 
       for (const ss of sourceServices) {
         const newSrvId = makeId("srv");
         srvIdMap.set(ss.id, newSrvId);
-        db.prepare(`
+        await tx.run(`
           INSERT INTO services (
             id, clinic_id, name, category, description, duration_min,
             price_cents, deposit_cents, return_cycle_days, featured, active, sort_order, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-        `).run(
-          newSrvId,
+        `, [newSrvId,
           newClinicId,
           ss.name,
           ss.category,
@@ -2293,8 +2241,7 @@ export function createGrowthAdminRouter(db) {
           ss.return_cycle_days,
           ss.featured,
           ss.sort_order,
-          nowIso,
-        );
+          nowIso]);
       }
 
       const firstProfId = Array.from(profIdMap.values())[0] || null;
@@ -2314,11 +2261,11 @@ export function createGrowthAdminRouter(db) {
         ];
 
         for (const dp of demoPatients) {
-          db.prepare(`
+          await tx.run(`
             INSERT INTO patients (
               id, clinic_id, name, phone, stage, estimated_value_cents, source, last_visit_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, 'site', ?, ?, ?)
-          `).run(dp.id, newClinicId, dp.name, dp.phone, dp.stage, firstSrv.price_cents, dp.lastVisit, nowIso, nowIso);
+          `, [dp.id, newClinicId, dp.name, dp.phone, dp.stage, firstSrv.price_cents, dp.lastVisit, nowIso, nowIso]);
         }
 
         const pixDemo = pixKey
@@ -2334,15 +2281,14 @@ export function createGrowthAdminRouter(db) {
           : { txid: "", payload: "" };
 
         const apt1 = makeId("apt");
-        db.prepare(`
+        await tx.run(`
           INSERT INTO appointments (
             id, clinic_id, patient_id, professional_id, service_id, kind, title,
             starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
             deposit_status, deposit_paid_at, pix_txid, pix_payload,
             confirm_token, triage_token, confirmed_at, checked_in_at, channel, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'waiting', ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
-        `).run(
-          apt1,
+        `, [apt1,
           newClinicId,
           demoPatients[0].id,
           firstProfId,
@@ -2361,18 +2307,16 @@ export function createGrowthAdminRouter(db) {
           nowIso,
           nowIso,
           nowIso,
-          nowIso,
-        );
+          nowIso]);
 
         const apt2 = makeId("apt");
-        db.prepare(`
+        await tx.run(`
           INSERT INTO appointments (
             id, clinic_id, patient_id, professional_id, service_id, kind, title,
             starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
             deposit_status, pix_txid, pix_payload, confirm_token, triage_token, channel, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, 'pending', ?, ?, ?, ?, 'site', ?, ?)
-        `).run(
-          apt2,
+        `, [apt2,
           newClinicId,
           demoPatients[1].id,
           firstProfId,
@@ -2388,18 +2332,16 @@ export function createGrowthAdminRouter(db) {
           makeToken(12),
           makeToken(12),
           nowIso,
-          nowIso,
-        );
+          nowIso]);
 
         const sent5dAgo = `${addDaysToDateStr(todayStr, -5)}T15:00:00-03:00`;
-        db.prepare(`
+        await tx.run(`
           INSERT INTO proposals (
             id, clinic_id, patient_id, professional_id, token, title, summary, items_json,
             total_cents, discount_cents, final_cents, deposit_cents, status,
             pix_txid, pix_payload, sent_at, viewed_at, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'viewed', ?, ?, ?, ?, ?, ?)
-        `).run(
-          makeId("prop"),
+        `, [makeId("prop"),
           newClinicId,
           demoPatients[2].id,
           firstProfId,
@@ -2415,17 +2357,15 @@ export function createGrowthAdminRouter(db) {
           sent5dAgo,
           sent5dAgo,
           sent5dAgo,
-          nowIso,
-        );
+          nowIso]);
 
-        db.prepare(`
+        await tx.run(`
           INSERT INTO transactions (
             id, clinic_id, patient_id, appointment_id, professional_id,
             type, category, description, amount_cents, method, status,
             pix_txid, pix_payload, due_date, paid_at, created_at
           ) VALUES (?, ?, ?, ?, ?, 'income', 'sinal_pix', ?, ?, 'pix', 'paid', ?, ?, ?, ?, ?)
-        `).run(
-          makeId("tx"),
+        `, [makeId("tx"),
           newClinicId,
           demoPatients[0].id,
           apt1,
@@ -2436,22 +2376,20 @@ export function createGrowthAdminRouter(db) {
           pixDemo.payload,
           todayStr,
           nowIso,
-          nowIso,
-        );
+          nowIso]);
       }
 
-      await addClinicMember(db, req.user.id, newClinicId, "owner");
-      db.exec("COMMIT");
+      await addClinicMember(tx, req.user.id, newClinicId, "owner");
+      });
     } catch (err) {
-      db.exec("ROLLBACK");
       return res.status(500).json({ error: err?.message || "Erro ao clonar clínica demonstrativa." });
     }
     // Cópia de uma clínica pronta: já nasce configurada, sem o assistente de primeiro acesso.
-    db.prepare("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?").run(new Date().toISOString(), newClinicId);
+    await db.run("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?", [new Date().toISOString(), newClinicId]);
     await audit(db, req, "clinic.clone", { clinicId: newClinicId, status: 201, meta: { from: source.id } });
 
     const baseOrigin = getBaseOrigin(req);
-    const created = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(newClinicId);
+    const created = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [newClinicId]);
     const formatted = formatClinicFull(created, baseOrigin);
     const pitchMsg =
       `Olá! Montei uma demonstração ao vivo exclusiva para a ${formatted.name} com site de agendamento 24h, sinal no Pix e painel da recepção funcionando:\n\n` +
@@ -2482,29 +2420,32 @@ export function createGrowthAdminRouter(db) {
       await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
     }
+    const out = await db.tx(async (tx) => {
     const totalClinics =
-      db.prepare("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?").get(req.user.id)?.n || 0;
+      (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [req.user.id]))?.n || 0;
     if (totalClinics <= 1) {
-      return res.status(400).json({
+      return { early: [400, {
         error: "Não é possível remover a única clínica ativa da instalação.",
         code: "LAST_CLINIC",
-      });
+      }] };
     }
 
-    const existing = db.prepare("SELECT id, name FROM clinics WHERE id = ? LIMIT 1").get(targetId);
+    const existing = await tx.one("SELECT id, name FROM clinics WHERE id = ? LIMIT 1", [targetId]);
     if (!existing) {
-      return res.status(404).json({ error: "Clínica não encontrada.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Clínica não encontrada.", code: "NOT_FOUND" }] };
     }
 
-    const fallback = db
-      .prepare(`
+    const fallback = await tx.one(`
         SELECT c.id FROM clinics c
         JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
         WHERE c.id != ? ORDER BY c.is_demo ASC, c.created_at ASC LIMIT 1
-      `)
-      .get(req.user.id, targetId);
-    db.prepare("UPDATE users SET default_clinic_id = NULL WHERE default_clinic_id = ?").run(targetId);
-    db.prepare("DELETE FROM clinics WHERE id = ?").run(targetId);
+      `, [req.user.id, targetId]);
+    await tx.run("UPDATE users SET default_clinic_id = NULL WHERE default_clinic_id = ?", [targetId]);
+    await tx.run("DELETE FROM clinics WHERE id = ?", [targetId]);
+    return { existing, fallback };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { existing, fallback } = out;
     await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
 
     return res.json({
@@ -2518,15 +2459,13 @@ export function createGrowthAdminRouter(db) {
   // 5. CHAVES API v1 (pls_...)
   // =========================================================================
 
-  router.get("/api-keys", (req, res) => {
-    const rows = db
-      .prepare(`
+  router.get("/api-keys", async (req, res) => {
+    const rows = await db.all(`
         SELECT id, clinic_id, name, key_prefix, scopes_json, last_used_at, active, created_at
         FROM api_keys
         WHERE clinic_id = ?
         ORDER BY created_at DESC
-      `)
-      .all(req.clinic.id);
+      `, [req.clinic.id]);
 
     return res.json({
       apiKeys: rows.map((r) => ({
@@ -2542,7 +2481,7 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.post("/api-keys", (req, res) => {
+  router.post("/api-keys", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 100);
@@ -2561,10 +2500,10 @@ export function createGrowthAdminRouter(db) {
     const id = makeId("key");
     const nowIso = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO api_keys (id, clinic_id, name, key_prefix, key_hash, scopes_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-    `).run(id, clinic.id, name, keyPrefix, keyHash, JSON.stringify(finalScopes), nowIso);
+    `, [id, clinic.id, name, keyPrefix, keyHash, JSON.stringify(finalScopes), nowIso]);
 
     return res.status(201).json({
       apiKey: rawKey,
@@ -2582,25 +2521,25 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.patch("/api-keys/:id", (req, res) => {
+  router.patch("/api-keys/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
-      return res.status(404).json({ error: "Chave API não encontrada.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Chave API não encontrada.", code: "NOT_FOUND" }] };
     }
     const body = req.body || {};
     const name = body.name != null ? String(body.name).trim().slice(0, 100) || existing.name : existing.name;
     const active = body.active != null ? (body.active ? 1 : 0) : existing.active;
 
-    db.prepare("UPDATE api_keys SET name = ?, active = ? WHERE id = ? AND clinic_id = ?").run(
-      name,
+    await tx.run("UPDATE api_keys SET name = ?, active = ? WHERE id = ? AND clinic_id = ?", [name,
       active,
       existing.id,
-      clinic.id,
-    );
-
+      clinic.id]);
+    return { existing, name, active };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { existing, name, active } = out;
     return res.json({
       record: {
         id: existing.id,
@@ -2615,15 +2554,13 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.delete("/api-keys/:id", (req, res) => {
+  router.delete("/api-keys/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT id FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const existing = await db.one("SELECT id FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return res.status(404).json({ error: "Chave API não encontrada.", code: "NOT_FOUND" });
     }
-    db.prepare("DELETE FROM api_keys WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
+    await db.run("DELETE FROM api_keys WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
     return res.json({ ok: true, deletedId: existing.id });
   });
 
@@ -2631,28 +2568,23 @@ export function createGrowthAdminRouter(db) {
   // 6. WEBHOOKS (CRUD + Disparo Real + Teste + Histórico de Logs)
   // =========================================================================
 
-  router.get("/webhooks", (req, res) => {
+  router.get("/webhooks", async (req, res) => {
     const clinic = req.clinic;
-    const rows = db
-      .prepare("SELECT * FROM webhooks WHERE clinic_id = ? ORDER BY created_at DESC")
-      .all(clinic.id);
+    const rows = await db.all("SELECT * FROM webhooks WHERE clinic_id = ? ORDER BY created_at DESC", [clinic.id]);
 
-    const webhooks = rows.map((h) => {
-      const stats = db
-        .prepare(`
+    const webhooks = [];
+    for (const h of rows) {
+      const stats = await db.one(`
           SELECT
             COUNT(*) AS total,
             COALESCE(SUM(ok), 0) AS ok_count,
             MAX(created_at) AS last_delivery_at
           FROM webhook_logs
           WHERE webhook_id = ?
-        `)
-        .get(h.id);
-      const lastLog = db
-        .prepare("SELECT status_code, ok, duration_ms, event, error_message, created_at FROM webhook_logs WHERE webhook_id = ? ORDER BY created_at DESC LIMIT 1")
-        .get(h.id);
+        `, [h.id]);
+      const lastLog = await db.one("SELECT status_code, ok, duration_ms, event, error_message, created_at FROM webhook_logs WHERE webhook_id = ? ORDER BY created_at DESC LIMIT 1", [h.id]);
 
-      return {
+      webhooks.push({
         id: h.id,
         clinicId: h.clinic_id,
         name: h.name,
@@ -2670,8 +2602,8 @@ export function createGrowthAdminRouter(db) {
           lastOk: lastLog ? Boolean(lastLog.ok) : null,
           lastError: lastLog?.error_message || "",
         },
-      };
-    });
+      });
+    }
 
     return res.json({
       webhooks,
@@ -2708,10 +2640,10 @@ export function createGrowthAdminRouter(db) {
     const id = makeId("whk");
     const nowIso = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO webhooks (id, clinic_id, name, url, secret, events_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, clinic.id, name, urlCheck.url, secret, JSON.stringify(events), active, nowIso);
+    `, [id, clinic.id, name, urlCheck.url, secret, JSON.stringify(events), active, nowIso]);
 
     return res.status(201).json({
       webhook: {
@@ -2731,9 +2663,7 @@ export function createGrowthAdminRouter(db) {
 
   async function handleUpdateWebhook(req, res) {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const existing = await db.one("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
@@ -2768,10 +2698,10 @@ export function createGrowthAdminRouter(db) {
       nextSecret = String(body.secret).trim().slice(0, 160);
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE webhooks SET name = ?, url = ?, secret = ?, events_json = ?, active = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(nextName, nextUrl, nextSecret, nextEvents, nextActive, existing.id, clinic.id);
+    `, [nextName, nextUrl, nextSecret, nextEvents, nextActive, existing.id, clinic.id]);
 
     return res.json({
       webhook: {
@@ -2792,23 +2722,19 @@ export function createGrowthAdminRouter(db) {
   router.put("/webhooks/:id", handleUpdateWebhook);
   router.patch("/webhooks/:id", handleUpdateWebhook);
 
-  router.delete("/webhooks/:id", (req, res) => {
+  router.delete("/webhooks/:id", async (req, res) => {
     const clinic = req.clinic;
-    const existing = db
-      .prepare("SELECT id FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const existing = await db.one("SELECT id FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!existing) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
-    db.prepare("DELETE FROM webhooks WHERE id = ? AND clinic_id = ?").run(existing.id, clinic.id);
+    await db.run("DELETE FROM webhooks WHERE id = ? AND clinic_id = ?", [existing.id, clinic.id]);
     return res.json({ ok: true, deletedId: existing.id });
   });
 
   router.post("/webhooks/:id/test", async (req, res) => {
     const clinic = req.clinic;
-    const hook = db
-      .prepare("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const hook = await db.one("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!hook) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
@@ -2827,18 +2753,16 @@ export function createGrowthAdminRouter(db) {
     return res.json({ delivery });
   });
 
-  router.get("/webhooks/logs", (req, res) => {
+  router.get("/webhooks/logs", async (req, res) => {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit || 40)));
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT l.*, w.name AS webhook_name, w.url AS webhook_url
         FROM webhook_logs l
         LEFT JOIN webhooks w ON w.id = l.webhook_id
         WHERE l.clinic_id = ?
         ORDER BY l.created_at DESC
         LIMIT ?
-      `)
-      .all(req.clinic.id, limit);
+      `, [req.clinic.id, limit]);
 
     return res.json({
       logs: rows.map((r) => ({
@@ -2858,18 +2782,14 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.get("/webhooks/:id/logs", (req, res) => {
+  router.get("/webhooks/:id/logs", async (req, res) => {
     const clinic = req.clinic;
-    const hook = db
-      .prepare("SELECT id FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const hook = await db.one("SELECT id FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!hook) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
     const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
-    const rows = db
-      .prepare("SELECT * FROM webhook_logs WHERE webhook_id = ? AND clinic_id = ? ORDER BY created_at DESC LIMIT ?")
-      .all(hook.id, clinic.id, limit);
+    const rows = await db.all("SELECT * FROM webhook_logs WHERE webhook_id = ? AND clinic_id = ? ORDER BY created_at DESC LIMIT ?", [hook.id, clinic.id, limit]);
 
     return res.json({
       logs: rows.map((r) => ({
@@ -2899,10 +2819,8 @@ export function createPublicApiV1Router(db) {
   const requireRead = createRequireApiKey(db, "read");
   const requireWrite = createRequireApiKey(db, "write");
 
-  function attachClinic(req, res, next) {
-    const clinic = db
-      .prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1")
-      .get(req.apiKey.clinicId);
+  async function attachClinic(req, res, next) {
+    const clinic = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [req.apiKey.clinicId]);
     if (!clinic) {
       return res.status(404).json({ error: "Clínica da chave API não encontrada.", code: "CLINIC_NOT_FOUND" });
     }
@@ -2910,15 +2828,11 @@ export function createPublicApiV1Router(db) {
     return next();
   }
 
-  router.get("/clinic", requireRead, attachClinic, (req, res) => {
+  router.get("/clinic", requireRead, attachClinic, async (req, res) => {
     const clinic = req.clinic;
-    const services = db
-      .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC")
-      .all(clinic.id)
+    const services = (await db.all("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC", [clinic.id]))
       .map(formatServiceRow);
-    const professionals = db
-      .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC")
-      .all(clinic.id)
+    const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [clinic.id]))
       .map(formatProfessionalRow);
 
     return res.json({
@@ -2928,7 +2842,7 @@ export function createPublicApiV1Router(db) {
     });
   });
 
-  router.get("/patients", requireRead, attachClinic, (req, res) => {
+  router.get("/patients", requireRead, attachClinic, async (req, res) => {
     const clinic = req.clinic;
     const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
     const conditions = ["clinic_id = ?", "archived_at IS NULL"];
@@ -2948,15 +2862,13 @@ export function createPublicApiV1Router(db) {
       params.push(q, q, q);
     }
 
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT id, name, phone, email, cpf, stage, estimated_value_cents, source, notes, last_visit_at, created_at, updated_at
         FROM patients
         WHERE ${conditions.join(" AND ")}
         ORDER BY updated_at DESC
         LIMIT ?
-      `)
-      .all(...params, limit);
+      `, [...params, limit]);
 
     return res.json({
       total: rows.length,
@@ -2977,7 +2889,7 @@ export function createPublicApiV1Router(db) {
     });
   });
 
-  router.post("/patients", requireWrite, attachClinic, (req, res) => {
+  router.post("/patients", requireWrite, attachClinic, async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 140);
@@ -2987,18 +2899,17 @@ export function createPublicApiV1Router(db) {
     }
 
     const nowIso = new Date().toISOString();
-    const existing = db
-      .prepare("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1")
-      .get(clinic.id, phone);
+    const out = await db.tx(async (tx) => {
+    const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
 
     if (existing) {
-      db.prepare(`
+      await tx.run(`
         UPDATE patients
         SET name = ?, email = COALESCE(NULLIF(?, ''), email), notes = COALESCE(NULLIF(?, ''), notes), updated_at = ?
         WHERE id = ?
-      `).run(name, String(body.email || "").trim(), String(body.notes || "").trim(), nowIso, existing.id);
-      const updated = db.prepare("SELECT * FROM patients WHERE id = ? LIMIT 1").get(existing.id);
-      return res.json({
+      `, [name, String(body.email || "").trim(), String(body.notes || "").trim(), nowIso, existing.id]);
+      const updated = await tx.one("SELECT * FROM patients WHERE id = ? LIMIT 1", [existing.id]);
+      return { early: [200, {
         created: false,
         patient: {
           id: updated.id,
@@ -3008,17 +2919,16 @@ export function createPublicApiV1Router(db) {
           stage: updated.stage,
           source: updated.source,
         },
-      });
+      }] };
     }
 
     const id = makeId("pat");
-    db.prepare(`
+    await tx.run(`
       INSERT INTO patients (
         id, clinic_id, name, phone, email, cpf, stage, estimated_value_cents,
         source, utm_source, utm_campaign, notes, stage_history_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, 'lead_site', ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
+    `, [id,
       clinic.id,
       name,
       phone,
@@ -3031,16 +2941,19 @@ export function createPublicApiV1Router(db) {
       String(body.notes || "").trim().slice(0, 600),
       JSON.stringify([{ from: null, stage: "lead_site", at: nowIso, note: "Criado via API v1", by: req.apiKey.name }]),
       nowIso,
-      nowIso,
-    );
+      nowIso]);
 
     const patient = { id, name, phone, email: String(body.email || "").trim(), stage: "lead_site", source: String(body.source || "api_v1") };
+    return { patient };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { patient } = out;
     void dispatchWebhookEvent(db, clinic.id, "patient.created", patient);
 
     return res.status(201).json({ created: true, patient });
   });
 
-  router.get("/appointments", requireRead, attachClinic, (req, res) => {
+  router.get("/appointments", requireRead, attachClinic, async (req, res) => {
     const clinic = req.clinic;
     const todayStr = getSaoPauloTodayDateStr();
     const from = String(req.query.from || todayStr).slice(0, 10);
@@ -3057,8 +2970,7 @@ export function createPublicApiV1Router(db) {
       params.push(String(req.query.professionalId));
     }
 
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT a.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name, s.name AS service_name
         FROM appointments a
         LEFT JOIN patients p ON p.id = a.patient_id
@@ -3066,8 +2978,7 @@ export function createPublicApiV1Router(db) {
         LEFT JOIN services s ON s.id = a.service_id
         WHERE ${conditions.join(" AND ")}
         ORDER BY a.starts_at ASC
-      `)
-      .all(...params);
+      `, [...params]);
 
     const baseOrigin = getBaseOrigin(req);
     return res.json({
@@ -3107,24 +3018,16 @@ export function createPublicApiV1Router(db) {
       }
 
       const professional = body.professionalId
-        ? db
-            .prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1 LIMIT 1")
-            .get(String(body.professionalId), clinic.id)
-        : db
-            .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC LIMIT 1")
-            .get(clinic.id);
+        ? await db.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1 LIMIT 1", [String(body.professionalId), clinic.id])
+        : await db.one("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC LIMIT 1", [clinic.id]);
 
       if (!professional) {
         return res.status(404).json({ error: "Profissional não encontrado.", code: "PROFESSIONAL_NOT_FOUND" });
       }
 
       const service = body.serviceId
-        ? db
-            .prepare("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1")
-            .get(String(body.serviceId), clinic.id)
-        : db
-            .prepare("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC LIMIT 1")
-            .get(clinic.id);
+        ? await db.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.serviceId), clinic.id])
+        : await db.one("SELECT * FROM services WHERE clinic_id = ? AND active = 1 ORDER BY sort_order ASC LIMIT 1", [clinic.id]);
 
       const durationMin = Math.max(10, Math.round(Number(body.durationMin || service?.duration_min || 45)));
       const endMs = new Date(startsAt).getTime() + durationMin * 60_000;
@@ -3144,9 +3047,7 @@ export function createPublicApiV1Router(db) {
       let patientId = body.patientId ? String(body.patientId) : null;
       let novoPaciente = null;
       if (patientId) {
-        const found = db
-          .prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1")
-          .get(patientId, clinic.id);
+        const found = await db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [patientId, clinic.id]);
         if (!found) {
           return res.status(404).json({ error: "patientId não encontrado.", code: "PATIENT_NOT_FOUND" });
         }
@@ -3159,9 +3060,7 @@ export function createPublicApiV1Router(db) {
             code: "MISSING_PATIENT",
           });
         }
-        const existingPat = db
-          .prepare("SELECT id FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1")
-          .get(clinic.id, phone);
+        const existingPat = await db.one("SELECT id FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
         if (existingPat) {
           patientId = existingPat.id;
         } else {
@@ -3311,18 +3210,17 @@ export function createPublicApiV1Router(db) {
     }
   });
 
-  router.post("/appointments/:id/confirm", requireWrite, attachClinic, (req, res) => {
+  router.post("/appointments/:id/confirm", requireWrite, attachClinic, async (req, res) => {
     const clinic = req.clinic;
-    const appt = db
-      .prepare("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.id, clinic.id);
+    const out = await db.tx(async (tx) => {
+    const appt = await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!appt) {
-      return res.status(404).json({ error: "Consulta não encontrada.", code: "NOT_FOUND" });
+      return { early: [404, { error: "Consulta não encontrada.", code: "NOT_FOUND" }] };
     }
     const nowIso = new Date().toISOString();
     const markDepositPaid = Boolean(req.body?.depositPaid);
 
-    db.prepare(`
+    await tx.run(`
       UPDATE appointments
       SET status = CASE WHEN status = 'scheduled' THEN 'confirmed' ELSE status END,
           confirmed_at = COALESCE(confirmed_at, ?),
@@ -3330,16 +3228,20 @@ export function createPublicApiV1Router(db) {
           deposit_paid_at = CASE WHEN ? = 1 THEN COALESCE(deposit_paid_at, ?) ELSE deposit_paid_at END,
           updated_at = ?
       WHERE id = ? AND clinic_id = ?
-    `).run(nowIso, markDepositPaid ? 1 : 0, markDepositPaid ? 1 : 0, nowIso, nowIso, appt.id, clinic.id);
+    `, [nowIso, markDepositPaid ? 1 : 0, markDepositPaid ? 1 : 0, nowIso, nowIso, appt.id, clinic.id]);
 
     if (markDepositPaid) {
-      db.prepare(`
+      await tx.run(`
         UPDATE transactions SET status = 'paid', paid_at = COALESCE(paid_at, ?)
         WHERE appointment_id = ? AND clinic_id = ? AND category = 'sinal_pix' AND status = 'pending'
-      `).run(nowIso, appt.id, clinic.id);
+      `, [nowIso, appt.id, clinic.id]);
     }
 
-    const updated = db.prepare("SELECT id, status, confirmed_at, deposit_status, deposit_paid_at FROM appointments WHERE id = ?").get(appt.id);
+    const updated = await tx.one("SELECT id, status, confirmed_at, deposit_status, deposit_paid_at FROM appointments WHERE id = ?", [appt.id]);
+    return { appt, updated };
+    });
+    if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    const { appt, updated } = out;
     void dispatchWebhookEvent(db, clinic.id, "appointment.confirmed", {
       appointmentId: appt.id,
       status: updated.status,
