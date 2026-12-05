@@ -113,51 +113,66 @@ export function createMidiaRouter(db, { midiaDir }) {
     const alvo = String(req.body?.alvo || "");
     if (!["logo", "capa", "galeria", "profissional"].includes(alvo)) return res.status(400).json({ error: "Diga onde a foto vai.", code: "INVALID_TARGET" });
     if (!hasAccess(req)) return negar(res);
-    const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
-    let prof = null;
-    if (alvo === "profissional") {
-      prof = await db.one("SELECT id, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [String(req.body?.professionalId || ""), req.clinic.id]);
-      if (!prof) return res.status(404).json({ error: "Profissional não encontrado.", code: "NOT_FOUND" });
-    }
-    if (alvo === "galeria" && safeJsonParse(clinic.gallery_json, []).length >= MAX_GALERIA) {
-      return res.status(400).json({ error: `A galeria tem no máximo ${MAX_GALERIA} fotos. Tire uma antes.`, code: "GALLERY_FULL" });
-    }
-    const url = salvar(req, res);
-    if (!url) return undefined;
-    const agora = new Date().toISOString();
-    if (alvo === "logo") {
-      apagarAntiga(req, clinic.logo_url);
-      await db.run("UPDATE clinics SET logo_url = ?, updated_at = ? WHERE id = ?", [url, agora, clinic.id]);
-    } else if (alvo === "capa") {
-      apagarAntiga(req, clinic.hero_image);
-      await db.run("UPDATE clinics SET hero_image = ?, updated_at = ? WHERE id = ?", [url, agora, clinic.id]);
-    } else if (alvo === "galeria") {
-      const alt = String(req.body?.legenda || "").trim().slice(0, 120) || `Foto da ${clinic.name}`;
-      const g = [...safeJsonParse(clinic.gallery_json, []), { url, alt }];
-      await db.run("UPDATE clinics SET gallery_json = ?, updated_at = ? WHERE id = ?", [JSON.stringify(g), agora, clinic.id]);
-    } else if (prof) {
-      apagarAntiga(req, prof.avatar_url);
-      await db.run("UPDATE professionals SET avatar_url = ? WHERE id = ?", [url, prof.id]);
-    }
-    await audit(db, req, "midia.updated", { meta: { alvo, professionalId: prof?.id || null } });
-    return res.status(201).json({ url, ...(await fotosDaClinica(req.clinic.id)) });
+    // Leitura da clinica, limite da galeria e gravacao juntos (D20). A foto antiga so sai do disco depois do commit.
+    const out = await db.tx(async (tx) => {
+      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      let prof = null;
+      if (alvo === "profissional") {
+        prof = await tx.one("SELECT id, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [String(req.body?.professionalId || ""), req.clinic.id]);
+        if (!prof) return { status: 404, body: { error: "Profissional não encontrado.", code: "NOT_FOUND" } };
+      }
+      if (alvo === "galeria" && safeJsonParse(clinic.gallery_json, []).length >= MAX_GALERIA) {
+        return { status: 400, body: { error: `A galeria tem no máximo ${MAX_GALERIA} fotos. Tire uma antes.`, code: "GALLERY_FULL" } };
+      }
+      const url = salvar(req, res);
+      if (!url) return { enviada: true };
+      const agora = new Date().toISOString();
+      let antiga = null;
+      if (alvo === "logo") {
+        antiga = clinic.logo_url;
+        await tx.run("UPDATE clinics SET logo_url = ?, updated_at = ? WHERE id = ?", [url, agora, clinic.id]);
+      } else if (alvo === "capa") {
+        antiga = clinic.hero_image;
+        await tx.run("UPDATE clinics SET hero_image = ?, updated_at = ? WHERE id = ?", [url, agora, clinic.id]);
+      } else if (alvo === "galeria") {
+        const alt = String(req.body?.legenda || "").trim().slice(0, 120) || `Foto da ${clinic.name}`;
+        const g = [...safeJsonParse(clinic.gallery_json, []), { url, alt }];
+        await tx.run("UPDATE clinics SET gallery_json = ?, updated_at = ? WHERE id = ?", [JSON.stringify(g), agora, clinic.id]);
+      } else if (prof) {
+        antiga = prof.avatar_url;
+        await tx.run("UPDATE professionals SET avatar_url = ? WHERE id = ?", [url, prof.id]);
+      }
+      return { status: 201, url, antiga, profId: prof?.id || null };
+    });
+    if (out.enviada) return undefined;
+    if (out.status !== 201) return res.status(out.status).json(out.body);
+    apagarAntiga(req, out.antiga);
+    await audit(db, req, "midia.updated", { meta: { alvo, professionalId: out.profId } });
+    return res.status(201).json({ url: out.url, ...(await fotosDaClinica(req.clinic.id)) });
   });
 
   // Tirar o logo ou uma foto da galeria.
   router.delete("/", async (req, res) => {
     if (!hasAccess(req)) return negar(res);
     const alvo = String(req.body?.alvo || "");
-    const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
-    if (alvo === "logo") {
-      apagarAntiga(req, clinic.logo_url);
-      await db.run("UPDATE clinics SET logo_url = '' WHERE id = ?", [clinic.id]);
-    } else if (alvo === "galeria") {
-      const url = String(req.body?.url || "");
-      const g = safeJsonParse(clinic.gallery_json, []);
-      if (!g.some((x) => x.url === url)) return res.status(404).json({ error: "Foto não está na galeria.", code: "NOT_FOUND" });
-      apagarAntiga(req, url);
-      await db.run("UPDATE clinics SET gallery_json = ? WHERE id = ?", [JSON.stringify(g.filter((x) => x.url !== url)), clinic.id]);
-    } else return res.status(400).json({ error: "Diga qual foto tirar.", code: "INVALID_TARGET" });
+    // Leitura da galeria e gravacao juntas: remocoes simultaneas nao perdem uma a outra (D20). O arquivo sai depois do commit.
+    const out = await db.tx(async (tx) => {
+      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      if (alvo === "logo") {
+        await tx.run("UPDATE clinics SET logo_url = '' WHERE id = ?", [clinic.id]);
+        return { status: 200, antiga: clinic.logo_url };
+      }
+      if (alvo === "galeria") {
+        const url = String(req.body?.url || "");
+        const g = safeJsonParse(clinic.gallery_json, []);
+        if (!g.some((x) => x.url === url)) return { status: 404, body: { error: "Foto não está na galeria.", code: "NOT_FOUND" } };
+        await tx.run("UPDATE clinics SET gallery_json = ? WHERE id = ?", [JSON.stringify(g.filter((x) => x.url !== url)), clinic.id]);
+        return { status: 200, antiga: url };
+      }
+      return { status: 400, body: { error: "Diga qual foto tirar.", code: "INVALID_TARGET" } };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    apagarAntiga(req, out.antiga);
     await audit(db, req, "midia.removed", { meta: { alvo } });
     return res.json(await fotosDaClinica(req.clinic.id));
   });

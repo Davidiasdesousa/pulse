@@ -73,10 +73,21 @@ async function novoAtendimento() {
   return id;
 }
 
+async function novoPix(apt, valor = 8000) {
+  const now = new Date().toISOString();
+  const id = `tx_pix_${apt}`;
+  await db.run(
+    "INSERT INTO transactions (id, clinic_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, due_date, created_at) VALUES (?, 'cli_a', ?, 'prof_a', 'income', 'consulta', 'Consulta', ?, 'pix', 'pending', ?, ?)",
+    [id, apt, valor, now.slice(0, 10), now],
+  );
+  return id;
+}
+
 test("dois pagamentos simultâneos geram uma transação", async () => {
   const apt = await novoAtendimento();
+  const transactionId = await novoPix(apt);
   const respostas = await Promise.all(
-    Array.from({ length: 5 }, () => api(`/fila/${apt}/pagamento`, "POST", { method: "dinheiro", amountCents: 10000 })),
+    Array.from({ length: 5 }, () => api(`/fila/${apt}/pagamento`, "POST", { method: "pix", transactionId, amountCents: 8000 })),
   );
   const status = respostas.map((r) => r.status);
   assert.equal(contar(status, 201), 1, `status: ${status}`);
@@ -85,23 +96,49 @@ test("dois pagamentos simultâneos geram uma transação", async () => {
   assert.equal(erro.code, "ALREADY_PAID");
   const row = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE appointment_id = ? AND type = 'income'", [apt]);
   assert.equal(row.n, 1);
+  const pago = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE appointment_id = ? AND status = 'paid'", [apt]);
+  assert.equal(pago.n, 1);
 });
 
-test("confirmar o mesmo Pix em paralelo baixa uma vez só", async () => {
+test("pagamentos manuais separados (dois cartões de R$ 50) continuam permitidos", async () => {
   const apt = await novoAtendimento();
-  const now = new Date().toISOString();
-  await db.run(
-    "INSERT INTO transactions (id, clinic_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, due_date, created_at) VALUES (?, 'cli_a', ?, 'prof_a', 'income', 'consulta', 'Consulta', 8000, 'pix', 'pending', ?, ?)",
-    [`tx_pix_${apt}`, apt, now.slice(0, 10), now],
-  );
+  for (const method of ["cartao_credito", "cartao_credito"]) {
+    const r = await api(`/fila/${apt}/pagamento`, "POST", { method, amountCents: 5000 });
+    assert.equal(r.status, 201);
+  }
+  const row = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE appointment_id = ? AND status = 'paid'", [apt]);
+  assert.equal(row.n, 2);
+});
+
+test("iniciar e finalizar simultâneos nunca reabrem uma consulta encerrada", async () => {
+  for (let i = 0; i < 3; i++) {
+    const apt = await novoAtendimento();
+    const [a, b] = await Promise.all([
+      api(`/fila/${apt}/iniciar`, "POST", {}),
+      api(`/fila/${apt}/finalizar`, "POST", { tipo: "liberar", cobrar: false }),
+    ]);
+    assert.equal(b.status, 200);
+    assert.ok([200, 409].includes(a.status), `iniciar: ${a.status}`);
+    const row = await db.one("SELECT status FROM appointments WHERE id = ?", [apt]);
+    assert.equal(row.status, "completed");
+  }
+});
+
+test("remover duas fotos da galeria em paralelo tira as duas", async () => {
+  const urls = ["/midia/cli_a/img_a.png", "/midia/cli_a/img_b.png"];
+  await db.run("UPDATE clinics SET gallery_json = ? WHERE id = 'cli_a'", [JSON.stringify(urls.map((url) => ({ url, alt: "x" })))]);
   const respostas = await Promise.all(
-    Array.from({ length: 5 }, () => api(`/fila/${apt}/pagamento`, "POST", { method: "pix", transactionId: `tx_pix_${apt}` })),
+    urls.map((url) =>
+      fetch(`${base}/api/admin/midia`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookie, "X-Clinic-Id": "cli_a" },
+        body: JSON.stringify({ alvo: "galeria", url }),
+      }),
+    ),
   );
-  const status = respostas.map((r) => r.status);
-  assert.equal(contar(status, 201), 1, `status: ${status}`);
-  assert.equal(contar(status, 409), 4, `status: ${status}`);
-  const rows = await db.all("SELECT status FROM transactions WHERE appointment_id = ?", [apt]);
-  assert.deepEqual(rows.map((r) => r.status), ["paid"]);
+  assert.deepEqual(respostas.map((r) => r.status), [200, 200]);
+  const row = await db.one("SELECT gallery_json FROM clinics WHERE id = 'cli_a'");
+  assert.deepEqual(JSON.parse(row.gallery_json), []);
 });
 
 test("cadastro simultâneo do mesmo e-mail cria um só usuário e um só membro", async () => {
