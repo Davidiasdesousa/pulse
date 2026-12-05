@@ -7,10 +7,10 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T4 |
+| Próxima tarefa | M1-T5 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 43/43; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 47/47; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -84,10 +84,10 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M1-T2:** (`e0d7416`) `createApp` usa o `Db` embrulhado. dep: M1-T1
 - [x] **M1-T3:** (`b1b86b4` `577fd17`) núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
 - [x] **M1-T1b:** (`809a43e` `82ef797` `6ce2162` `5bf3cac`) `tx` aninhada vira SAVEPOINT (SAVEPOINT/RELEASE/ROLLBACK TO), pelo handle e pelo `db` externo no contexto da tx. Atualiza spec §4.1 e testes. dep: M1-T3
-- [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T1b
+- [x] **M1-T4:** (`fdfaee2` `6b732ab`) núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T1b
 - [ ] **M1-T5:** núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
 - [ ] **M1-T6.G1** ‖ routes-admin + sus-clinica. dep: M1-T5
-- [ ] **M1-T6.G2** ‖ routes-growth. dep: M1-T5
+- [ ] **M1-T6.G2** ‖ routes-growth. dep: M1-T5 Inclui: o BEGIN/COMMIT legado do clone de clínica (perto de `routes-growth.mjs:2223`/`2463`, com `await addClinicMember` dentro) vira `await db.tx(async tx => …)` passando `tx`.
 - [ ] **M1-T6.G3** ‖ routes-public + demo-day + seed + boot do index. dep: M1-T5
 - [ ] **M1-T6.G4** ‖ fila + problemas + midia + teste de pagamento duplo. dep: M1-T5
 - [ ] **M1-T6.G5** ‖ routes-gestao + primeiro-acesso. dep: M1-T5
@@ -311,3 +311,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · M1-T3 · concluída · `b1b86b4` `577fd17` · helpers compartilhados assíncronos; createApp virou async; dispatchWebhookEvent fica fire-and-forget e nunca rejeita (vira fila na M3-T2). Revisão (opus) pediu correção: scripts/usuario.mjs com Db embrulhado e touchProblemFromNote atômico. Re-revisão aprovada.
 - 2026-12-05 · M1-T1b · Decisão: `tx` aninhada passa a usar SAVEPOINT em vez de lançar · Por quê: helpers transacionais (touchProblemFromNote, reserva, pagamento) serão chamados dentro de outras transações; SQLite e Postgres suportam savepoint · Custo se errado: baixo.
 - 2026-12-05 · M1-T1b · concluída · `809a43e` `82ef797` `6ce2162` `5bf3cac` · savepoints aninhados. Revisão (opus) em 3 rodadas: descendentes cancelados quando o topo termina, escrita do pai espera o filho aberto (fila só com filho ativo), filho não aguardado é desfeito, deadlock residual documentado na spec §4.1. Duas pendências menores passam para a M2-T1.
+- 2026-12-05 · M1-T4 · concluída · `fdfaee2` `6b732ab` · auth.mjs assíncrono (47 chamadas), middlewares async, `/setup` em `db.tx` com recontagem. Revisão (opus) sem `await` esquecido; pediu teste de corrida significativo: no SQLite tudo roda em microtasks, então testes de corrida usam o wrapper `comLatencia` (test/auth-async.test.mjs) e passam por mutation check. Re-revisão aprovada.
