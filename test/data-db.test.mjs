@@ -106,16 +106,66 @@ test("db.tx externo dentro da tx lanca", async () => {
   await comTimeout(assert.rejects(db.tx(async () => db.tx(async () => {})), /aninhada/));
 });
 
-test("tx terminada nao e reaproveitada pela continuacao", async () => {
+test("handle da tx encerrada lanca", async () => {
+  const db = novoDb();
+  let h;
+  await db.tx(async (tx) => { h = tx; });
+  await assert.rejects(h.run("INSERT INTO t (v) VALUES (?)", ["x"]), /ja encerrada/);
+  await assert.rejects(h.one("SELECT 1"), /ja encerrada/);
+  assert.equal(await count(db), 0);
+});
+
+test("tx terminada nao e reaproveitada pela continuacao (db externo)", async () => {
   const db = novoDb();
   let liberar;
   const portao = new Promise((r) => { liberar = r; });
   let tardio;
   await db.tx(async () => {
-    tardio = portao.then(() => db.run("INSERT INTO t (v) VALUES (?)", ["tarde"]));
+    tardio = portao.then(() => db.run("INSERT INTO t (v) VALUES (?)", ["late-db"]));
   });
-  // a tx ja fechou; a chamada tardia deve seguir o caminho normal e gravar fora dela
+  let abriu;
+  const aberta = new Promise((r) => { abriu = r; });
+  let soltar;
+  const segura = new Promise((r) => { soltar = r; });
+  const tx2 = db.tx(async (tx) => {
+    await tx.run("INSERT INTO t (v) VALUES (?)", ["dentro2"]);
+    abriu();
+    await segura;
+    throw new Error("falha2");
+  });
+  await aberta;
+  liberar(); // a chamada tardia sai enquanto a 2a tx esta aberta
+  await new Promise((r) => setTimeout(r, 20));
+  soltar();
+  await assert.rejects(tx2, /falha2/);
+  await comTimeout(tardio);
+  const rows = await db.all("SELECT v FROM t ORDER BY id");
+  assert.deepEqual(rows.map((r) => r.v), ["late-db"]);
+});
+
+test("handle vazado solto durante outra tx que desfaz nao escreve nela", async () => {
+  const db = novoDb();
+  let liberar;
+  const portao = new Promise((r) => { liberar = r; });
+  let vazado;
+  await db.tx(async (tx) => {
+    vazado = portao.then(() => tx.run("INSERT INTO t (v) VALUES (?)", ["vazado"]));
+    vazado.catch(() => {});
+  });
+  let abriu;
+  const aberta = new Promise((r) => { abriu = r; });
+  let soltar;
+  const segura = new Promise((r) => { soltar = r; });
+  const tx2 = db.tx(async (tx) => {
+    await tx.run("INSERT INTO t (v) VALUES (?)", ["dentro2"]);
+    abriu();
+    await segura;
+    throw new Error("falha2");
+  });
+  await aberta;
   liberar();
-  assert.equal((await comTimeout(tardio)).changes, 1);
-  assert.equal(await count(db), 1);
+  await assert.rejects(vazado, /ja encerrada/);
+  soltar();
+  await assert.rejects(tx2, /falha2/);
+  assert.equal(await count(db), 0);
 });

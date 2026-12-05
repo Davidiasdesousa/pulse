@@ -27,7 +27,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * `db` EXTERNO feitas nesse contexto (ex.: helpers que recebem `db` e sao chamados
  * dentro da tx) entram na transacao, sem esperar. `db.tx` externo dentro de uma tx
  * rejeita ("tx aninhada"). Terminada a tx, o contexto e marcado como fechado e
- * continuacoes que o herdaram voltam ao caminho normal (com trava).
+ * continuacoes que o herdaram voltam ao caminho normal (com trava). O handle `tx`
+ * e criado por transacao e rejeita ("tx ja encerrada") depois que ela termina.
+ * Atencao: se o contexto assincrono se perder (ex.: fila/biblioteca de callbacks
+ * criada antes da tx), uma chamada ao `db` externo de dentro da tx espera a trava
+ * e trava (deadlock); nesse tipo de codigo use o handle `tx`.
  *
  * LIMITACAO TRANSITORIA: o repasse legado sincrono `prepare`/`exec` nao tem como
  * esperar a trava; um comando legado executado enquanto uma tx aguarda roda
@@ -78,13 +82,23 @@ export function wrapSqlite(raw) {
     }
   }
 
-  const txHandle = {
-    ...ops,
-    async tx() {
-      throw new Error("tx aninhada nao suportada");
-    },
-    async close() {},
-  };
+  /** Handle por tx: qualquer operacao depois do fim da tx rejeita. */
+  function criarHandle(ctx) {
+    const vivo = () => {
+      if (!ctx.aberta) throw new Error("tx ja encerrada");
+    };
+    return {
+      dialect: "sqlite",
+      async one(sql, params) { vivo(); return ops.one(sql, params); },
+      async all(sql, params) { vivo(); return ops.all(sql, params); },
+      async run(sql, params) { vivo(); return ops.run(sql, params); },
+      async script(sql) { vivo(); return ops.script(sql); },
+      async tx() {
+        throw new Error("tx aninhada nao suportada");
+      },
+      async close() {},
+    };
+  }
 
   return {
     dialect: "sqlite",
@@ -99,7 +113,7 @@ export function wrapSqlite(raw) {
         raw.exec("BEGIN IMMEDIATE");
         const ctx = { aberta: true };
         try {
-          const resultado = await als.run(ctx, () => fn(txHandle));
+          const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
           raw.exec("COMMIT");
           return resultado;
         } catch (err) {
