@@ -1632,7 +1632,7 @@ export function createAdminRouter(db) {
 
       const formatted = formatAppointmentRow(createdRow, baseOrigin, clinic.name);
 
-      dispatchWebhookEvent(db, clinic.id, "appointment.created", {
+      void dispatchWebhookEvent(db, clinic.id, "appointment.created", {
         appointmentId: formatted.id,
         patientId: patient.id,
         patientName: patient.name,
@@ -1840,7 +1840,7 @@ export function createAdminRouter(db) {
       nextStatus !== current.status && ["completed", "cancelled", "no_show"].includes(nextStatus)
         ? `appointment.${nextStatus}`
         : "appointment.updated";
-    dispatchWebhookEvent(db, clinic.id, eventName, {
+    void dispatchWebhookEvent(db, clinic.id, eventName, {
       appointmentId: formatted.id,
       status: formatted.status,
       startsAt: formatted.startsAt,
@@ -1872,7 +1872,7 @@ export function createAdminRouter(db) {
       nowIso,
       current.id,
     );
-    dispatchWebhookEvent(db, clinic.id, "appointment.cancelled", {
+    void dispatchWebhookEvent(db, clinic.id, "appointment.cancelled", {
       appointmentId: current.id,
       patientId: current.patient_id,
     });
@@ -1948,7 +1948,7 @@ export function createAdminRouter(db) {
       `)
       .get(current.id);
 
-    dispatchWebhookEvent(db, clinic.id, `appointment.${status}`, {
+    void dispatchWebhookEvent(db, clinic.id, `appointment.${status}`, {
       appointmentId: current.id,
       status,
       calledRoom,
@@ -2003,7 +2003,7 @@ export function createAdminRouter(db) {
       `)
       .get(current.id);
 
-    dispatchWebhookEvent(db, clinic.id, "appointment.checked_in", {
+    void dispatchWebhookEvent(db, clinic.id, "appointment.checked_in", {
       appointmentId: current.id,
       patientId: current.patient_id,
       checkedInAt: nowIso,
@@ -2068,7 +2068,7 @@ export function createAdminRouter(db) {
 
     const formatted = formatAppointmentRow(updatedRow, baseOrigin, clinic.name);
 
-    dispatchWebhookEvent(db, clinic.id, "tv.patient_called", {
+    void dispatchWebhookEvent(db, clinic.id, "tv.patient_called", {
       appointmentId: current.id,
       patientName: formatted.patient?.name || "Paciente",
       roomName,
@@ -2193,7 +2193,7 @@ export function createAdminRouter(db) {
 
     const formatted = formatAppointmentRow(updatedRow, baseOrigin, clinic.name);
 
-    dispatchWebhookEvent(db, clinic.id, "deposit.paid", {
+    void dispatchWebhookEvent(db, clinic.id, "deposit.paid", {
       appointmentId: current.id,
       patientId: current.patient_id,
       amountCents,
@@ -2416,7 +2416,7 @@ export function createAdminRouter(db) {
 
     const row = db.prepare("SELECT * FROM patients WHERE id = ?").get(patientId);
 
-    dispatchWebhookEvent(db, clinic.id, "patient.created", {
+    void dispatchWebhookEvent(db, clinic.id, "patient.created", {
       patientId,
       name: row.name,
       phone: row.phone,
@@ -2749,7 +2749,7 @@ export function createAdminRouter(db) {
    * CRM, perde os dados de marketing, e o prontuário fica guardado. Se é só um contato (nunca foi
    * atendido), os dados são apagados de verdade. As duas coisas ficam no registro de auditoria.
    */
-  router.delete("/patients/:id", (req, res) => {
+  router.delete("/patients/:id", async (req, res) => {
     const clinic = req.clinic;
     if (!req.clinicAccesses?.has("gestao")) {
       return res.status(403).json({ error: "Só a gestão remove paciente.", code: "FORBIDDEN" });
@@ -2781,12 +2781,12 @@ export function createAdminRouter(db) {
           estimated_value_cents = 0, stage_history_json = '[]', updated_at = ?
         WHERE id = ? AND clinic_id = ?
       `).run(now, now, current.id, clinic.id);
-      audit(db, req, "patient.archive", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: current.id } });
+      await audit(db, req, "patient.archive", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: current.id } });
       return res.json({ ok: true, id: current.id, archived: true, message: "Paciente arquivado. O prontuário fica guardado por 20 anos, como manda a lei." });
     }
     db.prepare("UPDATE wa_contacts SET patient_id = NULL WHERE patient_id = ? AND clinic_id = ?").run(current.id, clinic.id);
     db.prepare("DELETE FROM patients WHERE id = ? AND clinic_id = ?").run(current.id, clinic.id);
-    audit(db, req, "patient.delete", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: current.id } });
+    await audit(db, req, "patient.delete", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: current.id } });
     return res.json({ ok: true, id: current.id, archived: false, message: "Dados do paciente apagados." });
   });
 
@@ -2794,7 +2794,7 @@ export function createAdminRouter(db) {
    * GET /api/admin/patients/:id/export (só gestão)
    * Direito de acesso e portabilidade (LGPD art. 18): tudo o que a clínica guarda do paciente, num arquivo.
    */
-  router.get("/patients/:id/export", (req, res) => {
+  router.get("/patients/:id/export", async (req, res) => {
     const clinic = req.clinic;
     if (!req.clinicAccesses?.has("gestao")) {
       return res.status(403).json({ error: "Só a gestão exporta os dados do paciente.", code: "FORBIDDEN" });
@@ -2831,7 +2831,7 @@ export function createAdminRouter(db) {
         mensagens: todos("SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at", c.id, clinic.id),
       })),
     };
-    audit(db, req, "patient.export", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: patient.id } });
+    await audit(db, req, "patient.export", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: patient.id } });
     const nome = String(patient.name || "paciente").normalize("NFD").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase() || "paciente";
     res.setHeader("Content-Disposition", `attachment; filename="dados-${nome}.json"`);
     res.setHeader("Cache-Control", "no-store");
@@ -2874,7 +2874,7 @@ export function createAdminRouter(db) {
       WHERE id = ? AND clinic_id = ?
     `).run(stage, nextHistory, nowIso, current.id, clinic.id);
 
-    dispatchWebhookEvent(db, clinic.id, "patient.stage_changed", {
+    void dispatchWebhookEvent(db, clinic.id, "patient.stage_changed", {
       patientId: current.id,
       patientName: current.name,
       fromStage: current.stage,
@@ -2896,7 +2896,7 @@ export function createAdminRouter(db) {
    * POST /api/admin/patients/:id/notes
    * Evolucao clinica SOAP, anamnese, receita A4 ou atestado com CID-10 e SIGTAP.
    */
-  router.post("/patients/:id/notes", (req, res) => {
+  router.post("/patients/:id/notes", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
     const patient = db
@@ -2991,7 +2991,7 @@ export function createAdminRouter(db) {
 
     db.prepare("UPDATE patients SET updated_at = ? WHERE id = ?").run(nowIso, patient.id);
     try {
-      touchProblemFromNote(db, { clinicId: clinic.id, patientId: patient.id, cidCode, cidLabel, by: authorName, at: nowIso });
+      await touchProblemFromNote(db, { clinicId: clinic.id, patientId: patient.id, cidCode, cidLabel, by: authorName, at: nowIso });
     } catch {
       /* lista de problemas e um extra: nao derruba a evolucao */
     }
@@ -3268,7 +3268,7 @@ export function createAdminRouter(db) {
 
       const formatted = formatProposal(createdRow, baseOrigin);
 
-      dispatchWebhookEvent(db, clinic.id, "proposal.created", {
+      void dispatchWebhookEvent(db, clinic.id, "proposal.created", {
         proposalId: formatted.id,
         patientId: patient.id,
         patientName: patient.name,
@@ -3369,7 +3369,7 @@ export function createAdminRouter(db) {
         );
       }
 
-      dispatchWebhookEvent(db, clinic.id, "proposal.accepted", {
+      void dispatchWebhookEvent(db, clinic.id, "proposal.accepted", {
         proposalId: current.id,
         patientId: current.patient_id,
         finalCents: current.final_cents,

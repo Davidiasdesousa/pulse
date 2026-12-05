@@ -109,7 +109,7 @@ export function createMidiaRouter(db, { midiaDir }) {
   });
 
   // Trocar logo, capa, colocar na galeria ou trocar a foto de um profissional.
-  router.post("/", (req, res) => {
+  router.post("/", async (req, res) => {
     const alvo = String(req.body?.alvo || "");
     if (!["logo", "capa", "galeria", "profissional"].includes(alvo)) return res.status(400).json({ error: "Diga onde a foto vai.", code: "INVALID_TARGET" });
     if (!hasAccess(req)) return negar(res);
@@ -139,12 +139,12 @@ export function createMidiaRouter(db, { midiaDir }) {
       apagarAntiga(req, prof.avatar_url);
       db.prepare("UPDATE professionals SET avatar_url = ? WHERE id = ?").run(url, prof.id);
     }
-    audit(db, req, "midia.updated", { meta: { alvo, professionalId: prof?.id || null } });
+    await audit(db, req, "midia.updated", { meta: { alvo, professionalId: prof?.id || null } });
     return res.status(201).json({ url, ...fotosDaClinica(req.clinic.id) });
   });
 
   // Tirar o logo ou uma foto da galeria.
-  router.delete("/", (req, res) => {
+  router.delete("/", async (req, res) => {
     if (!hasAccess(req)) return negar(res);
     const alvo = String(req.body?.alvo || "");
     const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(req.clinic.id);
@@ -158,12 +158,12 @@ export function createMidiaRouter(db, { midiaDir }) {
       apagarAntiga(req, url);
       db.prepare("UPDATE clinics SET gallery_json = ? WHERE id = ?").run(JSON.stringify(g.filter((x) => x.url !== url)), clinic.id);
     } else return res.status(400).json({ error: "Diga qual foto tirar.", code: "INVALID_TARGET" });
-    audit(db, req, "midia.removed", { meta: { alvo } });
+    await audit(db, req, "midia.removed", { meta: { alvo } });
     return res.json(fotosDaClinica(req.clinic.id));
   });
 
   // Minha foto: cada pessoa troca a própria. Quem atende troca também a foto pública do site.
-  router.post("/minha-foto", (req, res) => {
+  router.post("/minha-foto", async (req, res) => {
     const url = salvar(req, res);
     if (!url) return undefined;
     const u = db.prepare("SELECT avatar_url FROM users WHERE id = ?").get(req.user.id);
@@ -174,7 +174,7 @@ export function createMidiaRouter(db, { midiaDir }) {
       if (p && p.avatar_url !== u?.avatar_url) apagarAntiga(req, p.avatar_url);
       db.prepare("UPDATE professionals SET avatar_url = ? WHERE id = ? AND clinic_id = ?").run(url, req.professionalId, req.clinic.id);
     }
-    audit(db, req, "me.photo_updated", { meta: { professionalId: req.professionalId || null } });
+    await audit(db, req, "me.photo_updated", { meta: { professionalId: req.professionalId || null } });
     return res.status(201).json({ avatarUrl: url });
   });
 

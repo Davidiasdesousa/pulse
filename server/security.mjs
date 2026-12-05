@@ -81,12 +81,12 @@ export function getClientIp(req) {
 // ---------------------------------------------------------------------------
 // Auditoria (LGPD art. 37 / 46): quem fez o que, quando e de onde.
 // ---------------------------------------------------------------------------
-export function audit(db, req, action, { userId, clinicId, status, meta } = {}) {
+export async function audit(db, req, action, { userId, clinicId, status, meta } = {}) {
   try {
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `, [
       makeId("aud"),
       userId ?? req?.user?.id ?? null,
       clinicId ?? req?.clinic?.id ?? null,
@@ -98,7 +98,7 @@ export function audit(db, req, action, { userId, clinicId, status, meta } = {}) 
       String(req?.headers?.["user-agent"] || "").slice(0, 200),
       JSON.stringify(meta || {}).slice(0, 2000),
       new Date().toISOString(),
-    );
+    ]);
   } catch {
     // auditoria nunca derruba a requisicao
   }
@@ -114,7 +114,9 @@ export function createAuditMiddleware(db) {
     if (mutating || sensitiveRead) {
       res.on("finish", () => {
         if (!req.user) return;
-        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode });
+        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode }).catch((err) =>
+          console.error?.("[audit] falha:", err?.message || err),
+        );
       });
     }
     next();
@@ -247,25 +249,25 @@ export function origemDoPainel(req) {
 }
 
 /** Chamado quando alguém da equipe entra: guarda o endereço por onde a clínica usa o Pulso. */
-export function lembrarOrigem(db, req) {
+export async function lembrarOrigem(db, req) {
   if (normalizarOrigem(process.env.PULSO_PUBLIC_URL)) return;
   const origem = normalizarOrigem(origemDoPainel(req));
   if (!origem) return;
   try {
     origemTabela(db);
-    db.prepare("INSERT INTO pulso_config (key, value, updated_at) VALUES ('origem_publica', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(origem, new Date().toISOString());
+    await db.run("INSERT INTO pulso_config (key, value, updated_at) VALUES ('origem_publica', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [origem, new Date().toISOString()]);
   } catch {
     // sem a origem gravada, cai no padrão
   }
 }
 
 /** Endereço para links que saem de rotas públicas (sem login). */
-export function origemPublica(db) {
+export async function origemPublica(db) {
   const env = normalizarOrigem(process.env.PULSO_PUBLIC_URL);
   if (env) return env;
   try {
     origemTabela(db);
-    const row = db.prepare("SELECT value FROM pulso_config WHERE key = 'origem_publica'").get();
+    const row = await db.one("SELECT value FROM pulso_config WHERE key = 'origem_publica'", []);
     const salva = normalizarOrigem(row?.value);
     if (salva) return salva;
   } catch {

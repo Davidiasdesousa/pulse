@@ -1823,7 +1823,7 @@ try {
     assert.equal(del.json.deactivated, true);
     assert.equal((await loginAs("bia@clinica-a.com", "senha-nova-da-bia")).status, 401, "apagada não entra");
     assert.ok(!db.prepare("SELECT 1 FROM clinic_members WHERE user_id = ?").get(bia.json.id));
-    backfillClinicMembers(db); // o que roda a cada vez que o servidor sobe
+    await backfillClinicMembers(db); // o que roda a cada vez que o servidor sobe
     assert.ok(!db.prepare("SELECT 1 FROM clinic_members WHERE user_id = ?").get(bia.json.id), "apagada não volta quando o servidor reinicia");
 
     // Modo visitante: o dono vê como a recepção (sem dado clínico) e nada é gravado.
@@ -2422,7 +2422,7 @@ try {
     assert.equal(u.output_tokens, 500);
     // Haiku 5.5: US$ 0,10 entrada e US$ 0,50 saída por milhão -> 0,0001 + 0,00025 = US$ 0,00035
     assert.equal(u.cost_usd_micros, 350);
-    const g = ai.gastos(clinicId);
+    const g = await ai.gastos(clinicId);
     assert.ok(g.chamadas >= 1 && g.porUso.some((x) => x.id === "medico"));
     // Teto atingido: a IA para.
     db.prepare("INSERT INTO ai_usage (id, clinic_id, feature, provider, model, cost_usd_micros, created_at) VALUES ('aiu_teto', ?, 'whatsapp', 'anthropic', 'x', 10000000, ?)").run(clinicId, new Date().toISOString());
@@ -2622,7 +2622,7 @@ try {
     });
     assert.equal(book.status, 201, JSON.stringify(book.json));
     assert.ok(!JSON.stringify(book.json).includes("site-falso"), "link não pode usar o Host do pedido");
-    assert.ok(!origemPublica(db).includes("site-falso"));
+    assert.ok(!(await origemPublica(db)).includes("site-falso"));
     const ficha = { ...db.prepare("SELECT name, cpf, email FROM patients WHERE id = ?").get(pac.id) };
     assert.deepEqual(ficha, { name: "Maria Original", cpf: "111.111.111-11", email: "maria@real.test" });
     // O link da triagem vai para quem agendou: nada da ficha antiga.

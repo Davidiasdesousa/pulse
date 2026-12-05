@@ -35,7 +35,7 @@ const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
 const CLINICA_ASSETS_DIR = path.join(PUBLIC_DIR, "clinica");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
 
-export function createApp({
+export async function createApp({
   db: providedDb = null,
   dbPath = process.env.PULSO_DB_PATH,
   susDbPath = process.env.PULSO_SUS_DB_PATH,
@@ -54,7 +54,7 @@ export function createApp({
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
     seedDatabase(db, { withDemoUser: isDemoEnabled() });
   }
-  backfillClinicMembers(db);
+  await backfillClinicMembers(db);
   ensurePrimeiroAcessoSchema(db);
   ensureMidiaSchema(db);
   hardenInstallation(db, { log: silent ? {} : console });
@@ -220,7 +220,7 @@ const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 if (isDirectRun) {
   const port = Number(process.env.PORT || 4320);
   const host = process.env.HOST || "127.0.0.1";
-  const { app, wa } = createApp();
+  const { app, wa } = await createApp();
   app.listen(port, host, () => {
     console.log(`Pulso rodando em http://${host}:${port}`);
     wa.resumeSavedSessions().catch(() => {});

@@ -221,13 +221,13 @@ function formatExam(e, req) {
 }
 
 /** Código secreto da TV da recepção: sem ele, /tv/<clínica> não mostra a fila (nome e horário são dado pessoal). */
-export function tvChaveDe(db, clinicId) {
-  const row = db.prepare("SELECT tv_token FROM clinics WHERE id = ?").get(clinicId);
+export async function tvChaveDe(db, clinicId) {
+  const row = await db.one("SELECT tv_token FROM clinics WHERE id = ?", [clinicId]);
   if (!row) return null;
   if (row.tv_token) return row.tv_token;
   const k = crypto.randomBytes(12).toString("base64url");
-  db.prepare("UPDATE clinics SET tv_token = ? WHERE id = ? AND (tv_token IS NULL OR tv_token = '')").run(k, clinicId);
-  return db.prepare("SELECT tv_token FROM clinics WHERE id = ?").get(clinicId).tv_token;
+  await db.run("UPDATE clinics SET tv_token = ? WHERE id = ? AND (tv_token IS NULL OR tv_token = '')", [k, clinicId]);
+  return (await db.one("SELECT tv_token FROM clinics WHERE id = ?", [clinicId])).tv_token;
 }
 
 export function ensureFilaTables(db) {
@@ -597,7 +597,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    * Com transactionId: confirma o Pix gerado acima. Sem: lanca o recebimento (dinheiro, cartao, Pix direto na chave).
    * Pix gerado e nao usado (pagou de outro jeito) e cancelado para nao ficar "a receber".
    */
-  router.post("/fila/:id/pagamento", (req, res) => {
+  router.post("/fila/:id/pagamento", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
     const a = getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
@@ -623,19 +623,19 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     }
     db.prepare("UPDATE transactions SET status = 'cancelled' WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending' AND category = 'consulta' AND method = 'pix' AND id != ?").run(req.clinic.id, a.id, txId);
     db.prepare("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE clinic_id = ? AND appointment_id = ? AND kind = 'cobrar' AND done_at IS NULL").run(ts, who(req), req.clinic.id, a.id);
-    audit(db, req, "fila.pagamento", { meta: { appointmentId: a.id, method, transactionId: txId } });
+    await audit(db, req, "fila.pagamento", { meta: { appointmentId: a.id, method, transactionId: txId } });
     return res.status(201).json({ ok: true, transactionId: txId });
   });
 
   /** Link da TV com o código: só para quem é da recepção ou da gestão daquela clínica. */
-  router.get("/tv/chave", (req, res) => {
+  router.get("/tv/chave", async (req, res) => {
     const slug = String(req.query.slug || "");
     const clinic = slug ? db.prepare("SELECT id, slug FROM clinics WHERE slug = ?").get(slug) : db.prepare("SELECT id, slug FROM clinics WHERE id = ?").get(req.clinic.id);
     if (!clinic) return res.status(404).json({ error: "Clínica não encontrada.", code: "NOT_FOUND" });
     const m = db.prepare("SELECT role, accesses, professional_id FROM clinic_members WHERE clinic_id = ? AND user_id = ?").get(clinic.id, req.user.id);
     const acc = m ? parseAccesses(m.accesses, m.role, m.professional_id) : new Set();
     if (!acc.has("recepcao") && !acc.has("gestao")) return deny(res, "Só a recepção ou a gestão abre a TV.");
-    const k = tvChaveDe(db, clinic.id);
+    const k = await tvChaveDe(db, clinic.id);
     return res.json({ slug: clinic.slug, key: k, path: `/tv/${clinic.slug}?k=${encodeURIComponent(k)}` });
   });
 
@@ -802,7 +802,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     return res.json({ anexos: rows.map((a) => ({ ...formatAnexo(a), mine: a.created_by_user === req.user.id })) });
   });
 
-  router.post("/anexos", (req, res) => {
+  router.post("/anexos", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são feitos pela equipe clínica.");
     const body = req.body || {};
     const patient = db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(String(body.patientId || ""), req.clinic.id);
@@ -826,7 +826,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       INSERT INTO anexos (id, clinic_id, patient_id, appointment_id, title, file_name, file_path, file_mime, size_bytes, created_by_user, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso());
-    audit(db, req, "patient.file_attached", { meta: { patientId: patient.id, anexoId: id } });
+    await audit(db, req, "patient.file_attached", { meta: { patientId: patient.id, anexoId: id } });
     const row = db.prepare("SELECT * FROM anexos WHERE id = ?").get(id);
     return res.status(201).json({ anexo: { ...formatAnexo(row), mine: true } });
   });
@@ -841,7 +841,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     return sendPatientFile(res, fp, a.file_mime, a.file_name);
   });
 
-  router.delete("/anexos/:id", (req, res) => {
+  router.delete("/anexos/:id", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res);
     const a = getAnexo(req);
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
@@ -849,7 +849,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     db.prepare("DELETE FROM anexos WHERE id = ?").run(a.id);
     const fp = path.resolve(a.file_path);
     if (fp.startsWith(path.resolve(anexosRoot) + path.sep)) fs.rmSync(fp, { force: true });
-    audit(db, req, "patient.file_removed", { meta: { patientId: a.patient_id, anexoId: a.id } });
+    await audit(db, req, "patient.file_removed", { meta: { patientId: a.patient_id, anexoId: a.id } });
     return res.json({ ok: true });
   });
 
@@ -900,7 +900,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    * - vazio ou "new": cria o profissional na hora, com o nome da pessoa, e ele já aparece na agenda e no site.
    * Devolve { id, created } ou { error }.
    */
-  function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null }) {
+  async function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null }) {
     const wanted = String(professionalId || "").trim();
     if (wanted && wanted !== "new") {
       const prof = db.prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?").get(wanted, req.clinic.id);
@@ -924,7 +924,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       String(registry || "").trim().slice(0, 80),
       nowIso(),
     );
-    audit(db, req, "professional.created_with_staff", { meta: { professionalId: id, userId } });
+    await audit(db, req, "professional.created_with_staff", { meta: { professionalId: id, userId } });
     return { id, created: true };
   }
 
@@ -959,7 +959,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     });
   });
 
-  router.put("/acessos/:userId", (req, res) => {
+  router.put("/acessos/:userId", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão muda acessos.");
     const m = db.prepare("SELECT role, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?").get(req.params.userId, req.clinic.id);
     if (!m) return res.status(404).json({ error: "Pessoa não encontrada na equipe.", code: "NOT_FOUND" });
@@ -974,20 +974,20 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     let professionalCreated = false;
     if (list.includes("profissional")) {
       const nome = db.prepare("SELECT name FROM users WHERE id = ?").get(req.params.userId)?.name;
-      const out = ligarProfissional(req, { ...(req.body || {}), userId: req.params.userId, name: nome, keepId: m.professional_id });
+      const out = await ligarProfissional(req, { ...(req.body || {}), userId: req.params.userId, name: nome, keepId: m.professional_id });
       if (out.error) return res.status(400).json({ error: out.error, code: out.code });
       professionalId = out.id;
       professionalCreated = out.created;
     } else if (req.body?.professionalId) {
       // Sem Consultório o vínculo é opcional (ex.: dono que também aparece na agenda).
-      const out = ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId });
+      const out = await ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId });
       if (out.error) return res.status(400).json({ error: out.error, code: out.code });
       professionalId = out.id;
     }
     // Atendente passa a ser so um nome antigo para "recepcao"; o papel fica coerente com a gestao.
     const role = m.role === "owner" ? "owner" : list.includes("gestao") ? "admin" : "atendente";
     db.prepare("UPDATE clinic_members SET accesses = ?, professional_id = ?, role = ? WHERE user_id = ? AND clinic_id = ?").run(list.join(","), professionalId, role, req.params.userId, req.clinic.id);
-    audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: list } });
+    await audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: list } });
     return res.json({ ok: true, accesses: list, professionalId, professionalCreated, role });
   });
 
@@ -1008,7 +1008,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   const senhaOk = (s) => typeof s === "string" && s.length >= SENHA_MIN && s.length <= 256;
 
   // Cadastrar funcionário: nome, e-mail, senha inicial e equipes.
-  router.post("/acessos", (req, res) => {
+  router.post("/acessos", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão cadastra funcionários.");
     const name = String(req.body?.name || "").trim().slice(0, 120);
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
@@ -1036,7 +1036,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       if (!list.includes("profissional") && req.body.professionalId === "new") {
         return res.status(400).json({ error: "Só quem é do Consultório ganha cadastro novo na agenda.", code: "INVALID_PROFESSIONAL" });
       }
-      const out = ligarProfissional(req, { ...(req.body || {}), name });
+      const out = await ligarProfissional(req, { ...(req.body || {}), name });
       if (out.error) return res.status(400).json({ error: out.error, code: out.code });
       professionalId = out.id;
       professionalCreated = out.created;
@@ -1054,12 +1054,12 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       INSERT INTO clinic_members (user_id, clinic_id, role, accesses, professional_id, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(user.id, req.clinic.id, role, list.join(","), professionalId, nowIso());
-    audit(db, req, "staff.created", { meta: { userId: user.id, accesses: list } });
+    await audit(db, req, "staff.created", { meta: { userId: user.id, accesses: list } });
     return res.status(201).json({ ok: true, id: user.id, professionalId, professionalCreated });
   });
 
   // Trocar a senha de um funcionário. Derruba as sessões abertas dele.
-  router.put("/acessos/:userId/senha", (req, res) => {
+  router.put("/acessos/:userId/senha", async (req, res) => {
     const m = podeMexer(req, res, req.params.userId);
     if (!m) return;
     if (!senhaOk(req.body?.password)) return res.status(400).json({ error: `A senha precisa de pelo menos ${SENHA_MIN} caracteres.`, code: "WEAK_PASSWORD" });
@@ -1068,12 +1068,12 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (outras > 0) return deny(res, "Essa pessoa também trabalha em outra clínica. Só ela pode trocar a própria senha.");
     db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(req.body.password), req.params.userId);
     db.prepare("DELETE FROM sessions WHERE user_id = ?").run(req.params.userId);
-    audit(db, req, "staff.password_reset", { meta: { userId: req.params.userId } });
+    await audit(db, req, "staff.password_reset", { meta: { userId: req.params.userId } });
     return res.json({ ok: true });
   });
 
   // Apagar funcionário: sai desta clínica e é desconectado. Se não trabalha em outra, a conta é desativada.
-  router.delete("/acessos/:userId", (req, res) => {
+  router.delete("/acessos/:userId", async (req, res) => {
     const m = podeMexer(req, res, req.params.userId);
     if (!m) return;
     const uid = req.params.userId;
@@ -1085,7 +1085,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const outras = db.prepare("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?").get(uid).n;
     if (!outras) db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(uid);
     db.prepare("DELETE FROM sessions WHERE user_id = ?").run(uid);
-    audit(db, req, "staff.removed", { meta: { userId: uid, deactivated: !outras } });
+    await audit(db, req, "staff.removed", { meta: { userId: uid, deactivated: !outras } });
     return res.json({ ok: true, deactivated: !outras });
   });
 

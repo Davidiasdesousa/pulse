@@ -133,14 +133,14 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     res.json(teamFor(req));
   });
 
-  router.put("/team/settings", (req, res) => {
+  router.put("/team/settings", async (req, res) => {
     if (!requireManager(req, res)) return;
     const out = team.saveSettings(req.clinic.id, req.body || {});
-    audit(db, req, "team.settings_saved", { meta: { autoAssign: out.autoAssign, signature: out.signature } });
+    await audit(db, req, "team.settings_saved", { meta: { autoAssign: out.autoAssign, signature: out.signature } });
     res.json(out);
   });
 
-  router.post("/team/members", (req, res) => {
+  router.post("/team/members", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       const role = req.body?.role === "admin" ? "admin" : "atendente";
@@ -149,14 +149,14 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
         return res.status(403).json({ error: "Só o dono da clínica cria alguém da gestão.", code: "OWNER_ONLY" });
       }
       const user = team.addMember(req.clinic.id, { ...(req.body || {}), role });
-      audit(db, req, "team.member_added", { meta: { userId: user.id, role } });
+      await audit(db, req, "team.member_added", { meta: { userId: user.id, role } });
       res.status(201).json(teamFor(req));
     } catch (err) {
       sendError(res, err, "Não foi possível adicionar.");
     }
   });
 
-  router.delete("/team/members/:userId", (req, res) => {
+  router.delete("/team/members/:userId", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       const alvo = db.prepare("SELECT role FROM clinic_members WHERE clinic_id = ? AND user_id = ?").get(req.clinic.id, String(req.params.userId));
@@ -164,7 +164,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
         return res.status(403).json({ error: "Só o dono da clínica tira alguém da gestão.", code: "OWNER_ONLY" });
       }
       team.removeMember(req.clinic.id, String(req.params.userId), req.user.id);
-      audit(db, req, "team.member_removed", { meta: { userId: req.params.userId } });
+      await audit(db, req, "team.member_removed", { meta: { userId: req.params.userId } });
       res.json(teamFor(req));
     } catch (err) {
       sendError(res, err, "Não foi possível remover.");
@@ -203,33 +203,33 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 
   // ---------------- Agentes de IA ----------------
 
-  router.post("/agents", (req, res) => {
+  router.post("/agents", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       const agent = ai.saveAgent(req.clinic.id, { ...(req.body || {}), id: undefined });
-      audit(db, req, "ai.agent_created", { meta: { agentId: agent.id } });
+      await audit(db, req, "ai.agent_created", { meta: { agentId: agent.id } });
       res.status(201).json(teamFor(req));
     } catch (err) {
       sendError(res, err, "Não foi possível salvar o agente.");
     }
   });
 
-  router.put("/agents/:agentId", (req, res) => {
+  router.put("/agents/:agentId", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       ai.saveAgent(req.clinic.id, { ...(req.body || {}), id: String(req.params.agentId) });
-      audit(db, req, "ai.agent_saved", { meta: { agentId: req.params.agentId } });
+      await audit(db, req, "ai.agent_saved", { meta: { agentId: req.params.agentId } });
       res.json(teamFor(req));
     } catch (err) {
       sendError(res, err, "Não foi possível salvar o agente.");
     }
   });
 
-  router.delete("/agents/:agentId", (req, res) => {
+  router.delete("/agents/:agentId", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       ai.deleteAgent(req.clinic.id, String(req.params.agentId));
-      audit(db, req, "ai.agent_deleted", { meta: { agentId: req.params.agentId } });
+      await audit(db, req, "ai.agent_deleted", { meta: { agentId: req.params.agentId } });
       res.json(teamFor(req));
     } catch (err) {
       sendError(res, err, "Não foi possível excluir o agente.");
@@ -242,7 +242,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 
   // ---------------- IA ----------------
 
-  router.get("/ai", (req, res) => {
+  router.get("/ai", async (req, res) => {
     if (!requireManager(req, res)) return;
     ai.rememberPublicBaseUrl(req.clinic.id, baseOrigin(req));
     res.json({
@@ -250,33 +250,33 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       settings: ai.getSettings(req.clinic.id),
       repliesToday: ai.repliesToday(req.clinic.id),
       agents: ai.listAgents(req.clinic.id),
-      gastos: ai.gastos(req.clinic.id),
+      gastos: await ai.gastos(req.clinic.id),
       modeloPadrao: ai.getProviderModel(req.clinic.id),
       catalogo: ai.catalogo(req.clinic.id),
     });
   });
 
   /** Gasto com IA (Financeiro). */
-  router.get("/ai/gastos", (req, res) => {
+  router.get("/ai/gastos", async (req, res) => {
     if (!requireManager(req, res)) return;
-    res.json(ai.gastos(req.clinic.id));
+    res.json(await ai.gastos(req.clinic.id));
   });
 
-  router.put("/ai/provider", (req, res) => {
+  router.put("/ai/provider", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       const out = ai.saveProviderConfig(req.clinic.id, req.body || {});
-      audit(db, req, "ai.provider_saved", { meta: { provider: out.provider } });
+      await audit(db, req, "ai.provider_saved", { meta: { provider: out.provider } });
       res.json(out);
     } catch (err) {
       sendError(res, err);
     }
   });
 
-  router.put("/ai/settings", (req, res) => {
+  router.put("/ai/settings", async (req, res) => {
     if (!requireManager(req, res)) return;
     const out = ai.saveSettings(req.clinic.id, { ...(req.body || {}), publicBaseUrl: baseOrigin(req) });
-    audit(db, req, "ai.settings_saved", { meta: { autoReply: out.autoReply } });
+    await audit(db, req, "ai.settings_saved", { meta: { autoReply: out.autoReply } });
     res.json(out);
   });
 
@@ -297,12 +297,12 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     });
   });
 
-  router.put("/config", (req, res) => {
+  router.put("/config", async (req, res) => {
     if (!requireManager(req, res)) return;
     try {
       const provider = String(req.body?.provider || "");
       const out = wa.saveConfig(req.clinic.id, provider, req.body?.fields || {});
-      audit(db, req, "whatsapp.config_saved", { meta: { provider } });
+      await audit(db, req, "whatsapp.config_saved", { meta: { provider } });
       res.json(out);
     } catch (err) {
       sendError(res, err);
@@ -315,7 +315,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       const provider = String(req.body?.provider || "");
       if (provider !== "baileys") await wa.disconnect(req.clinic.id);
       wa.setActiveProvider(req.clinic.id, provider);
-      audit(db, req, "whatsapp.provider_changed", { meta: { provider } });
+      await audit(db, req, "whatsapp.provider_changed", { meta: { provider } });
       res.json(wa.getStatus(req.clinic.id));
     } catch (err) {
       sendError(res, err);
@@ -326,7 +326,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     if (!requireManager(req, res)) return;
     wa.setActiveProvider(req.clinic.id, "baileys");
     await wa.connect(req.clinic.id);
-    audit(db, req, "whatsapp.connect");
+    await audit(db, req, "whatsapp.connect");
     res.json(wa.getStatus(req.clinic.id));
   });
 
@@ -334,14 +334,14 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     if (!requireManager(req, res)) return;
     const wipe = Boolean(req.body?.wipe);
     await wa.disconnect(req.clinic.id, { wipe });
-    audit(db, req, "whatsapp.disconnect", { meta: { wipe } });
+    await audit(db, req, "whatsapp.disconnect", { meta: { wipe } });
     res.json(wa.getStatus(req.clinic.id));
   });
 
-  router.post("/webhook-token/rotate", (req, res) => {
+  router.post("/webhook-token/rotate", async (req, res) => {
     if (!requireManager(req, res)) return;
     wa.rotateWebhookToken(req.clinic.id);
-    audit(db, req, "whatsapp.webhook_token_rotated");
+    await audit(db, req, "whatsapp.webhook_token_rotated");
     res.json({ ok: true });
   });
 
@@ -514,7 +514,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     }
   });
 
-  router.post("/conversations/:id/assign", (req, res) => {
+  router.post("/conversations/:id/assign", async (req, res) => {
     const contact = getContact(req);
     if (!contact) return notFound(res);
     try {
@@ -527,7 +527,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       // Uma pessoa assumiu: a IA sai de cena nesta conversa.
       if (opts.userId) team.pauseAi(req.clinic.id, contact.id);
       if (body.note) team.addNote(req.clinic.id, contact.id, req.user, String(body.note));
-      audit(db, req, "conversation.assigned", { meta: { contactId: contact.id, userId: opts.userId, departmentId: opts.departmentId, agentId: opts.agentId } });
+      await audit(db, req, "conversation.assigned", { meta: { contactId: contact.id, userId: opts.userId, departmentId: opts.departmentId, agentId: opts.agentId } });
       // Mandou para um setor que nao e o seu: a conversa sai da sua lista.
       res.json({ conversation: formatContact(fullContact(contact.id)), visible: Boolean(getContact(req, contact.id)) });
     } catch (err) {
@@ -578,7 +578,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     res.json({ text: out.text, handoff: out.handoff });
   });
 
-  router.post("/conversations/:id/ai", (req, res) => {
+  router.post("/conversations/:id/ai", async (req, res) => {
     const contact = getContact(req);
     if (!contact) return notFound(res);
     if (req.body?.paused) {
@@ -586,7 +586,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     } else {
       ai.resume(req.clinic.id, contact.id);
     }
-    audit(db, req, req.body?.paused ? "ai.paused" : "ai.resumed");
+    await audit(db, req, req.body?.paused ? "ai.paused" : "ai.resumed");
     res.json({ conversation: formatContact(fullContact(contact.id)) });
   });
 
@@ -643,7 +643,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
             notes: "Enviado pela conversa do Bio Leitura",
           })
         : null;
-      audit(db, req, "recovery.sent", { meta: { patientId: patient.id, queueType: body.queueType, sent } });
+      await audit(db, req, "recovery.sent", { meta: { patientId: patient.id, queueType: body.queueType, sent } });
       res.status(sent ? 201 : 502).json({
         conversationId: contact.id,
         message: formatMessage(msg),
@@ -682,7 +682,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
         author: req.user.name,
         meta: { pix: { amountCents, txid: pix.txid, payload: pix.payload, description } },
       });
-      audit(db, req, "whatsapp.pix_sent", { meta: { amountCents } });
+      await audit(db, req, "whatsapp.pix_sent", { meta: { amountCents } });
       res.status(201).json({ message: formatMessage(msg) });
     } catch (err) {
       sendError(res, err, "Não foi possível gerar o Pix.");

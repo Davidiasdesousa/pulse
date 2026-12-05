@@ -543,7 +543,7 @@ export function createGestaoRouter(db) {
     };
   };
   router.get("/me/perfil", (req, res) => res.json(perfilOf(req)));
-  router.put("/me/perfil", (req, res) => {
+  router.put("/me/perfil", async (req, res) => {
     const b = req.body || {};
     const name = String(b.name ?? "").trim().slice(0, 120);
     if (b.name !== undefined && name.length < 3) return res.status(400).json({ error: "Escreva o nome completo.", code: "INVALID_NAME" });
@@ -566,7 +566,7 @@ export function createGestaoRouter(db) {
         );
       }
     }
-    audit(db, req, "me.profile_updated", { meta: { professionalId: req.professionalId || null } });
+    await audit(db, req, "me.profile_updated", { meta: { professionalId: req.professionalId || null } });
     return res.json(perfilOf(req));
   });
 
@@ -640,7 +640,7 @@ export function createGestaoRouter(db) {
 
   router.post(
     "/contracts",
-    handle((req, res) => {
+    handle(async (req, res) => {
       soPacienteSeRecepcao(req);
       const data = readBody(db, req.clinic, req.body || {}, null);
       const id = makeId("ct");
@@ -654,7 +654,7 @@ export function createGestaoRouter(db) {
         data.client_contact, data.client_email, data.client_phone, data.items_json, data.total_cents, data.installments, data.first_due_date, data.method,
         data.monthly_cap_cents, data.billing_day, data.starts_on, data.ends_on, data.terms, data.notes, now, now,
       );
-      audit(db, req, "contract.created", { meta: { contractId: id, kind: data.kind } });
+      await audit(db, req, "contract.created", { meta: { contractId: id, kind: data.kind } });
       const c = db.prepare("SELECT * FROM contracts WHERE id = ?").get(id);
       return res.status(201).json({ contract: formatContract(db, c, { detail: true }) });
     }),
@@ -662,7 +662,7 @@ export function createGestaoRouter(db) {
 
   router.put(
     "/contracts/:id",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const current = getContract(req);
       if (current.status === "cancelado" || current.status === "encerrado") throw fail(409, "Contrato encerrado ou cancelado não muda mais.", "CONTRACT_CLOSED");
       const data = readBody(db, req.clinic, req.body || {}, current);
@@ -680,14 +680,14 @@ export function createGestaoRouter(db) {
         data.items_json, data.total_cents, data.installments, data.first_due_date, data.method, data.monthly_cap_cents, data.billing_day, data.starts_on, data.ends_on,
         data.terms, data.notes, new Date().toISOString(), current.id,
       );
-      audit(db, req, "contract.updated", { meta: { contractId: current.id } });
+      await audit(db, req, "contract.updated", { meta: { contractId: current.id } });
       return res.json({ contract: formatContract(db, getContract(req), { detail: true }) });
     }),
   );
 
   router.post(
     "/contracts/:id/status",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const c = getContract(req);
       const next = clip(req.body?.status, 20);
       if (!STATUSES.has(next) || next === "rascunho") throw fail(400, "Situação inválida.", "INVALID_STATUS");
@@ -708,18 +708,18 @@ export function createGestaoRouter(db) {
         db.exec("ROLLBACK");
         throw err;
       }
-      audit(db, req, `contract.${next}`, { meta: { contractId: c.id, installments: created, cancelledInstallments } });
+      await audit(db, req, `contract.${next}`, { meta: { contractId: c.id, installments: created, cancelledInstallments } });
       return res.json({ contract: formatContract(db, getContract(req), { detail: true }), installmentsCreated: created, installmentsCancelled: cancelledInstallments });
     }),
   );
 
   router.delete(
     "/contracts/:id",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const c = getContract(req);
       if (c.status !== "rascunho") throw fail(409, "Só rascunho pode ser apagado. Contrato ativo se cancela.", "CONTRACT_NOT_DRAFT");
       db.prepare("DELETE FROM contracts WHERE id = ?").run(c.id);
-      audit(db, req, "contract.deleted", { meta: { contractId: c.id } });
+      await audit(db, req, "contract.deleted", { meta: { contractId: c.id } });
       return res.json({ ok: true });
     }),
   );
@@ -751,7 +751,7 @@ export function createGestaoRouter(db) {
       const texto = `Olá${patient?.name ? `, ${patient.name.split(" ")[0]}` : ""}! Segue o Pix da ${t.description.split(" · ")[0].toLowerCase()} do seu contrato na ${clinic.name}: ${valor}${venc ? `, vence em ${venc}` : ""}.\n\nPix copia e cola:\n${pix.payload}`;
       const digits = String(patient?.phone || c.client_phone || "").replace(/\D/g, "");
       const phone = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
-      audit(db, req, "contract.installment_pix", { meta: { contractId: c.id, transactionId: t.id } });
+      await audit(db, req, "contract.installment_pix", { meta: { contractId: c.id, transactionId: t.id } });
       return res.json({ payload: pix.payload, qrDataUrl: pix.qrDataUrl, amountCents: t.amount_cents, whatsappUrl: phone ? `https://wa.me/${phone}?text=${encodeURIComponent(texto)}` : "", message: texto });
     }),
   );
@@ -759,14 +759,14 @@ export function createGestaoRouter(db) {
   /** Recebi: marca a parcela como paga (dinheiro, cartão ou Pix que caiu). */
   router.post(
     "/contracts/:id/parcelas/:txId/recebido",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const c = getContract(req);
       const t = db.prepare("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?").get(req.params.txId, c.id, req.clinic.id);
       if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
       if (t.status !== "pending") throw fail(409, "Essa parcela não está a receber.", "NOT_PENDING");
       const metodo = ["pix", "dinheiro", "cartao_credito", "cartao_debito", "transferencia"].includes(String(req.body?.method)) ? String(req.body.method) : t.method || "pix";
       db.prepare("UPDATE transactions SET status = 'paid', method = ?, paid_at = ? WHERE id = ?").run(metodo, new Date().toISOString(), t.id);
-      audit(db, req, "contract.installment_paid", { meta: { contractId: c.id, transactionId: t.id, method: metodo } });
+      await audit(db, req, "contract.installment_paid", { meta: { contractId: c.id, transactionId: t.id, method: metodo } });
       return res.json({ contract: formatContract(db, getContract(req), { detail: true }) });
     }),
   );
@@ -774,7 +774,7 @@ export function createGestaoRouter(db) {
   /** Convênio: lança no Financeiro a cobrança do mês (o que foi atendido, até o teto). */
   router.post(
     "/contracts/:id/bill",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const c = getContract(req);
       if (c.kind !== "convenio") throw fail(400, "Só contrato de convênio tem cobrança do mês.", "NOT_CONVENIO");
       if (c.status !== "ativo" && c.status !== "encerrado") throw fail(409, "Ative o contrato antes de cobrar.", "CONTRACT_NOT_ACTIVE");
@@ -789,7 +789,7 @@ export function createGestaoRouter(db) {
         INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
         VALUES (?, ?, ?, 'income', 'convenio', ?, ?, 'transferencia', 'pending', ?, ?)
       `).run(id, req.clinic.id, c.id, `${c.client_name} · produção de ${monthLabel(month)} (${p.completed} atend.)`, p.billableCents, due, new Date().toISOString());
-      audit(db, req, "contract.billed", { meta: { contractId: c.id, month, amountCents: p.billableCents } });
+      await audit(db, req, "contract.billed", { meta: { contractId: c.id, month, amountCents: p.billableCents } });
       return res.status(201).json({ contract: formatContract(db, c, { month, detail: true }), transactionId: id, amountCents: p.billableCents, dueDate: due, label: brl(p.billableCents) });
     }),
   );

@@ -87,12 +87,12 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
   const logId = makeId("wlog");
 
   try {
-    db.prepare(`
+    await db.run(`
       INSERT INTO webhook_logs (
         id, webhook_id, clinic_id, event, status_code, ok, duration_ms,
         request_body, response_body, error_message, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `, [
       logId,
       webhook.id,
       webhook.clinic_id,
@@ -104,7 +104,7 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
       responseBody,
       errorMessage.slice(0, 500),
       timestamp,
-    );
+    ]);
   } catch {
     // Nunca quebra fluxo principal por erro de log de webhook
   }
@@ -123,15 +123,22 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
 /**
  * Dispara todos os webhooks ativos da clinica inscritos no evento (assincrono, sem bloquear resposta).
  */
-export function dispatchWebhookEvent(db, clinicId, event, payload) {
-  if (!db || !clinicId || !event) return Promise.resolve([]);
+export async function dispatchWebhookEvent(db, clinicId, event, payload) {
+  // Nunca rejeita: varios chamadores disparam sem esperar (fire-and-forget) e nao ha onde tratar o erro.
+  try {
+    return await dispatchWebhookEventInterno(db, clinicId, event, payload);
+  } catch {
+    return [];
+  }
+}
+
+async function dispatchWebhookEventInterno(db, clinicId, event, payload) {
+  if (!db || !clinicId || !event) return [];
   let hooks = [];
   try {
-    hooks = db
-      .prepare("SELECT * FROM webhooks WHERE clinic_id = ? AND active = 1")
-      .all(clinicId);
+    hooks = await db.all("SELECT * FROM webhooks WHERE clinic_id = ? AND active = 1", [clinicId]);
   } catch {
-    return Promise.resolve([]);
+    return [];
   }
 
   const matching = hooks.filter((hook) => {
@@ -139,9 +146,9 @@ export function dispatchWebhookEvent(db, clinicId, event, payload) {
     return Array.isArray(events) && (events.includes("*") || events.includes(event));
   });
 
-  if (matching.length === 0) return Promise.resolve([]);
+  if (matching.length === 0) return [];
 
-  return Promise.all(
+  return await Promise.all(
     matching.map((hook) =>
       deliverWebhook(db, hook, event, payload).catch(() => null),
     ),

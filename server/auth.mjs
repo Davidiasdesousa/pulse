@@ -326,9 +326,9 @@ export function isAllowedByAccess(req) {
   return false;
 }
 
-function roleGuard(db, req, res, next) {
+async function roleGuard(db, req, res, next) {
   if (!isAllowedByAccess(req)) {
-    audit(db, req, "access.denied_role", { meta: { accesses: [...(req.clinicAccesses || [])] }, status: 403 });
+    await audit(db, req, "access.denied_role", { meta: { accesses: [...(req.clinicAccesses || [])] }, status: 403 });
     return res.status(403).json({ error: "Seu acesso nesta clínica não inclui esta área.", code: "ROLE_FORBIDDEN" });
   }
   return next();
@@ -366,7 +366,7 @@ function applyVerComo(db, req) {
 }
 
 export function createActiveClinicMiddleware(db) {
-  return function activeClinic(req, res, next) {
+  return async function activeClinic(req, res, next) {
     if (req.clinic) return roleGuard(db, req, res, next);
     const result = resolveClinicForUser(db, req);
     if (result.clinic) {
@@ -380,7 +380,7 @@ export function createActiveClinicMiddleware(db) {
       return roleGuard(db, req, res, next);
     }
     if (result.error === 403) {
-      audit(db, req, "access.denied_clinic", {
+      await audit(db, req, "access.denied_clinic", {
         meta: { requested: String(req.headers?.["x-clinic-id"] || req.query?.clinicId || "").slice(0, 80) },
         status: 403,
       });
@@ -400,9 +400,9 @@ export function createActiveClinicMiddleware(db) {
 // Sessoes
 // ---------------------------------------------------------------------------
 
-export function createSession(db, userId, req) {
+export async function createSession(db, userId, req) {
   // Quem entra é da equipe: o endereço por onde entrou vira o dos links que vão para o paciente.
-  if (req) lembrarOrigem(db, req);
+  if (req) await lembrarOrigem(db, req);
   const rawToken = makeToken(32);
   const tokenHash = hashSecret(rawToken);
   const now = new Date();
@@ -709,7 +709,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     });
   });
 
-  router.post("/setup", (req, res) => {
+  router.post("/setup", async (req, res) => {
     const ip = getClientIp(req);
     const gate = ipLimiter.check(`setup:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
@@ -724,7 +724,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
     if (!checkSetupToken(req.body?.setupToken)) {
       ipLimiter.hit(`setup:${ip}`);
-      audit(db, req, "auth.setup_denied", { status: 403 });
+      await audit(db, req, "auth.setup_denied", { status: 403 });
       return res.status(403).json({
         error: "Codigo de instalacao invalido. Ele aparece no log do servidor ao iniciar.",
         code: "INVALID_SETUP_TOKEN",
@@ -760,9 +760,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     // O dono da instalacao assume as clinicas que ja existem nela.
     for (const c of db.prepare("SELECT id FROM clinics").all()) addClinicMember(db, userId, c.id, "owner");
 
-    const { rawToken } = createSession(db, userId, req);
+    const { rawToken } = await createSession(db, userId, req);
     setSessionCookie(req, res, rawToken);
-    audit(db, req, "auth.setup", { userId, status: 201 });
+    await audit(db, req, "auth.setup", { userId, status: 201 });
 
     const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
     return res.status(201).json(authPayload(userRow));
@@ -779,7 +779,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!ipGate.allowed) return tooMany(res, ipGate.retryAfterSec);
     const accountGate = accountLimiter.check(accountKey);
     if (!accountGate.allowed) {
-      audit(db, req, "auth.login_locked", { status: 429, meta: { email } });
+      await audit(db, req, "auth.login_locked", { status: 429, meta: { email } });
       return tooMany(
         res,
         accountGate.retryAfterSec,
@@ -805,7 +805,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!userRow || !ok) {
       ipLimiter.hit(ipKey);
       accountLimiter.hit(accountKey);
-      audit(db, req, "auth.login_failed", { userId: userRow?.id || null, status: 401, meta: { email } });
+      await audit(db, req, "auth.login_failed", { userId: userRow?.id || null, status: 401, meta: { email } });
       return res.status(401).json({
         error: "E-mail ou senha incorretos.",
         code: "INVALID_CREDENTIALS",
@@ -817,13 +817,13 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), userRow.id);
     }
 
-    const { rawToken } = createSession(db, userRow.id, req);
+    const { rawToken } = await createSession(db, userRow.id, req);
     setSessionCookie(req, res, rawToken);
-    audit(db, req, "auth.login", { userId: userRow.id, status: 200 });
+    await audit(db, req, "auth.login", { userId: userRow.id, status: 200 });
     return res.json(authPayload(userRow));
   });
 
-  router.post("/demo-login", (req, res) => {
+  router.post("/demo-login", async (req, res) => {
     if (!isDemoEnabled()) {
       return res.status(403).json({
         error: "O acesso rapido de demonstracao esta desativado neste ambiente.",
@@ -861,9 +861,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     } catch {
       /* a demo abre mesmo sem o dia montado */
     }
-    const { rawToken } = createSession(db, demoUser.id, req);
+    const { rawToken } = await createSession(db, demoUser.id, req);
     setSessionCookie(req, res, rawToken);
-    audit(db, req, "auth.demo_login", { userId: demoUser.id, status: 200 });
+    await audit(db, req, "auth.demo_login", { userId: demoUser.id, status: 200 });
     return res.json(authPayload(demoUser));
   });
 
@@ -881,7 +881,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(session.user.id);
     if (!row || !(await verifyPasswordAsync(current, row.password_hash))) {
       accountLimiter.hit(accountKey);
-      audit(db, req, "auth.password_change_failed", { userId: session.user.id, status: 401 });
+      await audit(db, req, "auth.password_change_failed", { userId: session.user.id, status: 401 });
       return res.status(401).json({ error: "Senha atual incorreta.", code: "INVALID_CREDENTIALS" });
     }
     if (next.length < MIN_PASSWORD_LENGTH || next.length > 256) {
@@ -893,27 +893,27 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(next), row.id);
     // Troca de senha derruba todas as outras sessoes (ex.: celular roubado).
     db.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").run(row.id, session.sessionId);
-    audit(db, req, "auth.password_changed", { userId: row.id, status: 200 });
+    await audit(db, req, "auth.password_changed", { userId: row.id, status: 200 });
     return res.json({ ok: true });
   });
 
-  router.post("/logout", (req, res) => {
+  router.post("/logout", async (req, res) => {
     const cookies = parseCookies(req);
     const rawToken = cookies[SESSION_COOKIE_NAME];
     if (rawToken) {
       const session = getSessionUser(db, req);
       db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashSecret(rawToken));
-      if (session) audit(db, req, "auth.logout", { userId: session.user.id, status: 200 });
+      if (session) await audit(db, req, "auth.logout", { userId: session.user.id, status: 200 });
     }
     clearSessionCookie(req, res);
     return res.json({ ok: true, authenticated: false });
   });
 
-  router.post("/logout-all", (req, res) => {
+  router.post("/logout-all", async (req, res) => {
     const session = getSessionUser(db, req);
     if (session) {
       const removed = db.prepare("DELETE FROM sessions WHERE user_id = ?").run(session.user.id);
-      audit(db, req, "auth.logout_all", {
+      await audit(db, req, "auth.logout_all", {
         userId: session.user.id,
         status: 200,
         meta: { sessions: Number(removed?.changes || 0) },

@@ -801,7 +801,7 @@ export function createPublicRouter(db) {
         throw txErr;
       }
 
-      const baseUrl = origemPublica(db);
+      const baseUrl = await origemPublica(db);
       const confirmUrl = `/confirmar/${confirmToken}`;
       const triageUrl = `/triagem/${triageToken}`;
       const icsUrl = `/api/public/appointment/${confirmToken}/ics`;
@@ -811,7 +811,7 @@ export function createPublicRouter(db) {
       const whatsappUrl = buildWhatsAppLink(clinic.whatsapp || clinic.phone, whatsappMsg);
 
       // Disparo assincrono de webhook sem travar a resposta do paciente
-      dispatchWebhookEvent(db, clinic.id, "appointment.created", {
+      void dispatchWebhookEvent(db, clinic.id, "appointment.created", {
         appointment_id: appointmentId,
         clinic_slug: clinic.slug,
         patient_id: patientId,
@@ -1000,7 +1000,7 @@ export function createPublicRouter(db) {
         WHERE id = ?
       `).run(nextStatus, nowIso, nowIso, row.id);
 
-      dispatchWebhookEvent(db, row.clinic_id, "appointment.confirmed", {
+      void dispatchWebhookEvent(db, row.clinic_id, "appointment.confirmed", {
         appointment_id: row.id,
         patient_name: row.patient_name,
         starts_at: row.starts_at,
@@ -1026,7 +1026,7 @@ export function createPublicRouter(db) {
         WHERE id = ?
       `).run(nextDeposit, nextNotes, nowIso, row.id);
 
-      dispatchWebhookEvent(db, row.clinic_id, "pix.reported", {
+      void dispatchWebhookEvent(db, row.clinic_id, "pix.reported", {
         appointment_id: row.id,
         patient_name: row.patient_name,
         deposit_cents: row.deposit_cents,
@@ -1071,7 +1071,7 @@ export function createPublicRouter(db) {
         WHERE id = ?
       `).run(prof.id, check.startsAt, check.endsAt, nowIso, nextNotes, nowIso, row.id);
 
-      dispatchWebhookEvent(db, row.clinic_id, "appointment.rescheduled", {
+      void dispatchWebhookEvent(db, row.clinic_id, "appointment.rescheduled", {
         appointment_id: row.id,
         patient_name: row.patient_name,
         previous_starts_at: row.starts_at,
@@ -1100,7 +1100,7 @@ export function createPublicRouter(db) {
         WHERE id = ?
       `).run(nextNotes, nowIso, row.id);
 
-      dispatchWebhookEvent(db, row.clinic_id, "appointment.cancelled", {
+      void dispatchWebhookEvent(db, row.clinic_id, "appointment.cancelled", {
         appointment_id: row.id,
         patient_name: row.patient_name,
         starts_at: row.starts_at,
@@ -1265,7 +1265,7 @@ export function createPublicRouter(db) {
       throw err;
     }
 
-    dispatchWebhookEvent(db, row.clinic_id, "triage.completed", {
+    void dispatchWebhookEvent(db, row.clinic_id, "triage.completed", {
       appointment_id: row.id,
       patient_id: row.patient_id,
       patient_name: row.patient_name,
@@ -1535,7 +1535,7 @@ export function createPublicRouter(db) {
         throw txErr;
       }
 
-      dispatchWebhookEvent(db, row.clinic_id, "proposal.accepted", {
+      void dispatchWebhookEvent(db, row.clinic_id, "proposal.accepted", {
         proposal_id: row.id,
         title: row.title,
         patient_name: row.patient_name,
@@ -1564,7 +1564,7 @@ export function createPublicRouter(db) {
   });
 
   // Download de calendario RFC 5545 (.ics)
-  router.get("/appointment/:token/ics", (req, res) => {
+  router.get("/appointment/:token/ics", async (req, res) => {
     const token = req.params.token;
     const row =
       loadAppointmentByToken(db, token, "confirm_token") ||
@@ -1574,7 +1574,7 @@ export function createPublicRouter(db) {
       return res.status(404).json({ error: "Consulta nao encontrada.", code: "APPOINTMENT_NOT_FOUND" });
     }
 
-    const baseUrl = origemPublica(db);
+    const baseUrl = await origemPublica(db);
     const title = `${row.title || row.service_name || "Consulta"} — ${row.clinic_name}`;
     const descParts = [
       `Profissional: ${row.professional_name} (${row.professional_role})`,
@@ -1603,13 +1603,13 @@ export function createPublicRouter(db) {
   });
 
   // Painel TV de recepcao ao vivo (chamada atual + fila de espera + proximos)
-  router.get("/tv/:slug", (req, res) => {
+  router.get("/tv/:slug", async (req, res) => {
     const clinic = findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
     // A fila do dia (nome, serviço, horário) é dado pessoal: a TV só abre com o código da clínica.
-    const esperado = Buffer.from(String(tvChaveDe(db, clinic.id) || ""));
+    const esperado = Buffer.from(String((await tvChaveDe(db, clinic.id)) || ""));
     const dado = Buffer.from(String(req.query.k || ""));
     if (!esperado.length || dado.length !== esperado.length || !crypto.timingSafeEqual(dado, esperado)) {
       return res.status(401).json({ error: "Esta TV precisa do link com o código. Abra pelo botão TV do painel e copie o endereço.", code: "TV_KEY_REQUIRED" });

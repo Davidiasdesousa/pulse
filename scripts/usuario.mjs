@@ -32,7 +32,7 @@ if (password.length < 10) {
 }
 
 const db = process.env.PULSO_DB_PATH ? openDatabase(process.env.PULSO_DB_PATH) : getDb();
-backfillClinicMembers(db);
+await backfillClinicMembers(db);
 
 const clinics = onlyClinic
   ? db.prepare("SELECT id FROM clinics WHERE id = ? OR slug = ?").all(onlyClinic, onlyClinic)

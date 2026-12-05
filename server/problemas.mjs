@@ -53,23 +53,24 @@ function push(db, row, entry) {
  * Evolução com CID: abre o problema (ou reabre, se já estava resolvido).
  * Quem chama passa o nome de quem registrou.
  */
-export function touchProblemFromNote(db, { clinicId, patientId, cidCode, cidLabel, by, at }) {
+export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, cidLabel, by, at }) {
   const code = String(cidCode || "").trim().toUpperCase();
   if (!code) return;
-  const row = db.prepare("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1").get(clinicId, patientId, code);
+  const row = await db.one("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1", [clinicId, patientId, code]);
   if (!row) {
-    db.prepare(
+    await db.run(
       `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
-    ).run(makeId("prb"), clinicId, patientId, code, String(cidLabel || code).slice(0, 200), JSON.stringify([{ at, by, action: "aberto", note: "Registrado na evolução" }]), at, at);
+      [makeId("prb"), clinicId, patientId, code, String(cidLabel || code).slice(0, 200), JSON.stringify([{ at, by, action: "aberto", note: "Registrado na evolução" }]), at, at],
+    );
     return;
   }
   if (row.status === "resolvido") {
-    db.prepare("UPDATE patient_problems SET status = 'pendente', resolved_at = NULL, history_json = ?, updated_at = ? WHERE id = ?").run(
+    await db.run("UPDATE patient_problems SET status = 'pendente', resolved_at = NULL, history_json = ?, updated_at = ? WHERE id = ?", [
       push(db, row, { at, by, action: "reaberto", note: "Voltou em nova evolução" }),
       at,
       row.id,
-    );
+    ]);
   }
 }
 
@@ -113,7 +114,7 @@ export function createProblemasRouter(db) {
     return res.json({ problems: list(req) });
   });
 
-  router.post("/patients/:id/problemas", (req, res) => {
+  router.post("/patients/:id/problemas", async (req, res) => {
     if (!patientOf(req)) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
     const label = String(req.body?.label || "").trim().slice(0, 200);
     const cidCode = String(req.body?.cidCode || "").trim().toUpperCase().slice(0, 8);
@@ -123,12 +124,12 @@ export function createProblemasRouter(db) {
       `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
     ).run(makeId("prb"), req.clinic.id, req.params.id, cidCode, label, JSON.stringify([{ at, by: whoIs(req), action: "aberto", note: String(req.body?.note || "").trim().slice(0, 400) }]), at, at);
-    audit(db, req, "patient.problem_opened", { meta: { patientId: req.params.id } });
+    await audit(db, req, "patient.problem_opened", { meta: { patientId: req.params.id } });
     return res.status(201).json({ problems: list(req) });
   });
 
   /** status: resolvido | pendente; ou só uma anotação no histórico. */
-  router.patch("/patients/:id/problemas/:problemId", (req, res) => {
+  router.patch("/patients/:id/problemas/:problemId", async (req, res) => {
     const row = db.prepare("SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?").get(req.params.problemId, req.clinic.id, req.params.id);
     if (!row) return res.status(404).json({ error: "Problema não encontrado.", code: "NOT_FOUND" });
     const status = req.body?.status;
@@ -150,7 +151,7 @@ export function createProblemasRouter(db) {
       at,
       row.id,
     );
-    audit(db, req, `patient.problem_${action}`, { meta: { patientId: req.params.id, problemId: row.id } });
+    await audit(db, req, `patient.problem_${action}`, { meta: { patientId: req.params.id, problemId: row.id } });
     return res.json({ problems: list(req) });
   });
 

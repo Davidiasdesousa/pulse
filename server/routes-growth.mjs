@@ -2096,7 +2096,7 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.post("/agency/clinics", (req, res) => {
+  router.post("/agency/clinics", async (req, res) => {
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 140);
     if (!name) {
@@ -2156,12 +2156,12 @@ export function createGrowthAdminRouter(db) {
     );
 
     addClinicMember(db, req.user.id, id, "owner");
-    audit(db, req, "clinic.create", { clinicId: id, status: 201 });
+    await audit(db, req, "clinic.create", { clinicId: id, status: 201 });
     const created = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(id);
     return res.status(201).json({ clinic: formatClinicFull(created, getBaseOrigin(req)) });
   });
 
-  router.post("/agency/clinics/clone", (req, res) => {
+  router.post("/agency/clinics/clone", async (req, res) => {
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 140);
     if (!name) {
@@ -2468,7 +2468,7 @@ export function createGrowthAdminRouter(db) {
     }
     // Cópia de uma clínica pronta: já nasce configurada, sem o assistente de primeiro acesso.
     db.prepare("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?").run(new Date().toISOString(), newClinicId);
-    audit(db, req, "clinic.clone", { clinicId: newClinicId, status: 201, meta: { from: source.id } });
+    await audit(db, req, "clinic.clone", { clinicId: newClinicId, status: 201, meta: { from: source.id } });
 
     const baseOrigin = getBaseOrigin(req);
     const created = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(newClinicId);
@@ -2495,11 +2495,11 @@ export function createGrowthAdminRouter(db) {
     });
   });
 
-  router.delete("/agency/clinics/:id", (req, res) => {
+  router.delete("/agency/clinics/:id", async (req, res) => {
     const targetId = String(req.params.id || "").trim();
     // Apagar exige ser DONO daquela clinica (antes qualquer usuario logado apagava qualquer uma).
     if (getMembershipRole(db, req.user.id, targetId) !== "owner") {
-      audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
+      await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
     }
     const totalClinics =
@@ -2525,7 +2525,7 @@ export function createGrowthAdminRouter(db) {
       .get(req.user.id, targetId);
     db.prepare("UPDATE users SET default_clinic_id = NULL WHERE default_clinic_id = ?").run(targetId);
     db.prepare("DELETE FROM clinics WHERE id = ?").run(targetId);
-    audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
+    await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
 
     return res.json({
       ok: true,

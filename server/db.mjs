@@ -548,24 +548,24 @@ function ensureColumn(db, tableName, columnName, columnDef) {
  * (sem nenhum vinculo) passam a ser membros das clinicas que ja existiam, mantendo o
  * comportamento antigo para quem ja usa. Usuarios novos so enxergam clinicas vinculadas.
  */
-export function backfillClinicMembers(db) {
+export async function backfillClinicMembers(db) {
   // So no banco antigo, quando a tabela de vinculos ainda esta vazia. Depois disso, quem
   // fica sem vinculo foi tirado da clinica de proposito e nao pode voltar sozinho.
-  if (db.prepare("SELECT 1 FROM clinic_members LIMIT 1").get()) return 0;
-  const orphans = db
-    .prepare(`
+  if (await db.one("SELECT 1 FROM clinic_members LIMIT 1", [])) return 0;
+  const orphans = await db.all(`
       SELECT u.id, u.role FROM users u
       WHERE u.active = 1 AND NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.user_id = u.id)
-    `)
-    .all();
+    `, []);
   if (!orphans.length) return 0;
-  const clinics = db.prepare("SELECT id FROM clinics").all();
+  const clinics = await db.all("SELECT id FROM clinics", []);
   const nowIso = new Date().toISOString();
-  const insert = db.prepare(
-    "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?)",
-  );
   for (const user of orphans) {
-    for (const clinic of clinics) insert.run(user.id, clinic.id, user.role || "owner", nowIso);
+    for (const clinic of clinics) {
+      await db.run(
+        "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?)",
+        [user.id, clinic.id, user.role || "owner", nowIso],
+      );
+    }
   }
   return orphans.length;
 }

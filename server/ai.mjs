@@ -428,13 +428,13 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     const model = String(modeloDoUso || "").trim() || cfg.model || AI_PROVIDERS[provider].defaultModel;
     const { custos } = getSettings(clinicId);
     const tetoCents = Math.round((Number(custos.tetoMensalReais) || 0) * 100);
-    if (tetoCents > 0 && gastoDoMesCents(db, clinicId, custos.dolar) >= tetoCents) {
+    if (tetoCents > 0 && (await gastoDoMesCents(db, clinicId, custos.dolar)) >= tetoCents) {
       return { ok: false, limite: true, error: "A IA atingiu o teto de gasto do mês. A gestão pode subir o teto em IA da clínica." };
     }
     const r = await chamarProvedor(cfg, provider, model, { system, messages, maxTokens, temperature });
     if (r.ok && (r.inputTokens || r.outputTokens)) {
       try {
-        registrarUso(db, { clinicId, feature, agentId, provider, model, inputTokens: r.inputTokens, outputTokens: r.outputTokens, who, custos });
+        await registrarUso(db, { clinicId, feature, agentId, provider, model, inputTokens: r.inputTokens, outputTokens: r.outputTokens, who, custos });
       } catch (err) {
         log.error?.("[ai] não gravou o uso:", err?.message);
       }
@@ -892,9 +892,9 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
     return text ? { ok: true, text } : { ok: false, error: "A IA não devolveu texto." };
   }
 
-  function gastos(clinicId) {
+  async function gastos(clinicId) {
     const { custos } = getSettings(clinicId);
-    return resumoGastosIa(db, clinicId, { dolar: custos.dolar, tetoCents: Math.round((Number(custos.tetoMensalReais) || 0) * 100) });
+    return await resumoGastosIa(db, clinicId, { dolar: custos.dolar, tetoCents: Math.round((Number(custos.tetoMensalReais) || 0) * 100) });
   }
 
   wa.setHooks({ onInbound, onHumanReply });

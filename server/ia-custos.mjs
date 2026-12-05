@@ -69,13 +69,13 @@ export function precoDoModelo(model, custos = {}) {
   return { in: 0, out: 0, fonte: "sem-preco" };
 }
 
-export function registrarUso(db, { clinicId, feature, agentId = null, provider, model, inputTokens = 0, outputTokens = 0, who = "", custos }) {
+export async function registrarUso(db, { clinicId, feature, agentId = null, provider, model, inputTokens = 0, outputTokens = 0, who = "", custos }) {
   const p = precoDoModelo(model, custos);
   const micros = Math.round(((inputTokens * p.in + outputTokens * p.out) / 1_000_000) * 1_000_000);
-  db.prepare(`
+  await db.run(`
     INSERT INTO ai_usage (id, clinic_id, feature, agent_id, provider, model, input_tokens, output_tokens, cost_usd_micros, who, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
+  `, [
     `aiu_${crypto.randomBytes(8).toString("hex")}`,
     clinicId,
     String(feature || "outro").slice(0, 30),
@@ -87,7 +87,7 @@ export function registrarUso(db, { clinicId, feature, agentId = null, provider, 
     micros,
     String(who || "").slice(0, 80),
     new Date().toISOString(),
-  );
+  ]);
 }
 
 const inicioDoMes = (offset = 0) => {
@@ -98,35 +98,29 @@ const inicioDoMes = (offset = 0) => {
 };
 
 /** Gasto do mês corrente em centavos de real (para o teto). */
-export function gastoDoMesCents(db, clinicId, dolar = DOLAR_PADRAO) {
-  const r = db.prepare("SELECT COALESCE(SUM(cost_usd_micros), 0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ?").get(clinicId, inicioDoMes(0).toISOString());
+export async function gastoDoMesCents(db, clinicId, dolar = DOLAR_PADRAO) {
+  const r = await db.one("SELECT COALESCE(SUM(cost_usd_micros), 0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ?", [clinicId, inicioDoMes(0).toISOString()]);
   return Math.round((r.u / 1_000_000) * dolar * 100);
 }
 
 const NOME_USO = { whatsapp: "Atendimento no WhatsApp", medico: "Assistente do médico", teste: "Testes de conexão" };
 
 /** Resumo para o Financeiro e para a tela de IA. */
-export function resumoGastosIa(db, clinicId, { dolar = DOLAR_PADRAO, tetoCents = 0 } = {}) {
+export async function resumoGastosIa(db, clinicId, { dolar = DOLAR_PADRAO, tetoCents = 0 } = {}) {
   const ini = inicioDoMes(0).toISOString();
   const ant = inicioDoMes(-1).toISOString();
   const brl = (micros) => Math.round((micros / 1_000_000) * dolar * 100);
-  const mes = db
-    .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd_micros),0) AS u, COALESCE(SUM(input_tokens),0) AS ti, COALESCE(SUM(output_tokens),0) AS tout FROM ai_usage WHERE clinic_id = ? AND created_at >= ?")
-    .get(clinicId, ini);
-  const anterior = db.prepare("SELECT COALESCE(SUM(cost_usd_micros),0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? AND created_at < ?").get(clinicId, ant, ini);
-  const porUso = db
-    .prepare("SELECT feature, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY feature ORDER BY u DESC")
-    .all(clinicId, ini)
+  const mes = await db.one("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd_micros),0) AS u, COALESCE(SUM(input_tokens),0) AS ti, COALESCE(SUM(output_tokens),0) AS tout FROM ai_usage WHERE clinic_id = ? AND created_at >= ?", [clinicId, ini]);
+  const anterior = await db.one("SELECT COALESCE(SUM(cost_usd_micros),0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? AND created_at < ?", [clinicId, ant, ini]);
+  const porUso = (await db.all("SELECT feature, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY feature ORDER BY u DESC", [clinicId, ini]))
     .map((r) => ({ id: r.feature, nome: NOME_USO[r.feature] || r.feature, chamadas: r.n, cents: brl(r.u) }));
-  const porModelo = db
-    .prepare("SELECT model, provider, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY model ORDER BY u DESC")
-    .all(clinicId, ini)
+  const porModelo = (await db.all("SELECT model, provider, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY model ORDER BY u DESC", [clinicId, ini]))
     .map((r) => ({ modelo: r.model, provedor: r.provider, chamadas: r.n, cents: brl(r.u) }));
   const meses = [];
   for (let i = -5; i <= 0; i++) {
     const a = inicioDoMes(i).toISOString();
     const b = inicioDoMes(i + 1).toISOString();
-    const r = db.prepare("SELECT COALESCE(SUM(cost_usd_micros),0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? AND created_at < ?").get(clinicId, a, b);
+    const r = await db.one("SELECT COALESCE(SUM(cost_usd_micros),0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? AND created_at < ?", [clinicId, a, b]);
     meses.push({ mes: a.slice(0, 7), cents: brl(r.u) });
   }
   return {
