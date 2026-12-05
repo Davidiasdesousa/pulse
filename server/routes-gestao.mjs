@@ -739,11 +739,15 @@ export function createGestaoRouter(db) {
     "/contracts/:id/parcelas/:txId/recebido",
     handle(async (req, res) => {
       const c = await getContract(req);
-      const t = await db.one("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [req.params.txId, c.id, req.clinic.id]);
-      if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
-      if (t.status !== "pending") throw fail(409, "Essa parcela não está a receber.", "NOT_PENDING");
-      const metodo = ["pix", "dinheiro", "cartao_credito", "cartao_debito", "transferencia"].includes(String(req.body?.method)) ? String(req.body.method) : t.method || "pix";
-      await db.run("UPDATE transactions SET status = 'paid', method = ?, paid_at = ? WHERE id = ?", [metodo, new Date().toISOString(), t.id]);
+      // Leitura do status da parcela + baixa dependente na mesma transação (D20).
+      const { t, metodo } = await db.tx(async (tx) => {
+        const t = await tx.one("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [req.params.txId, c.id, req.clinic.id]);
+        if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
+        if (t.status !== "pending") throw fail(409, "Essa parcela não está a receber.", "NOT_PENDING");
+        const metodo = ["pix", "dinheiro", "cartao_credito", "cartao_debito", "transferencia"].includes(String(req.body?.method)) ? String(req.body.method) : t.method || "pix";
+        await tx.run("UPDATE transactions SET status = 'paid', method = ?, paid_at = ? WHERE id = ?", [metodo, new Date().toISOString(), t.id]);
+        return { t, metodo };
+      });
       await audit(db, req, "contract.installment_paid", { meta: { contractId: c.id, transactionId: t.id, method: metodo } });
       return res.json({ contract: await formatContract(db, await getContract(req), { detail: true }) });
     }),
@@ -758,15 +762,19 @@ export function createGestaoRouter(db) {
       if (c.status !== "ativo" && c.status !== "encerrado") throw fail(409, "Ative o contrato antes de cobrar.", "CONTRACT_NOT_ACTIVE");
       const month = validMonth(req.body?.month);
       if (!month) throw fail(400, "Escolha o mês.", "INVALID_MONTH");
-      const p = await production(db, c, month);
-      if (p.charge) throw fail(409, "A cobrança deste mês já foi lançada.", "ALREADY_BILLED");
-      if (p.billableCents <= 0) throw fail(400, "Nenhum atendimento concluído neste mês para cobrar.", "NOTHING_TO_BILL");
-      const due = `${addMonths(`${month}-01`, 1).slice(0, 7)}-${String(c.billing_day).padStart(2, "0")}`;
       const id = makeId("tx");
-      await db.run(`
-        INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
-        VALUES (?, ?, ?, 'income', 'convenio', ?, ?, 'transferencia', 'pending', ?, ?)
-      `, [id, req.clinic.id, c.id, `${c.client_name} · produção de ${monthLabel(month)} (${p.completed} atend.)`, p.billableCents, due, new Date().toISOString()]);
+      // Leitura da cobrança do mês + lançamento dependente na mesma transação (D20).
+      const { p, due } = await db.tx(async (tx) => {
+        const p = await production(tx, c, month);
+        if (p.charge) throw fail(409, "A cobrança deste mês já foi lançada.", "ALREADY_BILLED");
+        if (p.billableCents <= 0) throw fail(400, "Nenhum atendimento concluído neste mês para cobrar.", "NOTHING_TO_BILL");
+        const due = `${addMonths(`${month}-01`, 1).slice(0, 7)}-${String(c.billing_day).padStart(2, "0")}`;
+        await tx.run(`
+          INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
+          VALUES (?, ?, ?, 'income', 'convenio', ?, ?, 'transferencia', 'pending', ?, ?)
+        `, [id, req.clinic.id, c.id, `${c.client_name} · produção de ${monthLabel(month)} (${p.completed} atend.)`, p.billableCents, due, new Date().toISOString()]);
+        return { p, due };
+      });
       await audit(db, req, "contract.billed", { meta: { contractId: c.id, month, amountCents: p.billableCents } });
       return res.status(201).json({ contract: await formatContract(db, c, { month, detail: true }), transactionId: id, amountCents: p.billableCents, dueDate: due, label: brl(p.billableCents) });
     }),
