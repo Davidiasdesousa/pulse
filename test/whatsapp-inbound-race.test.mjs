@@ -58,12 +58,20 @@ test("mensagens seguidas de um contato novo com agente de triagem: 1 evento 'Ate
   for (let i = 0; i < 4; i++) {
     await wa.handleInbound(clinicId, { phone: "5511900000003", name: "C", text: `oi ${i}`, waId: `tri-${i}` });
   }
-  // Os ouvintes de onInbound nao sao aguardados: espera assentar.
-  await new Promise((ok) => setTimeout(ok, 600));
-  const ev = await db.one(
+  // Os ouvintes de onInbound nao sao aguardados: espera a contagem estabilizar (teto de 3 s).
+  const contarEventos = () => db.one(
     "SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND direction = 'event' AND body LIKE 'Atendida pelo agente%'",
     [clinicId],
   );
+  let ev = await contarEventos();
+  let estavel = 0;
+  const limite = Date.now() + 3000;
+  while (Date.now() < limite && estavel < 4) {
+    await new Promise((ok) => setTimeout(ok, 100));
+    const atual = await contarEventos();
+    estavel = atual.n === ev.n && atual.n >= 1 ? estavel + 1 : 0;
+    ev = atual;
+  }
   assert.equal(ev.n, 1);
 });
 

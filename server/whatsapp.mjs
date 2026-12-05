@@ -585,7 +585,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     });
   }
 
-  async function readIncomingMedia(clinicId, m, downloadMediaMessage) {
+  async function readIncomingMedia(clinicId, m, downloadMediaMessage, controle = { cancelado: false }) {
     const msg = m.message;
     const doc = msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage;
     const kind = msg.audioMessage ? "audio" : msg.imageMessage ? "image" : doc ? "document" : null;
@@ -597,6 +597,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       return { text: `📎 ${part.fileName || "Arquivo"} (${Math.round(size / 1048576)} MB): grande demais, veja no celular`, meta: {} };
     }
     const buffer = await downloadMediaMessage(m, "buffer", {});
+    // Estourou o timeout enquanto baixava: o chamador ja seguiu sem midia, nao deixa arquivo orfao.
+    if (controle.cancelado) return null;
     const dir = mediaDir(clinicId);
     fs.mkdirSync(dir, { recursive: true });
     const file = `wa_${String(m.key.id).replace(/[^\w-]/g, "").slice(0, 80)}.${MEDIA_EXT[mimetype] || "bin"}`;
@@ -706,14 +708,19 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
               let media = null;
               // O download do Baileys nao tem timeout; sem este limite uma midia travada pararia a fila da sessao.
               let timer;
+              const controle = { cancelado: false };
               try {
                 media = await Promise.race([
-                  readIncomingMedia(clinicId, m, downloadMediaMessage),
+                  readIncomingMedia(clinicId, m, downloadMediaMessage, controle),
                   new Promise((_, rejeita) => {
-                    timer = setTimeout(() => rejeita(new Error("timeout no download da midia")), MEDIA_DOWNLOAD_TIMEOUT_MS);
+                    timer = setTimeout(() => {
+                      controle.cancelado = true;
+                      rejeita(new Error("timeout no download da midia"));
+                    }, MEDIA_DOWNLOAD_TIMEOUT_MS);
                   }),
                 ]);
               } catch (err) {
+                controle.cancelado = true;
                 media = { text: "📎 Mídia recebida (não foi possível baixar)", meta: {} };
               }
               finally {
