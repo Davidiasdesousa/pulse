@@ -7,10 +7,10 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T6 (G1-G6) |
+| Próxima tarefa | M1-T6.G6 (re-revisão) e depois M1-T6.INT |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 51/51; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 72/72; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -86,12 +86,13 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M1-T1b:** (`809a43e` `82ef797` `6ce2162` `5bf3cac`) `tx` aninhada vira SAVEPOINT (SAVEPOINT/RELEASE/ROLLBACK TO), pelo handle e pelo `db` externo no contexto da tx. Atualiza spec §4.1 e testes. dep: M1-T3
 - [x] **M1-T4:** (`fdfaee2` `6b732ab`) núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T1b
 - [x] **M1-T5:** (`666508e` `8295ee0` `0d90da8`) núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
-- [ ] **M1-T6.G1** ‖ routes-admin + sus-clinica. dep: M1-T5
-- [ ] **M1-T6.G2** ‖ routes-growth. dep: M1-T5 Inclui: o BEGIN/COMMIT legado do clone de clínica (perto de `routes-growth.mjs:2223`/`2463`, com `await addClinicMember` dentro) vira `await db.tx(async tx => …)` passando `tx`. E em `POST /agency/clinics` e `/clone`, a escolha do slug (`ensureUniqueSlug`) e o `INSERT INTO clinics` ficam no mesmo `db.tx`.
-- [ ] **M1-T6.G3** ‖ routes-public + demo-day + seed + boot do index. dep: M1-T5 Inclui: no reagendamento, reler `status`/`notes` da consulta com `tx` dentro da transação (hoje um cancelamento concorrente pode ser revivido; pré-existente). Recusar com 409 se a consulta foi cancelada nesse meio-tempo.
-- [ ] **M1-T6.G4** ‖ fila + problemas + midia + teste de pagamento duplo. dep: M1-T5
-- [ ] **M1-T6.G5** ‖ routes-gestao + primeiro-acesso. dep: M1-T5
-- [ ] **M1-T6.G6** ‖ whatsapp + atendimento + routes-whatsapp + ai. dep: M1-T5
+- [x] **M1-T6.G1** (`f917ba4` `5cd4746`, merge `6a002ce`) ‖ routes-admin + sus-clinica. dep: M1-T5
+- [x] **M1-T6.G2** (`1ad4e4e` `9ea8982` `2f2c5c1` `d256e20`, merge `bc5acd9`) ‖ routes-growth. dep: M1-T5 Inclui: o BEGIN/COMMIT legado do clone de clínica (perto de `routes-growth.mjs:2223`/`2463`, com `await addClinicMember` dentro) vira `await db.tx(async tx => …)` passando `tx`. E em `POST /agency/clinics` e `/clone`, a escolha do slug (`ensureUniqueSlug`) e o `INSERT INTO clinics` ficam no mesmo `db.tx`.
+- [x] **M1-T6.G3** (`6a00d8a`, merge `fb109cb`) ‖ routes-public + demo-day + seed + boot do index. dep: M1-T5 Inclui: no reagendamento, reler `status`/`notes` da consulta com `tx` dentro da transação (hoje um cancelamento concorrente pode ser revivido; pré-existente). Recusar com 409 se a consulta foi cancelada nesse meio-tempo.
+- [x] **M1-T6.G4** (`11002db` `d4a2e4c` `6ed715b`, merge `6e15bd8`) ‖ fila + problemas + midia + teste de pagamento duplo. dep: M1-T5
+- [x] **M1-T6.G5** (`1861b4c` `817104b` `8972e0b`, merge `406c2ee`) ‖ routes-gestao + primeiro-acesso. dep: M1-T5
+- [~] **M1-T6.G6** (branch `saas/m1-g6`) ‖ whatsapp + atendimento + routes-whatsapp + ai. dep: M1-T5
+- [ ] **M1-T6.INT:** integração dos grupos. dep: todos os M1-T6.G*. (1) Fronteira: `routes-sus.mjs` passa a usar `buildClinicSusRadarAsync` e a versão síncrona sai; `fila.mjs` usa `await ai.lerSettings`/`ai.lerProviderModel` e `scripts/run-tests.mjs` usa `await ai.salvarSettings`/`ai.salvarProviderConfig`; os gêmeos síncronos (`getSettings`, `getProviderModel`, `saveSettings`, `saveProviderConfig`) saem. (2) `scripts/db-calls-allowlist.json` recebe os `ensure*` restantes com motivo `"ensure* ate M1-T9"`. (3) Pendências menores das revisões: checagem "já populado" do `seed.mjs` dentro da tx; `PUT /acessos/:userId/senha` só calcula o scrypt depois da checagem de permissão; `PATCH /patients/:id` relê `stage`/`stage_history_json` dentro da tx (ou só grava se `body.stage`); indentação do find-or-create em `routes-admin.mjs` (~1498-1527); `src/pages/ConfirmPage.tsx` trata `code === "ALREADY_CANCELLED"` no 409 do reagendamento (recarrega a consulta e mostra a mensagem certa). Opcional: teste de corrida do `/contracts/:id/bill`.
 - [ ] **M1-T7:** testes e scripts no formato `Db`. dep: todos os M1-T6.*
 - [ ] **M1-T8:** `docs/saas/estado-em-memoria.md`. ‖ pode rodar junto com a M1-T6
 - [ ] **M1-T9:** remover o repasse legado; `ensure*` recebem `db.raw`. dep: M1-T7
@@ -104,7 +105,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M2-T1: Postgres de dev e `createPgDb`.**
   Arquivos: `docker-compose.dev.yml` (postgres:17, porta 5432, volume), `.env.example` (`DATABASE_URL`, `PULSO_TEST_DATABASE_URL`), `server/data/pg.mjs`, `test/data-pg.test.mjs`, `.github/workflows/ci.yml` (service postgres:17).
   Interface: `createPgDb(url: string, opts?: {max?: number}): Db` (spec §4.1) e `translatePlaceholders(sql: string): string` (`?` → `$1..$n`, ignorando `?` entre aspas simples). Parsers: `int8` (20) e `numeric` (1700) → `Number`.
-  Mesma semântica de transação com `AsyncLocalStorage` (spec §4.1): o `db` externo dentro do contexto da `tx` usa o client da transação. Inclui os savepoints da M1-T1b (fila por contexto só com filho ativo, filho não aguardado desfeito, cancelamento em cascata). Pendências herdadas da M1-T1b: (1) falha no SQL de savepoint (`ROLLBACK TO`/`RELEASE`) deve marcar a tx de topo como falha e recusar o COMMIT, nos dois adaptadores; (2) a spec §4.1, regra 5, deve dizer que o `db` externo chamado por um neto cancelado com o topo vivo grava no ancestral vivo. Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
+  Mesma semântica de transação com `AsyncLocalStorage` (spec §4.1): o `db` externo dentro do contexto da `tx` usa o client da transação. Inclui os savepoints da M1-T1b (fila por contexto só com filho ativo, filho não aguardado desfeito, cancelamento em cascata). Pendências herdadas da M1-T6 (portabilidade para Postgres, onde erro de SQL aborta a tx): `DELETE /patients/:id` faz contagens com try/catch dentro da tx (usar savepoint por contagem ou tirar o try/catch quando as migrações garantirem as tabelas); `audit(h, …)` dentro da tx de `ligarProfissional` (savepoint ou fora da tx); `handleUpdateWebhook` (routes-growth) relê dentro de uma tx depois da checagem de DNS, sem mudar a ordem 404/400; `handleUpdateStudioClinic` usa `req.clinic` como padrão dos campos (pré-existente). Pendências herdadas da M1-T1b: (1) falha no SQL de savepoint (`ROLLBACK TO`/`RELEASE`) deve marcar a tx de topo como falha e recusar o COMMIT, nos dois adaptadores; (2) a spec §4.1, regra 5, deve dizer que o `db` externo chamado por um neto cancelado com o topo vivo grava no ancestral vivo. Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
 - [ ] **M2-T2: runner de migrações e baseline.**
   Arquivos: `server/migrate.mjs`, `server/migrations/20261206T0000_baseline.sql`, `scripts/schema-diff.mjs`.
   Interface: `migrate(db: Db, dir?: string): Promise<{applied: string[]}>`, com `pg_advisory_lock(727001)` e a tabela `schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`. CLI: `node server/migrate.mjs`.
@@ -168,6 +169,8 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M4-REV:** portão + `grep -rn "writeFileSync\|mkdirSync" server` só em `datasus.mjs` e `secrets.mjs` (que vai para env/secret no M9).
 
 ## M5: WhatsApp gerenciado com Evolution API (trilha A)
+
+- Nota da M1-T6.G6: handlers pré-existentes do Baileys sem tratamento de erro (`fs.rmSync` fora de try em `connection.update`; `creds.update` → `saveCreds` sem catch) podem gerar rejeição não tratada. Resolver quando o Baileys sair.
 
 - [ ] **M5-T1: cliente Evolution.**
   Arquivos: `server/wa/evolution-client.mjs`, `test/evolution-client.test.mjs` (servidor falso).
@@ -278,6 +281,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M12-T3:** N+1 listados na M2-T8.
 - [ ] **M12-T4:** decisão sobre RLS (se a M10-T6 adiou).
 - [ ] **M12-T5:** PITR com WAL-G (RPO de minutos) no lugar do pg_dump horário.
+- [ ] **M12-T6:** chave de idempotência gerada pela tela no pagamento manual da fila (UUID ao abrir o formulário, cabeçalho, coluna UNIQUE), para que clique duplo não gere duas entradas (DUVIDAS Q30). Hoje o botão fica desabilitado durante o envio; o Pix já é idempotente pelo `transactionId`.
 
 ---
 
@@ -297,6 +301,11 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-05 · M0-REV · Decisão: o trabalho continua empilhado localmente (`saas/m1` a partir de `saas/m0`) sem push nem PR · Por quê: push e PR são ações externas que exigem autorização · Custo se errado: nenhum (os PRs saem depois na ordem).
 
 - 2026-12-05 · M1-T1 · Decisão: semântica de transação com AsyncLocalStorage (o `db` externo dentro da tx entra nela), handle por tx que rejeita `tx ja encerrada` depois do fim e `tx` aninhada que lança. Vale também para o adaptador Postgres · Por quê: evita deadlock de helpers e escrita perdida por continuação vazada · Custo se errado: médio.
+- 2026-12-05 · M1-T6 · Decisão: grupos G1-G6 em worktrees paralelas com regra de fronteira (função ou método chamado por arquivo de outro grupo fica síncrono e vai para a M1-T6.INT) · Por quê: evita conflito entre grupos e Promise usada como valor · Custo se errado: baixo.
+- 2026-12-05 · M1-T6.G3 · Decisão (mudança de regra): reagendar consulta já cancelada responde 409 `ALREADY_CANCELLED`, também sem concorrência; antes reativava a consulta · Por quê: a tela não oferece esse caminho, o `confirm` já recusa igual e reviver uma consulta cancelada pela clínica é falha · Custo se errado: baixo.
+- 2026-12-05 · M1-T6.G4 · Decisão (mudança de regra): pagamento com `transactionId` já pago responde 409 `ALREADY_PAID` (antes: 400 `INVALID_AMOUNT` sem valor, ou entrada duplicada com valor). A janela heurística de 10 s proposta foi descartada porque recusava pagamento dividido legítimo · Por quê: o `transactionId` do Pix é chave de idempotência real · Custo se errado: baixo.
+- 2026-12-05 · M1-T6.G6 · Decisão (mudança de ordem): o hook da equipe roda antes do da IA (`setHooks({prioridade})`) e dentro de `db.tx`; a IA passa a responder a mensagem que entregou a conversa ao agente (antes pulava essa e respondia a partir da seguinte). Download de mídia do Baileys com timeout de 45 s e texto de falha já existente · Por quê: com o código assíncrono, a distribuição precisa ser atômica e um download travado parava a sessão inteira · Custo se errado: baixo.
+- 2026-12-05 · M1-T6 · Decisão: toda leitura seguida de escrita dependente nas rotas convertidas (estado de consulta, contrato, pagamento, acessos, galeria, paciente) relê o estado com `tx` dentro da transação; testes de corrida usam `test/helpers/com-latencia.mjs` e passam por mutation check · Por quê: no código síncrono essas sequências eram atômicas; as revisões acharam regressões reais (contrato cancelado reativado, consulta finalizada voltando a em andamento, pacientes duplicados) · Custo se errado: nenhum.
 
 ## Log de execução
 
