@@ -1,3 +1,46 @@
 {
-  "server/datasus.mjs": { "max": 999, "motivo": "sus.sqlite (D6)" }
+  "server/datasus.mjs": {
+    "max": 999,
+    "motivo": "sus.sqlite (D6)"
+  },
+  "server/ai.mjs": {
+    "max": 6,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/db.mjs": {
+    "max": 6,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/fila.mjs": {
+    "max": 5,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/primeiro-acesso.mjs": {
+    "max": 5,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/midia.mjs": {
+    "max": 3,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/routes-gestao.mjs": {
+    "max": 3,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/ia-custos.mjs": {
+    "max": 2,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/atendimento.mjs": {
+    "max": 1,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/problemas.mjs": {
+    "max": 1,
+    "motivo": "ensure* ate M1-T9"
+  },
+  "server/security.mjs": {
+    "max": 1,
+    "motivo": "ensure* ate M1-T9"
+  }
 }
