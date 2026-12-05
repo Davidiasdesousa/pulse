@@ -12,5 +12,5 @@ interface PulsoLogoProps {
 export const PulsoLogo: React.FC<PulsoLogoProps> = ({ size = 22 }) => {
   const h = Math.round(size * 1.75);
   const w = Math.round((h * 633) / 734);
-  return <img className="pulso-mascote" src="/brand/logo.png" width={w} height={h} alt="Bio Leitura" draggable={false} />;
+  return <img className="pulso-mascote" src="/brand/logo.png" width={w} height={h} alt="" aria-hidden="true" draggable={false} />;
 };
