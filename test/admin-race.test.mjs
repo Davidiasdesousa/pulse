@@ -156,3 +156,32 @@ test("admin: confirm-deposit simultâneo gera uma só transação de sinal", asy
   const row = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE appointment_id = ? AND category = 'sinal_pix'", [id]);
   assert.equal(row.n, 1);
 });
+
+test("admin: PATCH da ficha sem etapa não desfaz a etapa mudada em paralelo (POST /stage)", async () => {
+  const r = await fetch(`${base}/api/admin/patients`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "Etapa Corrida", phone: "11977123401" }),
+  });
+  assert.equal(r.status, 201, JSON.stringify(await r.clone().json()));
+  const id = (await r.json()).patient.id;
+  // O PATCH troca o telefone (leitura extra do choque) e le a ficha antes do POST gravar (janela estreita: 2 ms).
+  const patch = fetch(`${base}/api/admin/patients/${id}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ phone: "11977123402", notes: "so a ficha" }),
+  });
+  await new Promise((ok) => setTimeout(ok, 2));
+  const stage = fetch(`${base}/api/admin/patients/${id}/stage`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ stage: "confirmado", note: "em paralelo" }),
+  });
+  const [rp, rs] = await Promise.all([patch, stage]);
+  assert.equal(rp.status, 200);
+  assert.equal(rs.status, 200);
+  const row = await db.one("SELECT stage, stage_history_json, notes FROM patients WHERE id = ?", [id]);
+  assert.equal(row.notes, "so a ficha");
+  assert.equal(row.stage, "confirmado", "a etapa nova sobrevive ao PATCH");
+  assert.match(row.stage_history_json, /em paralelo/);
+});

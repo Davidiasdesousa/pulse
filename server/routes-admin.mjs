@@ -2602,19 +2602,8 @@ export function createAdminRouter(db) {
       }
     }
 
-    let nextStage = current.stage;
-    let nextStageHistory = current.stage_history_json;
-    if (body.stage !== undefined && body.stage !== current.stage) {
-      if (!STAGE_KEYS.has(body.stage)) {
-        return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
-      }
-      nextStage = body.stage;
-      nextStageHistory = appendStageHistory(current.stage_history_json, {
-        from: current.stage,
-        stage: nextStage,
-        note: body.stageNote || "Atualizado na ficha do paciente",
-        by: req.user?.name || "admin",
-      });
+    if (body.stage !== undefined && body.stage !== current.stage && !STAGE_KEYS.has(body.stage)) {
+      return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
     }
 
     const nextTagsJson =
@@ -2626,6 +2615,20 @@ export function createAdminRouter(db) {
       if (nextPhone !== current.phone) {
         const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, nextPhone, current.id]);
         if (c) return c;
+      }
+      // Etapa e historico saem da leitura DENTRO da tx: uma mudanca de etapa concorrente
+      // (POST /patients/:id/stage) nao e sobrescrita por um PATCH que nao pediu etapa.
+      const fresco = (await tx.one("SELECT stage, stage_history_json FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      let nextStage = fresco.stage;
+      let nextStageHistory = fresco.stage_history_json;
+      if (body.stage !== undefined && body.stage !== fresco.stage) {
+        nextStage = body.stage;
+        nextStageHistory = appendStageHistory(fresco.stage_history_json, {
+          from: fresco.stage,
+          stage: nextStage,
+          note: body.stageNote || "Atualizado na ficha do paciente",
+          by: req.user?.name || "admin",
+        });
       }
       await tx.run(`
         UPDATE patients
