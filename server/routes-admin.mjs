@@ -1423,6 +1423,7 @@ export function createAdminRouter(db) {
       }
 
       let patient = null;
+      let novoPaciente = null; // find-or-create acontece dentro da tx, depois da rechecagem
       if (body.patientId) {
         patient = await db.one("SELECT * FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.patientId).trim(), clinic.id]);
         if (!patient) {
@@ -1442,36 +1443,7 @@ export function createAdminRouter(db) {
           });
         }
 
-        const existing = await db.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, pPhone]);
-        if (existing) {
-          patient = existing;
-        } else {
-          const newPatId = makeId("pat");
-          const initialHistory = JSON.stringify([
-            {
-              from: null,
-              stage: "agendado",
-              at: nowIso,
-              note: "Criado via agenda interna",
-              by: req.user?.name || "admin",
-            },
-          ]);
-          await db.run(`
-            INSERT INTO patients (
-              id, clinic_id, name, phone, email, stage, estimated_value_cents,
-              source, stage_history_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'recepcao', ?, ?, ?)
-          `, [newPatId,
-            clinic.id,
-            pName.slice(0, 140),
-            pPhone,
-            pEmail.slice(0, 140),
-            Number(body.priceCents ?? service?.price_cents ?? clinic.avg_ticket_cents ?? 0),
-            initialHistory,
-            nowIso,
-            nowIso,]);
-          patient = await db.one("SELECT * FROM patients WHERE id = ?", [newPatId]);
-        }
+        novoPaciente = { pName, pPhone, pEmail };
       }
 
       const priceCents = Math.max(0, Number(body.priceCents ?? service?.price_cents ?? clinic.avg_ticket_cents ?? 0));
@@ -1520,6 +1492,39 @@ export function createAdminRouter(db) {
         if (!allowOverlap) {
           const recheck = await findAppointmentConflict(tx, clinic.id, professional.id, startsIso, endsIso);
           if (recheck.conflict) return recheck.conflict;
+        }
+        if (novoPaciente) {
+          const { pName, pPhone, pEmail } = novoPaciente;
+        const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, pPhone]);
+        if (existing) {
+          patient = existing;
+        } else {
+          const newPatId = makeId("pat");
+          const initialHistory = JSON.stringify([
+            {
+              from: null,
+              stage: "agendado",
+              at: nowIso,
+              note: "Criado via agenda interna",
+              by: req.user?.name || "admin",
+            },
+          ]);
+          await tx.run(`
+            INSERT INTO patients (
+              id, clinic_id, name, phone, email, stage, estimated_value_cents,
+              source, stage_history_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'recepcao', ?, ?, ?)
+          `, [newPatId,
+            clinic.id,
+            pName.slice(0, 140),
+            pPhone,
+            pEmail.slice(0, 140),
+            Number(body.priceCents ?? service?.price_cents ?? clinic.avg_ticket_cents ?? 0),
+            initialHistory,
+            nowIso,
+            nowIso,]);
+          patient = await tx.one("SELECT * FROM patients WHERE id = ?", [newPatId]);
+        }
         }
         await tx.run(`
           INSERT INTO appointments (
@@ -2077,10 +2082,11 @@ export function createAdminRouter(db) {
       0,
       Number(req.body?.amountCents ?? current.deposit_cents ?? 0),
     );
-    const nextStatus = current.status === "scheduled" ? "confirmed" : current.status;
 
-    // Leitura da transacao existente + escrita dependente na mesma transacao (D20).
+    // Leitura do status, da transacao existente e escrita dependente na mesma transacao (D20).
     await db.tx(async (tx) => {
+      const fresh = (await tx.one("SELECT status FROM appointments WHERE id = ?", [current.id])) || current;
+      const nextStatus = fresh.status === "scheduled" ? "confirmed" : fresh.status;
       await tx.run(`
         UPDATE appointments
         SET
@@ -2615,48 +2621,62 @@ export function createAdminRouter(db) {
       body.tags !== undefined ? JSON.stringify(sanitizeTags(body.tags)) : current.tags_json;
     const nowIso = new Date().toISOString();
 
-    await db.run(`
-      UPDATE patients
-      SET
-        name = ?,
-        phone = ?,
-        email = ?,
-        cpf = ?,
-        birth_date = ?,
-        stage = ?,
-        estimated_value_cents = ?,
-        source = ?,
-        allergies = ?,
-        medications = ?,
-        blood_type = ?,
-        chief_complaint = ?,
-        tags_json = ?,
-        stage_history_json = ?,
-        notes = ?,
-        updated_at = ?
-      WHERE id = ? AND clinic_id = ?
-    `, [nextName,
-      nextPhone,
-      body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 140) : current.email,
-      body.cpf !== undefined ? String(body.cpf).replace(/\D/g, "").slice(0, 14) : current.cpf,
-      body.birthDate !== undefined ? String(body.birthDate).trim().slice(0, 20) : current.birth_date,
-      nextStage,
-      body.estimatedValueCents !== undefined
-        ? Math.max(0, Number(body.estimatedValueCents))
-        : current.estimated_value_cents,
-      body.source !== undefined ? String(body.source).trim().slice(0, 60) : current.source,
-      body.allergies !== undefined ? String(body.allergies).trim().slice(0, 400) : current.allergies,
-      body.medications !== undefined ? String(body.medications).trim().slice(0, 400) : current.medications,
-      body.bloodType !== undefined ? String(body.bloodType).trim().slice(0, 10) : current.blood_type,
-      body.chiefComplaint !== undefined
-        ? String(body.chiefComplaint).trim().slice(0, 500)
-        : current.chief_complaint,
-      nextTagsJson,
-      nextStageHistory,
-      body.notes !== undefined ? String(body.notes).trim().slice(0, 2000) : current.notes,
-      nowIso,
-      current.id,
-      clinic.id,]);
+    // Rechecagem do telefone na mesma transacao do UPDATE (D20): dois PATCH simultaneos.
+    const clash = await db.tx(async (tx) => {
+      if (nextPhone !== current.phone) {
+        const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, nextPhone, current.id]);
+        if (c) return c;
+      }
+      await tx.run(`
+        UPDATE patients
+        SET
+          name = ?,
+          phone = ?,
+          email = ?,
+          cpf = ?,
+          birth_date = ?,
+          stage = ?,
+          estimated_value_cents = ?,
+          source = ?,
+          allergies = ?,
+          medications = ?,
+          blood_type = ?,
+          chief_complaint = ?,
+          tags_json = ?,
+          stage_history_json = ?,
+          notes = ?,
+          updated_at = ?
+        WHERE id = ? AND clinic_id = ?
+      `, [nextName,
+        nextPhone,
+        body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 140) : current.email,
+        body.cpf !== undefined ? String(body.cpf).replace(/\D/g, "").slice(0, 14) : current.cpf,
+        body.birthDate !== undefined ? String(body.birthDate).trim().slice(0, 20) : current.birth_date,
+        nextStage,
+        body.estimatedValueCents !== undefined
+          ? Math.max(0, Number(body.estimatedValueCents))
+          : current.estimated_value_cents,
+        body.source !== undefined ? String(body.source).trim().slice(0, 60) : current.source,
+        body.allergies !== undefined ? String(body.allergies).trim().slice(0, 400) : current.allergies,
+        body.medications !== undefined ? String(body.medications).trim().slice(0, 400) : current.medications,
+        body.bloodType !== undefined ? String(body.bloodType).trim().slice(0, 10) : current.blood_type,
+        body.chiefComplaint !== undefined
+          ? String(body.chiefComplaint).trim().slice(0, 500)
+          : current.chief_complaint,
+        nextTagsJson,
+        nextStageHistory,
+        body.notes !== undefined ? String(body.notes).trim().slice(0, 2000) : current.notes,
+        nowIso,
+        current.id,
+        clinic.id,]);
+      return null;
+    });
+    if (clash) {
+      return res.status(409).json({
+        error: `Este telefone ja pertence ao paciente ${clash.name}.`,
+        code: "DUPLICATE_PHONE",
+      });
+    }
 
     const updated = await db.one("SELECT * FROM patients WHERE id = ?", [current.id]);
     return res.json({
@@ -2813,18 +2833,22 @@ export function createAdminRouter(db) {
     }
 
     const nowIso = new Date().toISOString();
-    const nextHistory = appendStageHistory(current.stage_history_json, {
-      from: current.stage,
-      stage,
-      note: note || `Movido de ${current.stage} para ${stage}`,
-      by: req.user?.name || "admin",
+    // Leitura do historico e UPDATE na mesma transacao (D20).
+    const nextHistory = await db.tx(async (tx) => {
+      const fresh = (await tx.one("SELECT stage, stage_history_json FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      const history = appendStageHistory(fresh.stage_history_json, {
+        from: fresh.stage,
+        stage,
+        note: note || `Movido de ${fresh.stage} para ${stage}`,
+        by: req.user?.name || "admin",
+      });
+      await tx.run(`
+        UPDATE patients
+        SET stage = ?, stage_history_json = ?, updated_at = ?
+        WHERE id = ? AND clinic_id = ?
+      `, [stage, history, nowIso, current.id, clinic.id]);
+      return history;
     });
-
-    await db.run(`
-      UPDATE patients
-      SET stage = ?, stage_history_json = ?, updated_at = ?
-      WHERE id = ? AND clinic_id = ?
-    `, [stage, nextHistory, nowIso, current.id, clinic.id]);
 
     void dispatchWebhookEvent(db, clinic.id, "patient.stage_changed", {
       patientId: current.id,
@@ -3230,10 +3254,13 @@ export function createAdminRouter(db) {
     }
 
     const nowIso = new Date().toISOString();
-    const sentAt = nextStatus === "sent" && !current.sent_at ? nowIso : current.sent_at;
-    const acceptedAt = nextStatus === "accepted" && !current.accepted_at ? nowIso : current.accepted_at;
 
-    await db.tx(async (tx) => {
+    // Estado relido dentro da tx: so quem muda de fato para "accepted" dispara o webhook.
+    const aceitoAgora = await db.tx(async (tx) => {
+      const fresh = (await tx.one("SELECT status, sent_at, accepted_at FROM proposals WHERE id = ?", [current.id])) || current;
+      const sentAt = nextStatus === "sent" && !fresh.sent_at ? nowIso : fresh.sent_at;
+      const acceptedAt = nextStatus === "accepted" && !fresh.accepted_at ? nowIso : fresh.accepted_at;
+      const virouAceita = nextStatus === "accepted" && fresh.status !== "accepted";
       await tx.run(`
         UPDATE proposals
         SET
@@ -3254,7 +3281,7 @@ export function createAdminRouter(db) {
         nowIso,
         current.id,]);
 
-      if (nextStatus === "accepted" && current.status !== "accepted") {
+      if (virouAceita) {
         await promotePatientStage(
           tx,
           current.patient_id,
@@ -3283,11 +3310,11 @@ export function createAdminRouter(db) {
             getSaoPauloTodayDateStr(),
             nowIso,]);
         }
-
       }
+      return virouAceita;
     });
 
-    if (nextStatus === "accepted" && current.status !== "accepted") {
+    if (aceitoAgora) {
       void dispatchWebhookEvent(db, clinic.id, "proposal.accepted", {
         proposalId: current.id,
         patientId: current.patient_id,

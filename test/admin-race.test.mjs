@@ -90,3 +90,69 @@ test("admin: agendamentos simultâneos no mesmo horário (1 x 201, resto 409 SLO
   );
   assert.equal(row.n, 1);
 });
+
+test("admin: a corrida de horário não deixa pacientes órfãos (só o agendamento aceito cria paciente)", async () => {
+  const row = await db.one("SELECT COUNT(*) AS n FROM patients WHERE name LIKE 'Agenda %'");
+  assert.equal(row.n, 1);
+});
+
+test("admin: agendamentos simultâneos com o mesmo telefone novo criam um só paciente", async () => {
+  const respostas = await Promise.all(
+    Array.from({ length: 4 }, (_, i) =>
+      fetch(`${base}/api/admin/appointments`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          professionalId: prof.id,
+          startsAt: `2031-03-11T1${i}:00:00-03:00`,
+          durationMin: 30,
+          patientName: "Telefone Repetido",
+          patientPhone: "11944443333",
+        }),
+      }),
+    ),
+  );
+  assert.deepEqual(respostas.map((r) => r.status), [201, 201, 201, 201]);
+  const row = await db.one("SELECT COUNT(*) AS n FROM patients WHERE name = 'Telefone Repetido'");
+  assert.equal(row.n, 1);
+});
+
+test("admin: PATCH simultâneo de dois pacientes para o mesmo telefone: 1 aceito, 1 recusado (409)", async () => {
+  const ids = [];
+  for (const [i, phone] of ["11933330001", "11933330002"].entries()) {
+    const r = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: `Troca ${i}`, phone }) });
+    assert.equal(r.status, 201);
+    ids.push((await r.json()).patient.id);
+  }
+  const respostas = await Promise.all(
+    ids.map((id) => fetch(`${base}/api/admin/patients/${id}`, { method: "PATCH", headers, body: JSON.stringify({ phone: "11933339999" }) })),
+  );
+  const status = respostas.map((r) => r.status).sort();
+  assert.deepEqual(status, [200, 409]);
+  const row = await db.one("SELECT COUNT(*) AS n FROM patients WHERE phone LIKE '%11933339999'");
+  assert.equal(row.n, 1);
+});
+
+test("admin: confirm-deposit simultâneo gera uma só transação de sinal", async () => {
+  const r = await fetch(`${base}/api/admin/appointments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      professionalId: prof.id,
+      startsAt: "2031-03-12T09:00:00-03:00",
+      durationMin: 30,
+      patientName: "Sinal Corrida",
+      patientPhone: "11922221111",
+    }),
+  });
+  assert.equal(r.status, 201);
+  const id = (await r.json()).appointment.id;
+  const respostas = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      fetch(`${base}/api/admin/appointments/${id}/confirm-deposit`, { method: "POST", headers, body: JSON.stringify({ amountCents: 5000 }) }),
+    ),
+  );
+  assert.deepEqual(respostas.map((x) => x.status), [200, 200, 200, 200, 200]);
+  const row = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE appointment_id = ? AND category = 'sinal_pix'", [id]);
+  assert.equal(row.n, 1);
+});
