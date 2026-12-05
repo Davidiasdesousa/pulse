@@ -141,14 +141,15 @@ async function inserirHistoricoFinanceiro(tx, now) {
 }
 
 export async function seedDatabase(db, { force = false, now = new Date(), withDemoUser = true } = {}) {
-  const existing = await db.one("SELECT COUNT(*) AS total FROM clinics");
-  if (!force && existing && existing.total > 0) {
-    return { seeded: false, reason: "already_populated" };
-  }
-
   const nowIso = now.toISOString();
 
   return await db.tx(async (tx) => {
+    // Checagem dentro da tx: duas chamadas simultaneas nao populam duas vezes.
+    const existing = await tx.one("SELECT COUNT(*) AS total FROM clinics");
+    if (!force && existing && existing.total > 0) {
+      return { seeded: false, reason: "already_populated" };
+    }
+
     if (force) {
       await tx.script(`
         DELETE FROM webhook_logs;
