@@ -367,9 +367,13 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
 
   /** Guarda o endereco publico do Pulso (para a IA mandar o link de agendamento). */
   async function rememberPublicBaseUrl(clinicId, origin) {
+    if (!origin) return;
+    // Caminho comum (origem igual): so leitura, sem abrir tx de escrita.
+    if ((await lerSettings(clinicId)).publicBaseUrl === origin) return;
     await db.tx(async () => {
+      // Rechecagem dentro da tx: outra requisicao pode ter gravado a mesma origem no meio.
       const s = await lerSettings(clinicId);
-      if (origin && s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
+      if (s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
     });
   }
 
