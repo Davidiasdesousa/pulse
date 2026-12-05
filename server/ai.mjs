@@ -385,20 +385,25 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   }
 
   async function salvarSettings(clinicId, input = {}) {
-    const next = calcSettings(await lerSettings(clinicId), input);
-    await getRow(clinicId);
-    await db.run("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?", [
-      JSON.stringify(next),
-      new Date().toISOString(),
-      clinicId,
-    ]);
-    return next;
+    // Le-mescla-grava na mesma tx: gravacoes simultaneas nao perdem campos umas das outras.
+    return await db.tx(async (tx) => {
+      const next = calcSettings(await lerSettings(clinicId), input);
+      await getRow(clinicId);
+      await tx.run("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?", [
+        JSON.stringify(next),
+        new Date().toISOString(),
+        clinicId,
+      ]);
+      return next;
+    });
   }
 
   /** Guarda o endereco publico do Pulso (para a IA mandar o link de agendamento). */
   async function rememberPublicBaseUrl(clinicId, origin) {
-    const s = await lerSettings(clinicId);
-    if (origin && s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
+    await db.tx(async () => {
+      const s = await lerSettings(clinicId);
+      if (origin && s.publicBaseUrl !== origin) await salvarSettings(clinicId, { publicBaseUrl: origin });
+    });
   }
 
   function getProviderConfig(clinicId) {
@@ -412,6 +417,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   async function getPublicProviderConfig(clinicId) {
     return publicProviderConfig(await lerProviderConfig(clinicId));
   }
+
+  const modeloPadrao = (cfg) => (cfg.provider ? cfg.model || AI_PROVIDERS[cfg.provider]?.defaultModel || "" : "");
 
   function publicProviderConfig(cfg) {
     return {
@@ -470,14 +477,16 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   }
 
   async function salvarProviderConfig(clinicId, input = {}) {
-    const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
-    await getRow(clinicId);
-    await db.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
-      encryptJson(next),
-      new Date().toISOString(),
-      clinicId,
-    ]);
-    return await getPublicProviderConfig(clinicId);
+    return await db.tx(async (tx) => {
+      const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
+      await getRow(clinicId);
+      await tx.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
+        encryptJson(next),
+        new Date().toISOString(),
+        clinicId,
+      ]);
+      return await getPublicProviderConfig(clinicId);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1001,12 +1010,10 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
     },
     /** Versao assincrona de getProviderModel (a sincrona e fronteira: fila.mjs). */
     lerProviderModel: async (clinicId) => {
-      const cfg = await lerProviderConfig(clinicId);
-      return cfg.provider ? cfg.model || AI_PROVIDERS[cfg.provider]?.defaultModel || "" : "";
+      return modeloPadrao(await lerProviderConfig(clinicId));
     },
     getProviderModel: (clinicId) => {
-      const cfg = getProviderConfig(clinicId);
-      return cfg.provider ? cfg.model || AI_PROVIDERS[cfg.provider]?.defaultModel || "" : "";
+      return modeloPadrao(getProviderConfig(clinicId));
     },
   };
 }

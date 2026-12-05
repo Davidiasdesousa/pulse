@@ -537,7 +537,9 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     },
   });
 
-  wa.setHooks({ onInbound, onHumanReply }, { prioridade: true });
+  // onInbound le, decide e grava: roda numa tx para mensagens seguidas nao atribuirem duas vezes.
+  // Sem rede dentro dela (a IA so le o banco; o envio ao paciente e do ouvinte da IA, fora daqui).
+  wa.setHooks({ onInbound: (p) => db.tx(() => onInbound(p)), onHumanReply }, { prioridade: true });
 
   // ---------------------------------------------------------------------------
   // Quem esta com a conversa aberta

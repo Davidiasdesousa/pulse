@@ -87,6 +87,7 @@ const MEDIA_EXT = {
 export const MEDIA_FILE_RE = /^wa_[\w-]{1,80}\.(ogg|mp3|m4a|jpg|png|webp|pdf|bin)$/;
 
 // Fila anti-bloqueio do QR: uma mensagem por vez por conversa, com "digitando..." e intervalo.
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 45_000;
 const SEND_GAP_MS = 1200;
 const SEND_GAP_JITTER_MS = 800;
 const TYPING_MS_PER_CHAR = 35;
@@ -680,13 +681,6 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         }
       });
 
-      // Eventos em fila por sessao: a ordem de chegada das mensagens se mantem mesmo com o banco assincrono.
-      sock.ev.on("messages.upsert", (evento) => {
-        s.upsertTail = s.upsertTail
-          .then(() => processarUpsert(evento))
-          .catch((err) => log.error?.("[whatsapp] erro ao processar lote:", err?.message || err));
-      });
-
       const processarUpsert = async ({ messages, type }) => {
         if (type !== "notify" && type !== "append") return;
         for (const m of messages) {
@@ -710,10 +704,20 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             let meta = {};
             if (!body.trim()) {
               let media = null;
+              // O download do Baileys nao tem timeout; sem este limite uma midia travada pararia a fila da sessao.
+              let timer;
               try {
-                media = await readIncomingMedia(clinicId, m, downloadMediaMessage);
+                media = await Promise.race([
+                  readIncomingMedia(clinicId, m, downloadMediaMessage),
+                  new Promise((_, rejeita) => {
+                    timer = setTimeout(() => rejeita(new Error("timeout no download da midia")), MEDIA_DOWNLOAD_TIMEOUT_MS);
+                  }),
+                ]);
               } catch (err) {
                 media = { text: "📎 Mídia recebida (não foi possível baixar)", meta: {} };
+              }
+              finally {
+                clearTimeout(timer);
               }
               if (!media) continue;
               body = media.text;
@@ -735,6 +739,13 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
           }
         }
       };
+
+      // Eventos em fila por sessao: a ordem de chegada das mensagens se mantem mesmo com o banco assincrono.
+      sock.ev.on("messages.upsert", (evento) => {
+        s.upsertTail = s.upsertTail
+          .then(() => processarUpsert(evento))
+          .catch((err) => log.error?.("[whatsapp] erro ao processar lote:", err?.message || err));
+      });
     } catch (err) {
       s.status = "disconnected";
       s.lastError = err?.message || "Falha ao iniciar o WhatsApp.";
