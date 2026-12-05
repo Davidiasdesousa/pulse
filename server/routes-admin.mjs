@@ -2626,7 +2626,7 @@ export function createAdminRouter(db) {
       }
     }
 
-    if (body.stage !== undefined && body.stage !== current.stage && !STAGE_KEYS.has(body.stage)) {
+    if (body.stage !== undefined && !STAGE_KEYS.has(body.stage)) {
       return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
     }
 
