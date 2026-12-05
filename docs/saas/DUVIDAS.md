@@ -49,6 +49,7 @@ Para responder, escreva a resposta na coluna **Resposta** e registre a mudança 
 | Q28 | **Qual a relação com o app Bio Leitura que já existe** (Next.js, leitura de exames)? Mesmo domínio? Mesmas contas? Um substitui o outro? | Domínio raiz, cadastro e cobrança podem colidir | Sistemas **separados** com a mesma marca. Domínio próprio para este (Q1), sem compartilhar contas nem cobrança. Integrar a leitura de exames fica fora do escopo | M8-T1 | |
 | Q29 | **Aplicar a paleta e a identidade visual do Bio Leitura no painel**, ou só nome, logo e ícone? | Escopo da M0-T4 | **Só nome, logo e ícone.** A paleta atual (DESIGN.md) fica | M0-T4 | |
 | Q30 | **Pagamento manual repetido por clique duplo:** aceitar o risco ou exigir chave de idempotência da tela? | Hoje dois envios idênticos e rápidos geram duas entradas no caixa (já era assim antes do SaaS); o botão fica desabilitado durante o envio | Aceitar por ora. A chave de idempotência fica na M12-T6 | M12 | |
+| Q31 | **Etapa do paciente ao aceitar proposta pelo link público:** hoje grava `active_patient`, que não existe no funil (o aceite pelo painel usa `em_tratamento`) | O paciente some das colunas do CRM depois do aceite público (já era assim antes do SaaS) | Trocar para `em_tratamento` numa correção à parte, migrando os registros `active_patient` existentes | M3 (antes das migrações de dados no Postgres) | |
 
 ## Decididas pelo padrão (só mudam se você pedir)
 

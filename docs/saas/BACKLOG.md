@@ -10,7 +10,7 @@
 | Próxima tarefa | M1-T10 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 78/78; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 91/91; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -100,6 +100,7 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M1-T8:** (`6c1fa2c`) `docs/saas/estado-em-memoria.md`. ‖ pode rodar junto com a M1-T6
 - [x] **M1-T9:** (`d8ed7ed`) remover o repasse legado; `ensure*` recebem `db.raw`. dep: M1-T7
 - [ ] **M1-T10:** revisão do marco (manual + `/code-review high` + PR). dep: M1-T9, M1-T8
+  - Andamento: `/code-review high` feito e corrigido em duas rodadas (`f4b6c9b`..`d373268`, `b84f257`..`37af74a`, `3158277`), revisão opus aprovada. Faltam o teste manual no navegador e o push/PR de `saas/m0` e `saas/m1` (aguardam o Davi).
 
 ## M2: Postgres, migrações e isolamento
 
@@ -312,6 +313,7 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-05 · M1-T6.G6 · Decisão (mudança de ordem): o hook da equipe roda antes do da IA (`setHooks({prioridade})`) e dentro de `db.tx`; a IA passa a responder a mensagem que entregou a conversa ao agente (antes pulava essa e respondia a partir da seguinte). Download de mídia do Baileys com timeout de 45 s e texto de falha já existente · Por quê: com o código assíncrono, a distribuição precisa ser atômica e um download travado parava a sessão inteira · Custo se errado: baixo.
 - 2026-12-05 · M1-T6 · Decisão: toda leitura seguida de escrita dependente nas rotas convertidas (estado de consulta, contrato, pagamento, acessos, galeria, paciente) relê o estado com `tx` dentro da transação; testes de corrida usam `test/helpers/com-latencia.mjs` e passam por mutation check · Por quê: no código síncrono essas sequências eram atômicas; as revisões acharam regressões reais (contrato cancelado reativado, consulta finalizada voltando a em andamento, pacientes duplicados) · Custo se errado: nenhum.
 - 2026-12-05 · planejamento · Decisão: **infra por último** — M9a (Coolify/staging) e M9b (produção) passam para depois do M10, logo antes do go-live (M11); M8 deixa de depender da M9a-T4 e as validações em staging dos marcos anteriores vão para M9a/M9b · Por quê: pedido do Davi · Custo se errado: problemas específicos do ambiente (Traefik, RAM, Coolify) aparecem mais tarde; mitigado pelo compose de dev.
+- 2026-12-05 · M1-T10 · Decisão: PATCH de paciente recusa etapa fora do funil só quando ela muda de fato; devolver a etapa atual (ex.: `active_patient` gravada pelo aceite público de proposta) continua 200 · Por quê: a validação contra a leitura da tx quebrava clientes de API que reenviam a ficha inteira · Custo se errado: baixo.
 
 ## Log de execução
 
