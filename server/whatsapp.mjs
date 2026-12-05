@@ -612,7 +612,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         auth: state,
         printQRInTerminal: false,
         logger: pino({ level: "silent" }),
-        browser: ["Pulso", "Chrome", "1.0.0"],
+        browser: ["Bio Leitura", "Chrome", "1.0.0"],
         syncFullHistory: false,
       });
       s.sock = sock;

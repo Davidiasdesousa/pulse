@@ -286,7 +286,7 @@ export const PrimeiroAcesso: React.FC<{
           </span>
           {atual.id === "oi" && (
             <>
-              <h1>{primeiroNome ? `Oi, ${primeiroNome}!` : "Bem-vindo ao Pulso!"}</h1>
+              <h1>{primeiroNome ? `Oi, ${primeiroNome}!` : "Bem-vindo ao Bio Leitura!"}</h1>
               <p>
                 {criar
                   ? "Você está vendo a clínica de exemplo, com pacientes de mentira para treinar. Agora vamos criar a sua: são 5 passos curtos e cada um já fica salvo."
@@ -321,7 +321,7 @@ export const PrimeiroAcesso: React.FC<{
           {atual.id === "pagamento" && (
             <>
               <h1>Como o paciente paga?</h1>
-              <p>O Pix cai direto na conta da clínica, sem passar pelo Pulso. Dinheiro e cartão você registra no Financeiro.</p>
+              <p>O Pix cai direto na conta da clínica, sem passar pelo Bio Leitura. Dinheiro e cartão você registra no Financeiro.</p>
             </>
           )}
           {atual.id === "pronto" && (

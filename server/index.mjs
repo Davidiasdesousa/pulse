@@ -139,13 +139,6 @@ export function createApp({
       }),
     );
   }
-  const faviconPath = path.join(PUBLIC_DIR, "favicon.svg");
-  if (fs.existsSync(faviconPath)) {
-    app.get("/favicon.svg", (_req, res) => {
-      res.type("image/svg+xml").sendFile(faviconPath);
-    });
-  }
-
   // Build estatico do frontend (/dist) + SPA fallback
   if (fs.existsSync(DIST_DIR)) {
     app.use(
@@ -188,9 +181,9 @@ export function createApp({
     app.get("/", (_req, res) => {
       res.status(200).type("text/html; charset=utf-8").send(`<!doctype html>
 <html lang="pt-BR">
-<head><meta charset="utf-8"><title>Pulso API</title></head>
+<head><meta charset="utf-8"><title>Bio Leitura API</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:600px;margin:48px auto;padding:0 20px;color:#111318;">
-  <h1>Pulso · Servidor ativo</h1>
+  <h1>Bio Leitura · Servidor ativo</h1>
   <p>A API esta rodando na porta 4320. Compile a interface com <code>npm run build</code> ou rode <code>npm run dev</code>.</p>
   <p><a href="/api/health">/api/health</a> · <a href="/api/public/clinic/dra-helena-vilar">/api/public/clinic/dra-helena-vilar</a></p>
 </body>

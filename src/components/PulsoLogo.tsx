@@ -5,10 +5,12 @@ interface PulsoLogoProps {
 }
 
 /**
- * Pulsinho: o mascote do Pulso (coração felpudo feito com o Open Bot Avatar, MIT).
- * `size` é o tamanho do antigo ícone; o mascote sai um pouco maior para ler bem.
+ * Logo da marca Bio Leitura (public/brand/logo.png, proporção 633x734).
+ * O nome do componente continua PulsoLogo (identificador interno).
+ * `size` é o tamanho do antigo ícone; a logo sai um pouco maior para ler bem.
  */
 export const PulsoLogo: React.FC<PulsoLogoProps> = ({ size = 22 }) => {
-  const px = Math.round(size * 1.75);
-  return <img className="pulso-mascote" src="/pulsinho.png" width={px} height={px} alt="" aria-hidden="true" draggable={false} />;
+  const h = Math.round(size * 1.75);
+  const w = Math.round((h * 633) / 734);
+  return <img className="pulso-mascote" src="/brand/logo.png" width={w} height={h} alt="Bio Leitura" draggable={false} />;
 };

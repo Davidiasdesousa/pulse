@@ -640,7 +640,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
             status: "contacted",
             channel: "whatsapp",
             scriptUsed: body.scriptTitle,
-            notes: "Enviado pela conversa do Pulso",
+            notes: "Enviado pela conversa do Bio Leitura",
           })
         : null;
       audit(db, req, "recovery.sent", { meta: { patientId: patient.id, queueType: body.queueType, sent } });

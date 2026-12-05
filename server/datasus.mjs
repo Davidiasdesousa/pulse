@@ -2685,7 +2685,7 @@ export function simulateMunicipalityContract(db, input = {}) {
         "Alvará Sanitário vigente e Certificado de Regularidade Técnica (CRM/CRO/CREFITO)",
         "Certidões Negativas (Federal/INSS, FGTS, Trabalhista, Estadual e Municipal)",
         "Contrato Social + Comprovante de capacidade operacional instalada (salas e equipamentos)",
-        "Fluxo de faturamento BPA-I / APAC validado no Pulso Anti-Glosa antes da remessa mensal",
+        "Fluxo de faturamento BPA-I / APAC validado no Bio Leitura Anti-Glosa antes da remessa mensal",
       ],
     },
   };
