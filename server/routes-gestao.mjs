@@ -723,20 +723,23 @@ export function createGestaoRouter(db) {
       const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
       if (!clinic.pix_key || !clinic.pix_key.trim()) throw fail(400, "A clínica ainda não tem chave Pix. A gestão põe em Estúdio do site › Paleta & Pix.", "NO_PIX_KEY");
       const txid = t.pix_txid || makePixTxid("CT");
-      const pix = await generatePixQr({
+      const dadosPix = (txidUsado) => ({
         key: clinic.pix_key,
         keyType: clinic.pix_key_type,
         merchantName: clinic.pix_merchant_name || clinic.name,
         merchantCity: clinic.pix_merchant_city || clinic.city || "SAO PAULO",
         amountCents: t.amount_cents,
-        txid,
+        txid: txidUsado,
         description: `Contrato ${c.number}`,
       });
+      let pix = await generatePixQr(dadosPix(txid));
       // O QR foi gerado fora da tx; a parcela pode ter sido recebida/cancelada nesse meio tempo (mesmo 409 do pre-check).
       await db.tx(async (tx) => {
-        const agora = await tx.one("SELECT status FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [t.id, c.id, req.clinic.id]);
+        const agora = await tx.one("SELECT status, pix_txid FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [t.id, c.id, req.clinic.id]);
         if (!agora) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
         if (agora.status !== "pending") throw fail(409, agora.status === "paid" ? "Essa parcela já foi recebida." : "Parcela cancelada.", "NOT_PENDING");
+        // Outra chamada ja gravou um txid: adota o gravado (QR e so calculo local), para a resposta bater com o banco.
+        if (agora.pix_txid && agora.pix_txid !== pix.txid) pix = await generatePixQr(dadosPix(agora.pix_txid));
         await tx.run("UPDATE transactions SET pix_txid = ?, pix_payload = ?, method = 'pix' WHERE id = ?", [pix.txid, pix.payload, t.id]);
       });
       const patient = c.patient_id ? await db.one("SELECT name, phone FROM patients WHERE id = ? AND clinic_id = ?", [c.patient_id, req.clinic.id]) : null;

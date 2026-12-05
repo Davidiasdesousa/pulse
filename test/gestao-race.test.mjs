@@ -84,3 +84,24 @@ test("gestão: Pix de parcela não regrava a parcela recebida em paralelo (409 N
   assert.equal(row.method, "dinheiro", "o método da baixa não é trocado para pix");
   assert.equal(row.pix_payload ?? "", "");
 });
+
+test("gestão: dois Pix paralelos da mesma parcela devolvem o QR do txid gravado", async () => {
+  const now = new Date().toISOString();
+  await bruto.run(
+    `INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
+     VALUES ('tx_race2', ?, 'ctr_race', 'income', 'contrato', 'Parcela 1/1 · Contrato corrida', 10000, 'dinheiro', 'pending', '2031-02-01', ?)`,
+    [clinicId, now],
+  );
+  const url = `${base}/api/admin/contracts/ctr_race/parcelas/tx_race2/pix`;
+  const [a, b] = await Promise.all([
+    fetch(url, { method: "POST", headers, body: "{}" }),
+    fetch(url, { method: "POST", headers, body: "{}" }),
+  ]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  const [ja, jb] = [await a.json(), await b.json()];
+  const row = await bruto.one("SELECT pix_txid, pix_payload FROM transactions WHERE id = 'tx_race2'");
+  assert.ok(row.pix_txid);
+  assert.equal(ja.payload, row.pix_payload);
+  assert.equal(jb.payload, row.pix_payload);
+});
