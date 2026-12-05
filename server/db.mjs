@@ -579,7 +579,7 @@ export function getDb(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PATH) {
         // ignora erro de fechamento previo
       }
     }
-    // Singleton embrulhado uma unica vez (Db assincrono + repasse sincrono legado).
+    // Singleton embrulhado uma unica vez (Db assincrono).
     singletonDb = wrapSqlite(openDatabase(dbPath));
     singletonPath = dbPath;
   }
