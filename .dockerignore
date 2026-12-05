@@ -1,0 +1,7 @@
+node_modules
+dist
+.git
+data/*.sqlite
+data/*.sqlite-*
+docs
+*.log

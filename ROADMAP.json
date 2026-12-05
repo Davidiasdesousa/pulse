@@ -1,0 +1,272 @@
+{
+  "project": "Pulso",
+  "tagline": "Sua clínica sem cadeira vazia — e pronta para faturar no particular e com Prefeituras/SUS. Site de alta conversão, agendamento com sinal no Pix, CRM, prontuário CID-10/SIGTAP, TV de recepção, radar de recuperação e inteligência mensal DATASUS/SIGTAP. Grátis e aberto.",
+  "port": 4320,
+  "startedAt": "2026-12-03T01:51:00-03:00",
+  "deadlineAt": "2026-12-03T06:00:00-03:00",
+  "milestones": [
+    {
+      "id": "M01",
+      "title": "Banco SQLite Multi-Clínica + Seed Realista + Pix EMVCo + Gerador ICS",
+      "status": "done",
+      "completedAt": "2026-12-03T02:04:00-03:00",
+      "notes": "14 tabelas SQLite, Pix EMVCo CRC16, ICS RFC 5545 e seed de 2 clínicas completos e validados."
+    },
+    {
+      "id": "M02",
+      "title": "Servidor Express 5 + Auth Seguro + API Pública de Agendamento e Disponibilidade",
+      "status": "done",
+      "deliverables": [
+        "server/auth.mjs (scrypt, cookie HttpOnly SameSite=Lax, rate limit em login, setup admin inicial ou demo login seguro)",
+        "server/index.mjs com headers de segurança, CORS restrito, static /clinica e /dist, porta 4320",
+        "Rotas públicas: GET /api/public/clinic/:slug, GET /api/public/clinic/:slug/slots (cálculo real sem conflito), POST /api/public/clinic/:slug/book (cria/atualiza paciente + consulta + Pix de sinal + tokens únicos + webhook)",
+        "Rotas públicas por token: GET/POST /api/public/confirm/:token, GET/POST /api/public/triage/:token, GET/POST /api/public/proposal/:token, GET /api/public/appointment/:token/ics, GET /api/public/tv/:slug"
+      ],
+      "completedAt": "2026-12-03T02:29:00-03:00",
+      "notes": "Express 5 na porta 4320 com headers de seguranca e CORS restrito, auth scrypt/HttpOnly/rate-limit/demo-login/setup, disparador HMAC de webhooks e todas as rotas publicas (clinic, slots reais sem conflito, book atomico com Pix EMVCo, confirm, triage, proposal, ics e tv) testadas de ponta a ponta."
+    },
+    {
+      "id": "M03",
+      "title": "API Admin: Raio-X Hormozi, Agenda Blindada, CRM Kanban, Ficha 360° e Prontuário",
+      "status": "done",
+      "deliverables": [
+        "server/routes-admin.mjs com GET /api/admin/overview (caixa garantido, dinheiro em risco, no-show evitado, série 14 dias, fila de ação imediata + resumo de alertas SUS)",
+        "Agenda CRUD: listar por período/profissional, criar encaixe/bloqueio, mudar status, check-in sala de espera, chamar na TV, confirmar sinal Pix",
+        "CRM Pacientes: listar com filtros/busca, criar/editar, mover etapa Kanban com histórico, GET ficha 360°, adicionar evolução clínica (com CID-10 e código SIGTAP), criar/enviar proposta (/p/:token)"
+      ],
+      "completedAt": "2026-12-03T02:51:00-03:00",
+      "notes": "server/routes-admin.mjs montado em /api/admin com Raio-X Hormozi (caixa garantido, dinheiro em risco, no-show evitado, serie 14d, funil, fila imediata e resumo SUS), Agenda CRUD (conflito 409, encaixe allowOverlap, bloqueios, check-in, chamar na TV e baixa de sinal Pix), CRM Kanban 6 etapas com historico, Ficha 360, evolucao clinica SOAP com CID-10/SIGTAP/prescricao e gerador de propostas /p/:token com Pix EMVCo. Migracao idempotente adicionada em server/db.mjs e bateria HTTP ponta a ponta (26 assercoes) 100% aprovada."
+    },
+    {
+      "id": "M04",
+      "title": "API Admin: Radar de Recuperação, Financeiro Pix, Estúdio do Site, Modo Agência e Webhooks/API v1",
+      "status": "done",
+      "deliverables": [
+        "server/routes-growth.mjs com GET /api/admin/recovery (3 filas acionáveis: anti-no-show 24h, orçamentos parados >3d, retornos vencidos) + POST marcar ação/recuperado com R$ salvo",
+        "Financeiro: resumo real (recebido, sinais pendentes, a receber, despesas, repasse por profissional), criar transação, gerar cobrança Pix avulsa, baixa 1-clique",
+        "Estúdio do Site: atualizar configurações da clínica, serviços, profissionais, horários, depoimentos e FAQs",
+        "Modo Agência: listar/criar/clonar clínica-demo instantânea, gerenciar chaves API v1 (pls_...), CRUD de webhooks com disparo real + teste, e endpoints /api/v1/*"
+      ],
+      "completedAt": "2026-12-03T03:15:00-03:00",
+      "notes": "server/routes-growth.mjs montado em /api/admin (Radar de Recuperacao Hormozi com 3 filas acionaveis + registro de R$ salvo, Financeiro Pix com repasse por profissional, cobranca Pix EMVCo avulsa e baixa 1-clique sincronizando consulta/CRM, Estudio do Site completo com CRUD de servicos/equipe/horarios/depoimentos/FAQs, Modo Agencia com clonador instantaneo de clinica-demo e pitch WhatsApp, chaves API pls_live_ e CRUD/teste real HMAC de webhooks) e /api/v1/* (clinic, patients, appointments com conflito 409 e Pix, confirm, recovery, finance e pix/charge). Validado com node --check (10 modulos), 45/45 assercoes E2E verdes e boot real na porta 4320."
+    },
+    {
+      "id": "M05",
+      "title": "Motor DATASUS / SIA-SUS (FTP + Extrator 7z Seguro + Parser DBF + Diff Mensal + Anti-Glosa + Prefeituras)",
+      "status": "done",
+      "deliverables": [
+        "server/datasus.mjs: lista pacotes BDSIA*.exe direto de ftp://arpoador.datasus.gov.br/siasus/sia/ (com fallback local em data/datasus/), fatia assinatura 7z (37 7a bc af 27 1c) SEM executar o .exe, extrai com tar.exe e parseia DBFs nativamente sem dependências externas",
+        "Banco dedicado data/sus.sqlite (node:sqlite) com tabelas: sus_packages, sus_procedimentos (todas competências 202606..202611), sus_pa_regras (S_PA.DBF), sus_cids (15.615 CID-10), sus_pacbo (1.17M Proc x CBO), sus_pacid (489k Proc x CID), sus_papa (26k compatibilidades), sus_municipios (5.722 IBGE + Teto PAB)",
+        "Motor de Diff Cirúrgico entre quaisquer 2 competências (ex: 202610 vs 202611 ou 202606 vs 202611): lista Novos, Revogados (alerta de glosa), Reajustes de Preço (altas e quedas com % e R$), e Mudanças de Regra (idade, sexo, qtd máxima)",
+        "Validador Anti-Glosa real (POST /api/admin/sus/validate): cruza Procedimento x CBO x CID-10 x Idade x Sexo x Procedimento Secundário + exigência de APAC/Laudo/CPF/CNS e devolve veredito detalhado",
+        "Simulador de Credenciamento/Edital de Prefeitura (POST /api/admin/sus/simulate) + busca rápida CID-10/SIGTAP (/api/admin/sus/search) + explorador de Municípios/Teto PAB (/api/admin/sus/municipios) + sincronizador FTP 1-clique (POST /api/admin/sus/sync)",
+        "Pré-indexar data/datasus/BDSIA202611a.exe para o sistema já nascer com 6 competências reais (202606 a 202611) carregadas!"
+      ],
+      "completedAt": "2026-12-03T03:35:00-03:00",
+      "notes": "server/datasus.mjs e server/routes-sus.mjs montados em /api/admin/sus via server/index.mjs: cliente FTP RFC 959 PASV para arpoador.datasus.gov.br/siasus/sia/ (232 pacotes BDSIA detectados) + fallback local em data/datasus/, extrator 7z seguro sem executar .exe (assinatura 37 7a bc af 27 1c no offset 136192 via tar.exe), parser DBF nativo zero-dependencias e banco dedicado data/sus.sqlite pre-indexado a partir de BDSIA202611a.exe em 7,0s com 6 competencias reais (202606..202611): 33.153 procedimentos, 19.577 regras S_PA, 15.615 CID-10, 2.813 CBOs, 1.171.018 Proc x CBO, 489.944 Proc x CID, 26.090 compatibilidades S_PAPA e 5.722 municipios IBGE/Teto PAB. Diff cirurgico (202610->202611 e 202606->202611), Validador Anti-Glosa BPA/APAC, Simulador de Edital de Prefeitura com Dossie A4, busca rapida SIGTAP/CID/CBO e integracao com /api/admin/overview validados com 31/31 assercoes verdes na porta 4320."
+    },
+    {
+      "id": "M06",
+      "title": "Design System CSS (ZapFlow + Clinical + cara-propria) + Shell Admin + Auth",
+      "status": "done",
+      "deliverables": [
+        "src/styles/tokens.css, src/styles/admin.css e src/styles/clinical.css 100% em tokens (claro editorial ZapFlow + escuro carvão/lima + clinical evoluído do Garimpo)",
+        "src/lib/api.ts cliente HTTP tipado cobrindo todas as rotas (incluindo SUS/SIGTAP)",
+        "src/App.tsx com roteamento limpo (/, /c/:slug, /confirmar/:token, /triagem/:token, /p/:token, /tv/:slug, /admin/*)",
+        "src/components/AdminShell.tsx (sidebar expandida + mini-rail com aba Radar SUS & Prefeituras, toggle claro/escuro, seletor de clínica, atalho Ctrl+K, mobile drawer) + src/components/AuthGate.tsx"
+      ],
+      "completedAt": "2026-12-03T03:51:00-03:00",
+      "notes": "Design System 100% em tokens (tokens.css, admin.css, clinical.css com claro editorial ZapFlow, escuro carvao/lima e 3 paletas curadas do Clinical), cliente HTTP tipado src/lib/api.ts cobrindo todas as rotas (incluindo DATASUS/SIGTAP), roteamento limpo src/lib/router.ts + src/App.tsx, PulsoLogo.tsx, AuthGate.tsx (setup inicial, login e demo-login 1-clique) e AdminShell.tsx (sidebar expandida/mini-rail com Radar SUS & Prefeituras, seletor de clinica, Ctrl+K, tema claro/escuro e drawer mobile). Validado com typecheck, vite build, varredura cara-propria (0 erros) e smoke test Express na porta 4320 (6/6)."
+    },
+    {
+      "id": "M07",
+      "title": "Landing Page Pública de Alta Conversão (Evolução do Clinical do Garimpo)",
+      "status": "done",
+      "deliverables": [
+        "src/pages/ClinicLandingPage.tsx usando fotos reais /clinica/*.webp e fonte Jakarta",
+        "Capítulos fiéis ao clinical do Garimpo com copy Hormozi orientada à dor: nav flutuante em pílula com CTA Agendar Agora, hero assimétrico com prova social real do Google e badges flutuantes, faixa contínua, seção escura de especialidades com preço/duração/sinal Pix e botão agendar, seção Quem vai receber você + equipe, passo-a-passo em escada diagonal, mosaico fotográfico, avaliações reais, FAQ interativo e rodapé de conversão",
+        "Suporte às 3 paletas curadas (Azul Clínico, Verde Botânico, Grafite Editorial)"
+      ],
+      "completedAt": "2026-12-03T04:08:30-03:00",
+      "notes": "Landing Page pública Clinical evoluída em src/pages/ClinicLandingPage.tsx com fotos reais /clinica/*.webp, copy Hormozi orientada à dor, 9 capítulos completos, 3 paletas curadas (Azul Clínico, Verde Botânico, Grafite Editorial), drawer de horários livres ao vivo via /slots e verificação limpa (tsc 0 erros, vite build 2,20s, cara-propria 0 erros, smoke test HTTP 200)."
+    },
+    {
+      "id": "M08",
+      "title": "Widget de Agendamento Direto no Site + Pix Anti-Falta + Download ICS",
+      "status": "done",
+      "deliverables": [
+        "src/components/BookingDrawer.tsx acessível de qualquer CTA ou card de serviço da Landing Page",
+        "Fluxo em 4 passos rápidos: Procedimento -> Profissional -> Dia e Horário real disponível -> Dados + Queixa",
+        "Tela pós-agendamento com QR Code Pix real + Copiar Copia e Cola + Baixar .ics + link Pré-Triagem Digital + Confirmação/WhatsApp"
+      ],
+      "completedAt": "2026-12-03T04:20:00-03:00",
+      "notes": "BookingDrawer.tsx implementado e integrado a todos os CTAs, cards de procedimento e corpo clinico da Landing Page (ClinicLandingPage.tsx). Fluxo em 4 passos reais (Procedimento -> Profissional ou Qualquer disponivel -> Dia e Horario livre real por periodo com paginacao de 10 em 10 dias e tratamento automatico de conflito 409 -> Dados com mascaras de WhatsApp/CPF, queixa e rastreio UTM) + tela pos-agendamento com QR Code Pix EMVCo real, copiar Pix Copia e Cola, download .ics RFC 5545, link direto para Pre-Triagem Digital, confirmacao/reagendamento 1-clique com copia de link e WhatsApp. Validado com typecheck (0 erros), build (2,25s), varredura cara-propria (0 erros) e smoke test ponta a ponta."
+    },
+    {
+      "id": "M09",
+      "title": "Portal Público do Paciente: Confirmação 1-Clique, Pré-Triagem Digital e Proposta Hormozi",
+      "status": "done",
+      "deliverables": [
+        "src/pages/ConfirmPage.tsx (/confirmar/:token): confirma presença em 1 clique OU reagenda em horário livre sem falar com recepção",
+        "src/pages/TriagePage.tsx (/triagem/:token): ficha de pré-atendimento/anamnese mobile-first salva direto no prontuário",
+        "src/pages/ProposalPage.tsx (/p/:token): proposta interativa de plano de tratamento (Value Stack Hormozi) com aceite e pagamento de sinal via Pix"
+      ],
+      "completedAt": "2026-12-03T04:42:00-03:00",
+      "notes": "Portal Publico do Paciente implementado com ConfirmPage (/confirmar/:token: confirmacao 1-clique, reagendamento self-service em horarios reais com recarga em conflito 409, cancelamento com motivo, sinal Pix EMVCo + aviso de pagamento e atalhos .ics/triagem/WhatsApp), TriagePage (/triagem/:token: ficha mobile-first em 3 blocos com progresso ao vivo, escala de dor 0-10, alergias/medicacoes/condicoes, mascara CPF e consentimento LGPD salva direto no prontuario) e ProposalPage (/p/:token: Value Stack Hormozi itemizado com economia, garantia clinica, aceite com geracao imediata de QR Pix de entrada e envio de duvida conectado ao CRM/WhatsApp). Typecheck 0 erros, build 2.27s, varredura 0 erros e E2E 100% aprovado."
+    },
+    {
+      "id": "M10",
+      "title": "Admin Tela 1: Raio-X de Sangria & Pulso do Dia (Dashboard Hormozi + Alerta SUS)",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminDashboard.tsx com estrutura dominante: Termômetro Duplo (Caixa Garantido Hoje vs. Dinheiro em Risco Agora) + bloco cheio único na cor de ação",
+        "Calculadora Interativa de Sangria (faltas/mês x ticket médio -> economia anual com sinal Pix)",
+        "Gráfico SVG puro responsivo de 14 dias (Receita Confirmada vs. No-Show Evitado)",
+        "Fila de Ação Imediata + Banner compacto de Inteligência SUS (quantos procedimentos mudaram/foram revogados na competência atual com link direto para /admin/sus)"
+      ],
+      "completedAt": "2026-12-03T05:01:00-03:00",
+      "notes": "src/pages/AdminDashboard.tsx entregue e conectado ao /admin com Termometro Duplo (Caixa Garantido Hoje/30d no unico bloco cheio --acao vs. Dinheiro em Risco Agora com quebra clicavel), Banner Compacto DATASUS/SIGTAP (5.572 procedimentos, 2 revogados, +31 novos, 20 reajustes, link /admin/sus), Grafico SVG puro responsivo de 14 dias (com alternador 7d/14d/30d e inspetor de dia), Calculadora Interativa de Sangria (faltas/mes x ticket medio -> economia anual Pix), Fila de Acao Imediata com filtros e acoes 1-clique reais (Baixar sinal, Confirmar, Chamar TV, WhatsApp) e pulso da Agenda de Hoje + Funil CRM. Tipagem OverviewResponse alinhada ao backend e series14d enriquecida com confirmedCents/noShowAvoidedCents."
+    },
+    {
+      "id": "M11",
+      "title": "Admin Tela 2: Agenda Blindada + Sala de Espera + Encaixes",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminAgenda.tsx com estrutura dominante: Grade Horária Dia/Semana por profissional",
+        "Faixa de Sala de Espera ao vivo com transições de 1 clique (Chegou -> Chamar na TV -> Em Consulta -> Concluído / Faltou)",
+        "Gaveta de Novo Encaixe/Agendamento manual e bloqueio de horário, indicação clara de Sinal Pix pago vs. pendente e alerta de risco de no-show"
+      ],
+      "completedAt": "2026-12-03T08:23:03.710Z",
+      "notes": "Tela 2 do Painel Admin (Agenda Blindada + Sala de Espera ao vivo + Encaixes e Bloqueios) implementada em src/pages/AdminAgenda.tsx, conectada em /admin/agenda com grade Dia por profissional e Semana (Seg-Sab), transicoes 1-clique (Chegou -> Chamar na TV -> Em Consulta -> Concluido / Faltou / Baixar Pix), gaveta de encaixe manual com QR Pix e deteccao de conflito 409/allowOverlap, e bloqueios de horario. Typecheck, build, varredura.mjs (0 erros) e smoke test E2E validados."
+    },
+    {
+      "id": "M12",
+      "title": "Modo TV / Painel de Recepção com Chamada por Voz",
+      "status": "done",
+      "deliverables": [
+        "src/pages/TvPanelPage.tsx (/tv/:slug) com placar tipográfico legível a 5 metros",
+        "Mostra paciente chamado + sala/profissional + fila dos próximos 4 + relógio ao vivo + avisos configuráveis",
+        "Atualização automática + síntese de voz em português (Web Speech API) + chime sonoro via Web Audio API + botão ativar/testar som"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M13",
+      "title": "Admin Tela 3: CRM Kanban + Ficha 360° + Prontuário com Autocomplete CID-10/SIGTAP + Impressão A4",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminCrm.tsx com estrutura dominante: Quadro Kanban de 6 etapas comerciais com soma de R$ em jogo por coluna, drag-and-drop e busca instantânea",
+        "src/components/PatientDrawer360.tsx com abas: Resumo & Triagem (destaque alergias), Prontuário & Evolução com autocomplete real da base oficial CID-10 (15.615 códigos) e Procedimentos SIGTAP/SUS, Impressão A4 limpa (Receita / Atestado / Guia), Planos/Orçamentos (/p/:token) e Timeline Financeira"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M14",
+      "title": "Admin Tela 4: Radar de Recuperação (Motor Hormozi Faz-Dinheiro)",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminRadar.tsx com estrutura dominante: 3 filas acionáveis ordenadas por dinheiro recuperável (Anti-No-Show 24h, Orçamentos Parados, Retornos Vencidos)",
+        "Scripts Hormozi com preenchimento automático de variáveis ({nome}, {procedimento}, {horario}, {link_confirmar}, {valor})",
+        "Botões 1-clique: Abrir WhatsApp, Copiar script, Registrar contato e Marcar como Recuperado (contador real de R$ Salvo)"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M15",
+      "title": "Admin Tela 5: Radar SUS / SIGTAP — Diff Mensal DATASUS, Anti-Glosa e Simulador de Prefeituras",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminSusRadar.tsx com estrutura dominante: Boletim Cirúrgico de Mudanças entre Competências (seletor De -> Para entre 202606..202611 + botão Sincronizar Novo Pacote do FTP DATASUS em 1 clique)",
+        "4 abas de altíssimo impacto: (1) O Que Mudou no SUS (Novos, Revogados com alerta de glosa, Preço Subiu com %, Preço Caiu, Regras Alteradas); (2) Validador Anti-Glosa BPA/APAC em tempo real (Procedimento x CBO x CID-10 x Idade x Sexo x Secundário -> Aprovado ou Glosa explicada); (3) Simulador de Edital / Credenciamento de Prefeitura (monta cesta de procedimentos, multiplicador 1x/1.5x/2x/CIS, receita mensal/anual, CBOs exigidos e Dossiê Técnico imprimível em A4!); (4) Mapa de Municípios & Teto PAB (busca nos 5.722 municípios IBGE por UF/nome/teto para prospectar prefeituras)"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M16",
+      "title": "Admin Tela 6: Financeiro, Conciliação Pix & Gerador de Cobrança Instantânea",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminFinance.tsx com arranjo 8/4: Extrato e Conciliação à esquerda + Gerador Pix EMVCo ao vivo à direita",
+        "Separação rigorosa: Caixa Recebido, Sinais Pix Pendentes, A Receber (Planos), Despesas e Repasse por Profissional",
+        "Baixa de pagamento em 1 clique, lançamento de receita/despesa e recibo imprimível"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M17",
+      "title": "Admin Tela 7: Estúdio da Landing Page (Mini-PageCraft Ao Vivo)",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminSiteStudio.tsx com Split-Screen 5/7: controles editoriais à esquerda + preview vivo da Landing Page à direita (toggle Desktop / 390px)",
+        "Edição completa: Identidade, Paleta curada, Chave Pix & regra de sinal, Procedimentos/Serviços, Profissionais, Horários, Depoimentos e FAQs com salvamento instantâneo"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M18",
+      "title": "Admin Tela 8: Modo Agência (Multi-Clínica), API v1, Webhooks + Aba Pedágio + Ctrl+K + Onboarding",
+      "status": "done",
+      "deliverables": [
+        "src/pages/AdminAgency.tsx: gestão multi-clínica, Gerador de Clínica-Demo em 15 segundos para agências prospectarem, chaves API v1 (pls_...), Webhooks (ZapFlow/n8n/Garimpo) com teste e logs",
+        "src/pages/AdminPedagio.tsx no padrão oficial do Matheus (cancela animada + links da comunidade)",
+        "src/components/CommandPalette.tsx (Ctrl+K global: acha paciente, procedimento SIGTAP/CID-10, navega ou gera Pix) + src/components/OnboardingModal.tsx"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M19",
+      "title": "Suíte Completa de Testes Automatizados (Backend + Pix + DATASUS Diff/Anti-Glosa + Fluxo E2E)",
+      "status": "done",
+      "deliverables": [
+        "scripts/run-tests.mjs testando: Pix EMVCo/CRC16, parser DBF + Diff 202610->202611 + Validador Anti-Glosa + Simulador Prefeitura, prevenção de double-booking, fluxo completo agendamento público -> confirmação -> triagem -> proposta -> baixa Pix -> métricas Hormozi, isolamento multi-clínica, auth e API v1",
+        "npm test passando 100% sem falhas"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M20",
+      "title": "Auditoria Visual cara-propria (Varredura + Navegador 360/390/1440px Claro e Escuro)",
+      "status": "done",
+      "deliverables": [
+        "Rodar varredura.mjs em C:\\Users\\mathe\\Desktop\\pulso e zerar todos os ERROs",
+        "Subir servidor na porta 4320 e abrir todas as telas (incluindo Radar SUS & Prefeituras) no openbot_browser em 1440px, 390px e 360px (claro e escuro)",
+        "Rodar medir-no-navegador.js e corrigir qualquer falha de contraste, overflow, toque ou estética anti-IA"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M21",
+      "title": "Polimento Avançado de Performance, Bundle Splitting e Micro-UX",
+      "status": "done",
+      "deliverables": [
+        "React.lazy + Suspense por módulo do Admin para carregamento instantâneo da Landing Page pública",
+        "Revisão final de estados vazios, atalhos de teclado, impressão A4 (receita + dossiê prefeitura), responsividade 360px e re-verificação zerada no navegador"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    },
+    {
+      "id": "M22",
+      "title": "Empacotamento Open-Source + Prints Reais + Pausa Automática + Relatório Final às 06h",
+      "status": "done",
+      "deliverables": [
+        "README.md completo (Pedágio, copy Hormozi, prints reais em docs/, guia Docker/Dokploy, sincronização DATASUS FTP, API v1 e integração ZapFlow)",
+        "Dockerfile, .dockerignore, instalar.sh, instalar.ps1 e LICENSE (MIT)",
+        "Screenshots reais capturados de Landing Page, Agendamento Pix, Raio-X Hormozi, Agenda, CRM, Radar SUS/Prefeituras e Modo TV anexados à resposta",
+        "Smoke test final completo + pausar rotina automaticamente (active: false) + entregar relatório final ao Matheus"
+      ],
+      "completedAt": "2026-12-03T22:07:51.777Z",
+      "notes": "Implementado, verificado com typecheck, build, npm test (10/10), varredura.mjs (0 erros) e auditoria no navegador."
+    }
+  ],
+  "updatedAt": "2026-12-03T08:23:03.710Z"
+}
