@@ -188,7 +188,7 @@ function getDayRule(professional, clinic, dateStr) {
  * Verifica se um profissional esta livre para o intervalo [startsAt, endsAt),
  * respeitando expediente, almoco e agendamentos/bloqueios existentes.
  */
-export function isProfessionalSlotFree(
+export async function isProfessionalSlotFree(
   db,
   clinic,
   professional,
@@ -230,16 +230,14 @@ export function isProfessionalSlotFree(
 
   const dayStartIso = `${dateStr}T00:00:00${TZ_OFFSET}`;
   const dayEndIso = `${dateStr}T23:59:59${TZ_OFFSET}`;
-  const existing = db
-    .prepare(`
+  const existing = await db.all(`
       SELECT id, starts_at, ends_at, status, kind
       FROM appointments
       WHERE professional_id = ?
         AND starts_at >= ?
         AND starts_at <= ?
         AND status NOT IN ('cancelled', 'no_show')
-    `)
-    .all(professional.id, dayStartIso, dayEndIso);
+    `, [professional.id, dayStartIso, dayEndIso]);
 
   const startMs = startDate.getTime();
   const endMs = endDate.getTime();
@@ -263,7 +261,7 @@ export function isProfessionalSlotFree(
 /**
  * Calcula todos os slots livres reais (sem conflito) para 1 ou mais dias.
  */
-export function computeAvailableSlots(
+export async function computeAvailableSlots(
   db,
   clinic,
   {
@@ -278,12 +276,8 @@ export function computeAvailableSlots(
   const safeDuration = Math.min(240, Math.max(15, Number(durationMin) || 45));
 
   const professionals = professionalId
-    ? db
-        .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND id = ? AND active = 1")
-        .all(clinic.id, professionalId)
-    : db
-        .prepare("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC")
-        .all(clinic.id);
+    ? await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND id = ? AND active = 1", [clinic.id, professionalId])
+    : await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [clinic.id]);
 
   if (professionals.length === 0) {
     return { days: [], slots: [], availableCount: 0, firstAvailable: null };
@@ -294,16 +288,14 @@ export function computeAvailableSlots(
   const rangeStartIso = `${rangeStartDate}T00:00:00${TZ_OFFSET}`;
   const rangeEndIso = `${rangeEndDate}T23:59:59${TZ_OFFSET}`;
 
-  const existingAll = db
-    .prepare(`
+  const existingAll = await db.all(`
       SELECT id, professional_id, starts_at, ends_at, status, kind
       FROM appointments
       WHERE clinic_id = ?
         AND starts_at >= ?
         AND starts_at <= ?
         AND status NOT IN ('cancelled', 'no_show')
-    `)
-    .all(clinic.id, rangeStartIso, rangeEndIso);
+    `, [clinic.id, rangeStartIso, rangeEndIso]);
 
   const busyByProf = new Map();
   for (const apt of existingAll) {
@@ -474,7 +466,7 @@ export function createPublicRouter(db) {
   });
 
   // Dados completos da Landing Page da clinica
-  router.get(["/clinic", "/clinic/:slug"], (req, res) => {
+  router.get(["/clinic", "/clinic/:slug"], async (req, res) => {
     const clinic = findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
@@ -491,7 +483,7 @@ export function createPublicRouter(db) {
       .map(formatServicePublic);
 
     const defaultDuration = services[0]?.durationMin || 45;
-    const previewSlots = computeAvailableSlots(db, clinic, {
+    const previewSlots = await computeAvailableSlots(db, clinic, {
       date: getSaoPauloTodayDateStr(),
       days: 7,
       durationMin: defaultDuration,
@@ -506,7 +498,7 @@ export function createPublicRouter(db) {
   });
 
   // Calculo real de horarios disponiveis sem conflito
-  router.get("/clinic/:slug/slots", (req, res) => {
+  router.get("/clinic/:slug/slots", async (req, res) => {
     const clinic = findClinicBySlugOrDefault(db, req.params.slug);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
@@ -530,7 +522,7 @@ export function createPublicRouter(db) {
       }
     }
 
-    const result = computeAvailableSlots(db, clinic, {
+    const result = await computeAvailableSlots(db, clinic, {
       date,
       days,
       durationMin,
@@ -630,10 +622,10 @@ export function createPublicRouter(db) {
       let patientId = null;
       let transactionId = null;
 
-      db.exec("BEGIN IMMEDIATE");
-      try {
+      // Checagem do horario e escrita na mesma transacao: sem isso, reservas simultaneas passam todas na checagem.
+      const conflito = await db.tx(async (tx) => {
         for (const prof of candidates) {
-          const check = isProfessionalSlotFree(db, clinic, prof, startsAtRaw, service.duration_min);
+          const check = await isProfessionalSlotFree(tx, clinic, prof, startsAtRaw, service.duration_min);
           if (check.ok) {
             selectedProf = prof;
             slotCheck = check;
@@ -643,17 +635,11 @@ export function createPublicRouter(db) {
         }
 
         if (!selectedProf || !slotCheck?.ok) {
-          db.exec("ROLLBACK");
-          return res.status(409).json({
-            error: slotCheck?.reason || "Horario nao esta mais disponivel. Escolha outro horario.",
-            code: "SLOT_CONFLICT",
-          });
+          return { reason: slotCheck?.reason };
         }
 
         // Busca paciente existente pelo telefone normalizado dentro da clinica
-        const existingPatients = db
-          .prepare("SELECT * FROM patients WHERE clinic_id = ?")
-          .all(clinic.id);
+        const existingPatients = await tx.all("SELECT * FROM patients WHERE clinic_id = ?", [clinic.id]);
         const matchedPatient = existingPatients.find(
           (p) => normalizePhoneDigits(p.phone) === patientPhone,
         );
@@ -675,7 +661,7 @@ export function createPublicRouter(db) {
           if (patientName && patientName.toLowerCase() !== String(matchedPatient.name || "").trim().toLowerCase()) {
             history.push({ stage: nextStage, at: nowIso, note: `Agendou pelo site com o nome "${patientName.slice(0, 80)}"` });
           }
-          db.prepare(`
+          await tx.run(`
             UPDATE patients
             SET name = CASE WHEN TRIM(COALESCE(name, '')) = '' THEN ? ELSE name END,
                 phone = CASE WHEN TRIM(COALESCE(phone, '')) = '' THEN ? ELSE phone END,
@@ -688,7 +674,7 @@ export function createPublicRouter(db) {
                 stage_history_json = ?,
                 updated_at = ?
             WHERE id = ?
-          `).run(
+          `, [
             patientName,
             patientPhoneRaw,
             patientEmail,
@@ -704,7 +690,7 @@ export function createPublicRouter(db) {
             JSON.stringify(history),
             nowIso,
             patientId,
-          );
+        ]);
         } else {
           patientId = makeId("pat");
           const stageHistory = [
@@ -714,13 +700,13 @@ export function createPublicRouter(db) {
               note: `Agendamento online · ${service.name}`,
             },
           ];
-          db.prepare(`
+          await tx.run(`
             INSERT INTO patients (
               id, clinic_id, name, phone, email, cpf, birth_date, stage,
               estimated_value_cents, source, utm_source, utm_campaign,
               chief_complaint, stage_history_json, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, 'site', ?, ?, ?, ?, ?, ?)
-          `).run(
+          `, [
             patientId,
             clinic.id,
             patientName,
@@ -735,18 +721,18 @@ export function createPublicRouter(db) {
             JSON.stringify(stageHistory),
             nowIso,
             nowIso,
-          );
+        ]);
         }
 
         const depositStatus = depositCents > 0 ? "pending" : "none";
-        db.prepare(`
+        await tx.run(`
           INSERT INTO appointments (
             id, clinic_id, patient_id, professional_id, service_id, kind, title,
             starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
             deposit_status, pix_txid, pix_payload, confirm_token, triage_token,
             chief_complaint, channel, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
-        `).run(
+        `, [
           appointmentId,
           clinic.id,
           patientId,
@@ -766,17 +752,17 @@ export function createPublicRouter(db) {
           chiefComplaint,
           nowIso,
           nowIso,
-        );
+        ]);
 
         if (depositCents > 0) {
           transactionId = makeId("tx");
-          db.prepare(`
+          await tx.run(`
             INSERT INTO transactions (
               id, clinic_id, patient_id, appointment_id, professional_id,
               type, category, description, amount_cents, method, status,
               pix_txid, pix_payload, due_date, created_at
             ) VALUES (?, ?, ?, ?, ?, 'income', 'sinal_pix', ?, ?, 'pix', 'pending', ?, ?, ?, ?)
-          `).run(
+          `, [
             transactionId,
             clinic.id,
             patientId,
@@ -788,17 +774,16 @@ export function createPublicRouter(db) {
             pixResult?.payload || "",
             slotCheck.startsAt.slice(0, 10),
             nowIso,
-          );
+        ]);
         }
 
-        db.exec("COMMIT");
-      } catch (txErr) {
-        try {
-          db.exec("ROLLBACK");
-        } catch {
-          // ignora
-        }
-        throw txErr;
+        return null;
+      });
+      if (conflito) {
+        return res.status(409).json({
+          error: conflito.reason || "Horario nao esta mais disponivel. Escolha outro horario.",
+          code: "SLOT_CONFLICT",
+        });
       }
 
       const baseUrl = await origemPublica(db);
@@ -972,7 +957,7 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (POST: confirm | reschedule | cancel | declare_pix)
-  router.post("/confirm/:token", (req, res) => {
+  router.post("/confirm/:token", async (req, res) => {
     const row = loadAppointmentByToken(db, req.params.token, "confirm_token");
     if (!row) {
       return res.status(404).json({
@@ -1054,22 +1039,26 @@ export function createPublicRouter(db) {
         return res.status(404).json({ error: "Profissional nao encontrado.", code: "PROFESSIONAL_NOT_FOUND" });
       }
 
-      const check = isProfessionalSlotFree(db, clinic, prof, newStartsAt, row.duration_min, {
-        excludeAppointmentId: row.id,
+      // Checagem e escrita na mesma transacao (evita dois reagendamentos no mesmo horario).
+      const check = await db.tx(async (tx) => {
+        const c = await isProfessionalSlotFree(tx, clinic, prof, newStartsAt, row.duration_min, {
+          excludeAppointmentId: row.id,
+        });
+        if (!c.ok) return c;
+        const noteLine = `[${nowIso.slice(0, 16)}] Reagendado pelo paciente (de ${row.starts_at} para ${c.startsAt}).`;
+        const nextNotes = row.notes ? `${row.notes}
+${noteLine}` : noteLine;
+        await tx.run(`
+          UPDATE appointments
+          SET professional_id = ?, starts_at = ?, ends_at = ?, status = 'confirmed',
+              confirmed_at = ?, notes = ?, updated_at = ?
+          WHERE id = ?
+        `, [prof.id, c.startsAt, c.endsAt, nowIso, nextNotes, nowIso, row.id]);
+        return c;
       });
       if (!check.ok) {
         return res.status(409).json({ error: check.reason, code: "SLOT_CONFLICT" });
       }
-
-      const noteLine = `[${nowIso.slice(0, 16)}] Reagendado pelo paciente (de ${row.starts_at} para ${check.startsAt}).`;
-      const nextNotes = row.notes ? `${row.notes}\n${noteLine}` : noteLine;
-
-      db.prepare(`
-        UPDATE appointments
-        SET professional_id = ?, starts_at = ?, ends_at = ?, status = 'confirmed',
-            confirmed_at = ?, notes = ?, updated_at = ?
-        WHERE id = ?
-      `).run(prof.id, check.startsAt, check.endsAt, nowIso, nextNotes, nowIso, row.id);
 
       void dispatchWebhookEvent(db, row.clinic_id, "appointment.rescheduled", {
         appointment_id: row.id,

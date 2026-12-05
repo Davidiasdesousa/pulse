@@ -631,7 +631,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       const sent = msg.status !== "failed";
       // So conta como "contatado" se a mensagem saiu; se falhou, fica na conversa para tentar de novo.
       const action = sent
-        ? recordRecoveryAction(db, req.clinic, {
+        ? await recordRecoveryAction(db, req.clinic, {
             patientId: patient.id,
             queueType: body.queueType,
             appointmentId: body.appointmentId,
