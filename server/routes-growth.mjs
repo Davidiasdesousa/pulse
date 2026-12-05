@@ -3214,10 +3214,16 @@ export function createPublicApiV1Router(db) {
           if (!recheck.ok) return recheck;
         }
         if (novoPaciente) {
-          await tx.run(`
-            INSERT INTO patients (id, clinic_id, name, phone, email, stage, estimated_value_cents, source, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'api_v1', ?, ?)
-          `, novoPaciente.params);
+          // Refaz a busca por telefone dentro da tx: outra requisicao pode ter criado o paciente durante o await do Pix.
+          const jaExiste = await tx.one("SELECT id FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, novoPaciente.params[3]]);
+          if (jaExiste) {
+            patientId = jaExiste.id;
+          } else {
+            await tx.run(`
+              INSERT INTO patients (id, clinic_id, name, phone, email, stage, estimated_value_cents, source, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'agendado', ?, 'api_v1', ?, ?)
+            `, novoPaciente.params);
+          }
         }
         await tx.run(`
           INSERT INTO appointments (

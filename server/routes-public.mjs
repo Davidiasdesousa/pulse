@@ -690,7 +690,7 @@ export function createPublicRouter(db) {
             JSON.stringify(history),
             nowIso,
             patientId,
-        ]);
+          ]);
         } else {
           patientId = makeId("pat");
           const stageHistory = [
@@ -721,7 +721,7 @@ export function createPublicRouter(db) {
             JSON.stringify(stageHistory),
             nowIso,
             nowIso,
-        ]);
+          ]);
         }
 
         const depositStatus = depositCents > 0 ? "pending" : "none";
@@ -774,7 +774,7 @@ export function createPublicRouter(db) {
             pixResult?.payload || "",
             slotCheck.startsAt.slice(0, 10),
             nowIso,
-        ]);
+          ]);
         }
 
         return null;

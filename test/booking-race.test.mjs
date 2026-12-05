@@ -151,3 +151,36 @@ test("criações simultâneas pela API v1 no mesmo horário: 1 aceita, o resto r
   const pac = await db.one("SELECT COUNT(*) AS n FROM patients WHERE name LIKE 'Api %'");
   assert.equal(pac.n, 1);
 });
+
+test("API v1 com Pix: mesmo telefone novo em requisições simultâneas cria um só paciente", async () => {
+  const clinic = await db.one("SELECT id FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
+  await db.run("UPDATE clinics SET deposit_required = 1, pix_key = ?, pix_key_type = 'aleatoria' WHERE id = ?", ["chave-pix-de-teste-0001", clinic.id]);
+  await db.run("UPDATE services SET deposit_cents = 5000 WHERE id = ?", [ctx.service.id]);
+  const rawKey = "pls_live_dedupepacientetestekey01";
+  await db.run(
+    "INSERT INTO api_keys (id, clinic_id, name, key_prefix, key_hash, scopes_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+    ["key_dedup", clinic.id, "dedup", rawKey.slice(0, 15), hashSecret(rawKey), JSON.stringify(["read", "write"]), new Date().toISOString()],
+  );
+  const respostas = await Promise.all(
+    Array.from({ length: 3 }, () =>
+      fetch(`${base}/api/v1/appointments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${rawKey}` },
+        body: JSON.stringify({
+          startsAt: ctx.slots[7 % ctx.slots.length].startsAt,
+          allowOverlap: true,
+          professionalId: ctx.prof.id,
+          serviceId: ctx.service.id,
+          patientName: "Paciente Dedup",
+          patientPhone: "11977776666",
+        }),
+      }),
+    ),
+  );
+  const status = respostas.map((r) => r.status);
+  assert.deepEqual(status, [201, 201, 201]);
+  const pac = await db.one("SELECT COUNT(*) AS n FROM patients WHERE name = 'Paciente Dedup'");
+  assert.equal(pac.n, 1);
+  const tx = await db.one("SELECT COUNT(*) AS n FROM transactions WHERE category = 'sinal_pix' AND patient_id IN (SELECT id FROM patients WHERE name = 'Paciente Dedup')");
+  assert.equal(tx.n, 3);
+});
