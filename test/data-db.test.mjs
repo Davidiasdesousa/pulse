@@ -70,8 +70,15 @@ test("repasse legado funciona", () => {
   assert.equal(db.prepare("SELECT 1 AS x").get().x, 1);
 });
 
-const comTimeout = (p, ms = 2000) =>
-  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout (deadlock)")), ms))]);
+const comTimeout = async (p, ms = 2000) => {
+  let timer;
+  try {
+    return await Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout (deadlock)")), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("db externo dentro da tx entra na tx (sem deadlock)", async () => {
   const db = novoDb();
@@ -263,4 +270,145 @@ test("handle vazado solto durante outra tx que desfaz nao escreve nela", async (
   soltar();
   await assert.rejects(tx2, /falha2/);
   assert.equal(await count(db), 0);
+});
+
+test("Promise.all fail-fast: nada vaza depois que a tx de topo desfaz", async () => {
+  const db = novoDb();
+  let filhoB;
+  await comTimeout(assert.rejects(db.tx(async (tx) => {
+    await Promise.all([
+      tx.tx(async () => { throw new Error("a"); }),
+      (filhoB = tx.tx(async (sp) => {
+        await ins(sp, "b1");
+        await espera(20);
+        await ins(sp, "b2");
+        await db.run("INSERT INTO t (v) VALUES (?)", ["b-db"]);
+      })),
+    ]);
+  }), /^Error: a$/));
+  await filhoB.catch(() => {});
+  await espera(40);
+  assert.deepEqual(await vals(db), []);
+  assert.notEqual(db.raw.isTransaction, true);
+  await db.tx(async (tx) => { await ins(tx, "ok"); });
+  assert.deepEqual(await vals(db), ["ok"]);
+});
+
+test("pai encerra com filho em andamento: filho cancelado, db externo cai no caminho normal", async () => {
+  const db = novoDb();
+  let filho;
+  await assert.rejects(comTimeout(db.tx(async (tx) => {
+    filho = tx.tx(async (sp) => {
+      await ins(sp, "c1");
+      await espera(30);
+      await assert.rejects(ins(sp, "c2"), /encerrada/);
+      await db.run("INSERT INTO t (v) VALUES (?)", ["c-db"]); // sem tx viva: trava normal, autocommit
+    });
+    filho.catch(() => {});
+    await espera(5);
+    throw new Error("p");
+  })), /^Error: p$/);
+  await assert.rejects(filho, /encerrada/);
+  assert.deepEqual(await vals(db), ["c-db"]);
+  assert.notEqual(db.raw.isTransaction, true);
+});
+
+test("neto aberto depois do fim da tx de topo rejeita sem emitir SQL", async () => {
+  const db = novoDb();
+  let soltar;
+  const portao = new Promise((r) => { soltar = r; });
+  let chamou = false;
+  let filho;
+  await db.tx(async (tx) => {
+    filho = tx.tx(async (sp) => {
+      await portao;
+      await assert.rejects(sp.tx(async () => { chamou = true; }), /encerrada/);
+    });
+    filho.catch(() => {});
+    await espera(5);
+  });
+  soltar();
+  await assert.rejects(filho, /encerrada/);
+  assert.equal(chamou, false);
+  assert.notEqual(db.raw.isTransaction, true);
+  await db.tx(async (tx) => { await ins(tx, "ok"); });
+  assert.equal(await count(db), 1);
+});
+
+test("escrita do pai durante filho aberto espera e nao e desfeita pelo rollback do filho", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await Promise.all([
+      tx.tx(async (sp) => { await ins(sp, "filho"); await espera(20); throw new Error("f"); }).catch(() => {}),
+      (async () => { await espera(5); await ins(tx, "parent-concurrent"); })(),
+    ]);
+  }));
+  assert.deepEqual(await vals(db), ["parent-concurrent"]);
+});
+
+test("db externo cujo contexto e o pai tambem espera o filho aberto", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await Promise.all([
+      tx.tx(async (sp) => { await ins(sp, "filho"); await espera(20); throw new Error("f"); }).catch(() => {}),
+      (async () => { await espera(5); await db.run("INSERT INTO t (v) VALUES (?)", ["pai-db"]); })(),
+    ]);
+  }));
+  assert.deepEqual(await vals(db), ["pai-db"]);
+});
+
+test("handle do ancestral usado de dentro do filho roda dentro do filho (sem deadlock)", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    await assert.rejects(tx.tx(async () => {
+      await ins(tx, "via-ancestral"); // contexto e o filho: roda direto, e e desfeito com ele
+      throw new Error("f");
+    }), /^Error: f$/);
+  }));
+  assert.deepEqual(await vals(db), ["pai"]);
+});
+
+test("continuacao vazada de savepoint encerrado usa o db externo sem deadlock", async () => {
+  const db = novoDb();
+  await comTimeout(db.tx(async (tx) => {
+    let p;
+    await tx.tx(async () => { p = espera(5).then(() => db.run("INSERT INTO t (v) VALUES (?)", ["late"])); });
+    await p;
+  }));
+  assert.deepEqual(await vals(db), ["late"]);
+});
+
+test("irmao na fila quando o pai termina nao abre savepoint", async () => {
+  const db = novoDb();
+  let rodou = false;
+  let irmaoB;
+  await assert.rejects(comTimeout(db.tx(async (tx) => {
+    tx.tx(async () => { await espera(20); }).catch(() => {});
+    irmaoB = tx.tx(async (sp) => { rodou = true; await ins(sp, "b"); });
+    irmaoB.catch(() => {});
+    await espera(5);
+    throw new Error("p");
+  })), /^Error: p$/);
+  await assert.rejects(irmaoB, /encerrada/);
+  assert.equal(rodou, false);
+  assert.notEqual(db.raw.isTransaction, true);
+  assert.equal(await count(db), 0);
+});
+
+test("handle de savepoint ativo chamado do contexto do pai aninha sob esse savepoint", async () => {
+  const db = novoDb();
+  let hA;
+  let pronto;
+  const aPronto = new Promise((r) => { pronto = r; });
+  let soltar;
+  const portao = new Promise((r) => { soltar = r; });
+  await comTimeout(db.tx(async (tx) => {
+    const pA = tx.tx(async (a) => { hA = a; pronto(); await portao; await ins(a, "a"); });
+    await aPronto;
+    await hA.tx(async (i) => { await ins(i, "i"); }); // store = pai; deve aninhar sob A, nao esperar a fila do pai
+    soltar();
+    await pA;
+  }));
+  assert.deepEqual(await vals(db), ["i", "a"]);
 });

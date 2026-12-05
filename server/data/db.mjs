@@ -25,20 +25,30 @@ import { AsyncLocalStorage } from "node:async_hooks";
  *
  * Reentrancia: o callback da tx roda dentro de um AsyncLocalStorage. Chamadas ao
  * `db` EXTERNO feitas nesse contexto (ex.: helpers que recebem `db` e sao chamados
- * dentro da tx) entram na transacao, sem esperar. Terminada a tx, o contexto e marcado como fechado e
+ * dentro da tx) entram na transacao, sem esperar. Terminada a tx, o contexto e marcado como
+ * fechado e
  * continuacoes que o herdaram voltam ao caminho normal (com trava). O handle `tx`
  * e criado por transacao e rejeita ("tx ja encerrada") depois que ela termina.
  *
  * Tx aninhada = SAVEPOINT: `tx.tx(fn)` (handle) ou `db.tx(fn)` (externo, dentro de uma
  * tx aberta) abrem `SAVEPOINT sp_n`. fn resolve -> RELEASE; fn lanca -> ROLLBACK TO +
  * RELEASE e relanca (a tx pai segue utilizavel). fn recebe um handle proprio, valido
- * so enquanto o savepoint esta aberto (depois: "tx ja encerrada"); o `db` externo
- * dentro de fn entra no savepoint (ALS). Savepoints sao uma pilha, entao irmaos
- * concorrentes no mesmo pai sao serializados (FIFO por pai). Regra anti-deadlock: o
- * pai do novo savepoint e o contexto ATIVO MAIS INTERNO do contexto assincrono atual
- * (o store do ALS, se descende do handle usado), nao o ancestral cujo handle foi
- * chamado; assim, de dentro de um filho ativo, `tx.tx` do ancestral aninha sob o
- * filho em vez de esperar a fila do ancestral. Vale igual no adaptador Postgres.
+ * so enquanto o savepoint esta aberto (depois: "tx ja encerrada"). Regras:
+ * - Viva: um contexto so esta vivo se ele E TODOS os ancestrais estao abertos. Quando a
+ *   tx de topo termina, descendentes ainda em andamento (filhos nao aguardados) sao
+ *   cancelados: suas operacoes posteriores rejeitam "tx ja encerrada" e nenhum SQL e
+ *   emitido por eles. A tx de topo NAO espera esses filhos.
+ * - Store do ALS: `db` externo e savepoints usam o store resolvido para o ancestral
+ *   vivo mais proximo (um store encerrado cai no pai vivo; sem nenhum vivo, caminho
+ *   normal com trava global). Num `handle.tx(...)`, o store so vale se estiver vivo e
+ *   descender do handle chamado; senao o savepoint aninha sob o ctx do handle.
+ * - Pilha: savepoints sao uma pilha, entao irmaos concorrentes no mesmo pai sao
+ *   serializados (FIFO por pai). O savepoint segura a fila do pai ate terminar; assim,
+ *   operacoes diretas do pai (handle ou `db` externo cujo contexto resolve para o pai)
+ *   esperam o filho acabar (senao o ROLLBACK TO do filho desfaria escritas do pai).
+ *   Operacoes feitas de dentro do filho ou de seus descendentes (inclusive pelo handle
+ *   de um ancestral) resolvem para o contexto mais interno e rodam direto: sem deadlock.
+ * Vale igual no adaptador Postgres (um client por tx).
  *
  * Atencao: se o contexto assincrono se perder (ex.: fila/biblioteca de callbacks
  * criada antes da tx), uma chamada ao `db` externo de dentro da tx espera a trava
@@ -54,8 +64,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export function wrapSqlite(raw) {
   let tail = Promise.resolve();
   const als = new AsyncLocalStorage();
-  const dentroDeTx = () => als.getStore()?.aberta === true;
-
   /** Entra na fila; devolve a funcao que libera a vez. */
   async function acquire() {
     const anterior = tail;
@@ -82,20 +90,24 @@ export function wrapSqlite(raw) {
     },
   };
 
-  /** Executa `fn` segurando a trava. */
-  async function locked(fn) {
-    if (dentroDeTx()) return fn();
-    const release = await acquire();
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
-  }
+  /** Vivo = o contexto e todos os ancestrais abertos. */
+  const viva = (c) => {
+    for (let x = c; x; x = x.pai) if (!x.aberta) return false;
+    return true;
+  };
+  /** Ancestral vivo mais proximo (inclusive o proprio), ou null. */
+  const efetivo = (c) => {
+    for (let x = c; x; x = x.pai) if (viva(x)) return x;
+    return null;
+  };
+  const descendeDe = (ctx, ancestral) => {
+    for (let c = ctx; c; c = c.pai) if (c === ancestral) return true;
+    return false;
+  };
 
   let spSeq = 0;
 
-  /** Fila FIFO por contexto pai (irmaos concorrentes). */
+  /** Fila FIFO por contexto (irmaos concorrentes e operacoes do pai). */
   async function acquireCtx(ctx) {
     const anterior = ctx.tail;
     let release;
@@ -104,32 +116,60 @@ export function wrapSqlite(raw) {
     return release;
   }
 
-  const descendeDe = (ctx, ancestral) => {
-    for (let c = ctx; c; c = c.pai) if (c === ancestral) return true;
-    return false;
-  };
+  /** Executa `fn` no contexto `ctx`, esperando seus filhos ativos. */
+  async function noCtx(ctx, fn) {
+    if (!viva(ctx)) throw new Error("tx ja encerrada");
+    const release = await acquireCtx(ctx);
+    try {
+      if (!viva(ctx)) throw new Error("tx ja encerrada");
+      return await fn();
+    } finally {
+      release();
+    }
+  }
 
-  /** Abre um SAVEPOINT sob o contexto ativo mais interno (ver comentario do wrapper). */
+  /** Executa `fn` pelo `db` externo: dentro de tx viva (store) ou segurando a trava. */
+  async function locked(fn) {
+    const ctx = efetivo(als.getStore());
+    if (ctx) return noCtx(ctx, fn);
+    const release = await acquire();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /** Abre um SAVEPOINT sob o contexto vivo mais interno (ver comentario do wrapper). */
   async function savepoint(base, fn) {
-    if (!base.aberta) throw new Error("tx ja encerrada");
-    const store = als.getStore();
-    const pai = store?.aberta === true && descendeDe(store, base) ? store : base;
+    if (!viva(base)) throw new Error("tx ja encerrada");
+    const store = efetivo(als.getStore());
+    const pai = store && descendeDe(store, base) ? store : base;
     const release = await acquireCtx(pai);
     try {
-      if (!pai.aberta) throw new Error("tx ja encerrada");
+      if (!viva(pai)) throw new Error("tx ja encerrada");
       const nome = `sp_${++spSeq}`;
       raw.exec(`SAVEPOINT ${nome}`);
       const ctx = { aberta: true, pai, tail: Promise.resolve() };
       try {
-        const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
+        let resultado;
+        try {
+          resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
+        } catch (err) {
+          // Pai encerrado: a tx de topo ja desfez/confirmou tudo, nao ha SQL a emitir.
+          if (viva(pai)) {
+            try {
+              raw.exec(`ROLLBACK TO SAVEPOINT ${nome}`);
+              raw.exec(`RELEASE SAVEPOINT ${nome}`);
+            } catch (rbErr) {
+              throw new Error("falha ao desfazer o savepoint", { cause: rbErr });
+            }
+          }
+          throw err;
+        }
+        if (!viva(pai)) throw new Error("tx ja encerrada");
         raw.exec(`RELEASE SAVEPOINT ${nome}`);
         return resultado;
-      } catch (err) {
-        try {
-          raw.exec(`ROLLBACK TO SAVEPOINT ${nome}`);
-          raw.exec(`RELEASE SAVEPOINT ${nome}`);
-        } catch { /* tx pai ja desfeita */ }
-        throw err;
       } finally {
         ctx.aberta = false;
       }
@@ -138,18 +178,20 @@ export function wrapSqlite(raw) {
     }
   }
 
-  /** Handle por tx: qualquer operacao depois do fim da tx rejeita. */
+  /** Handle por tx: qualquer operacao depois do fim da tx (ou de um ancestral) rejeita. */
   function criarHandle(ctx) {
-    const vivo = () => {
-      if (!ctx.aberta) throw new Error("tx ja encerrada");
+    const exec = (fn) => {
+      if (!viva(ctx)) return Promise.reject(new Error("tx ja encerrada"));
+      const store = efetivo(als.getStore());
+      return noCtx(store && descendeDe(store, ctx) ? store : ctx, fn);
     };
     return {
       dialect: "sqlite",
-      async one(sql, params) { vivo(); return ops.one(sql, params); },
-      async all(sql, params) { vivo(); return ops.all(sql, params); },
-      async run(sql, params) { vivo(); return ops.run(sql, params); },
-      async script(sql) { vivo(); return ops.script(sql); },
-      tx(fn) { return savepoint(ctx, fn); },
+      one: (sql, params) => exec(() => ops.one(sql, params)),
+      all: (sql, params) => exec(() => ops.all(sql, params)),
+      run: (sql, params) => exec(() => ops.run(sql, params)),
+      script: (sql) => exec(() => ops.script(sql)),
+      tx: (fn) => savepoint(ctx, fn),
       async close() {},
     };
   }
@@ -162,7 +204,8 @@ export function wrapSqlite(raw) {
     run: (sql, params) => locked(() => ops.run(sql, params)),
     script: (sql) => locked(() => ops.script(sql)),
     tx: (fn) => {
-      if (dentroDeTx()) return savepoint(als.getStore(), fn);
+      const ctxAtual = efetivo(als.getStore());
+      if (ctxAtual) return savepoint(ctxAtual, fn);
       return locked(async () => {
         raw.exec("BEGIN IMMEDIATE");
         const ctx = { aberta: true, pai: null, tail: Promise.resolve() };
