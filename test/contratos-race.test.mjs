@@ -131,3 +131,29 @@ test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", async 
   const pagas = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ? AND status = 'paid'", [contractId])).n;
   assert.equal(pagas, 1);
 });
+
+test("cobranças simultâneas do mesmo mês de convênio lançam uma só cobrança", async () => {
+  const now = new Date().toISOString();
+  await db.run("INSERT INTO professionals (id, clinic_id, name, role, created_at) VALUES ('pro_conv', 'cli_contratos', 'Profissional Convenio', 'Medico', ?)", [now]);
+  const res = await fetch(`${base}/api/admin/contracts`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ kind: "convenio", title: "Convenio Teste", clientType: "convenio", clientName: "Convenio Teste", items: [{ name: "Consulta", unitCents: 10000 }], startsOn: "2029-12-01" }),
+  });
+  assert.equal(res.status, 201, await res.clone().text());
+  const contractId = (await res.json()).contract.id;
+  assert.equal((await statusDe(contractId, "ativo")).status, 200);
+  for (let i = 0; i < 2; i++) {
+    await db.run(
+      "INSERT INTO appointments (id, clinic_id, patient_id, professional_id, contract_id, starts_at, ends_at, status, price_cents, created_at, updated_at) VALUES (?, 'cli_contratos', ?, 'pro_conv', ?, ?, ?, 'completed', 10000, ?, ?)",
+      [makeId("apt"), patientId, contractId, `2030-01-1${i + 1}T10:00:00-03:00`, `2030-01-1${i + 1}T10:30:00-03:00`, now, now],
+    );
+  }
+  const rs = await Promise.all(Array.from({ length: 6 }, () => post(contractId, "bill", { month: "2030-01" })));
+  const st = codigos(rs);
+  assert.equal(st.filter((x) => x === 201).length, 1, String(st));
+  assert.equal(st.filter((x) => x === 409).length, 5, String(st));
+  const n = (await db.one("SELECT COUNT(*) AS n, SUM(amount_cents) AS t FROM transactions WHERE contract_id = ? AND category = 'convenio'", [contractId]));
+  assert.equal(n.n, 1);
+  assert.equal(n.t, 20000);
+});
