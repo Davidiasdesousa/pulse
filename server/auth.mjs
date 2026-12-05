@@ -134,32 +134,29 @@ function sanitizeUser(user) {
 // Isolamento multi-clinica: cada usuario so enxerga as clinicas em que e membro.
 // ---------------------------------------------------------------------------
 
-export function getMembershipRole(db, userId, clinicId) {
+export async function getMembershipRole(db, userId, clinicId) {
   if (!userId || !clinicId) return null;
-  const row = db
-    .prepare("SELECT role FROM clinic_members WHERE user_id = ? AND clinic_id = ? LIMIT 1")
-    .get(userId, clinicId);
+  const row = await db.one("SELECT role FROM clinic_members WHERE user_id = ? AND clinic_id = ? LIMIT 1", [userId, clinicId]);
   return row ? row.role : null;
 }
 
-export function addClinicMember(db, userId, clinicId, role = "owner") {
-  db.prepare(
+export async function addClinicMember(db, userId, clinicId, role = "owner") {
+  await db.run(
     "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?)",
-  ).run(userId, clinicId, role, new Date().toISOString());
+    [userId, clinicId, role, new Date().toISOString()],
+  );
 }
 
-export function listClinicsForUser(db, userId) {
+export async function listClinicsForUser(db, userId) {
   if (!userId) return [];
-  return db
-    .prepare(`
+  const rows = await db.all(`
       SELECT c.id, c.slug, c.name, c.specialty, c.logo_url, c.palette, c.primary_color, c.city, c.state, c.is_demo,
              m.role AS member_role, m.accesses AS member_accesses, m.professional_id AS member_professional_id
       FROM clinics c
       JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
       ORDER BY c.is_demo DESC, c.created_at ASC
-    `)
-    .all(userId)
-    .map((c) => ({
+    `, [userId]);
+  return rows.map((c) => ({
       id: c.id,
       slug: c.slug,
       name: c.name,
@@ -186,21 +183,19 @@ function pickDefaultClinicId(db, user, clinics) {
  * Resolve a clinica ativa SOMENTE entre as clinicas do usuario logado.
  * Retorna { clinic } ou { error: 403|404 }.
  */
-export function resolveClinicForUser(db, req) {
+export async function resolveClinicForUser(db, req) {
   const userId = req.user?.id;
   const requested = String(
     req.query?.clinicId || req.headers?.["x-clinic-id"] || req.body?.clinicId || "",
   ).trim();
 
   if (requested) {
-    const found = db
-      .prepare(`
+    const found = await db.one(`
         SELECT c.* FROM clinics c
         JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
         WHERE c.id = ? OR c.slug = ?
         LIMIT 1
-      `)
-      .get(userId, requested, requested);
+      `, [userId, requested, requested]);
     // Mesma resposta para "nao existe" e "nao e sua": nao revela ids de outras clinicas.
     if (!found) return { error: 403 };
     return { clinic: found };
@@ -208,20 +203,16 @@ export function resolveClinicForUser(db, req) {
 
   const fallback =
     (req.user?.defaultClinicId &&
-      db
-        .prepare(`
+      (await db.one(`
           SELECT c.* FROM clinics c
           JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
           WHERE c.id = ? LIMIT 1
-        `)
-        .get(userId, req.user.defaultClinicId)) ||
-    db
-      .prepare(`
+        `, [userId, req.user.defaultClinicId]))) ||
+    (await db.one(`
         SELECT c.* FROM clinics c
         JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
         ORDER BY c.is_demo DESC, c.created_at ASC LIMIT 1
-      `)
-      .get(userId);
+      `, [userId]));
   return fallback ? { clinic: fallback } : { error: 404 };
 }
 
@@ -253,11 +244,9 @@ export function parseAccesses(raw, role, professionalId = null) {
   return set;
 }
 
-export function getMembership(db, userId, clinicId) {
+export async function getMembership(db, userId, clinicId) {
   if (!userId || !clinicId) return null;
-  const row = db
-    .prepare("SELECT role, accesses, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ? LIMIT 1")
-    .get(userId, clinicId);
+  const row = await db.one("SELECT role, accesses, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ? LIMIT 1", [userId, clinicId]);
   if (!row) return null;
   return {
     role: row.role,
@@ -341,7 +330,7 @@ export const VER_COMO = ["recepcao", "enfermagem", "profissional"];
  * O servidor passa a tratar a requisição com os acessos dessa equipe, então o que aparece é o que ela vê de verdade.
  * Só para olhar: nada é gravado nesse modo.
  */
-function applyVerComo(db, req) {
+async function applyVerComo(db, req) {
   const ver = String(req.headers?.["x-pulso-ver-como"] || "").trim();
   if (!ver) return null;
   if (!req.clinicAccesses.has("gestao") || !VER_COMO.includes(ver)) {
@@ -353,8 +342,8 @@ function applyVerComo(db, req) {
   if (ver === "profissional") {
     const wanted = String(req.headers?.["x-pulso-ver-como-prof"] || "").trim();
     const prof =
-      (wanted && db.prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1").get(wanted, req.clinic.id)) ||
-      db.prepare("SELECT id FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY name LIMIT 1").get(req.clinic.id);
+      (wanted && (await db.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [wanted, req.clinic.id]))) ||
+      (await db.one("SELECT id FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY name LIMIT 1", [req.clinic.id]));
     req.professionalId = prof?.id || null;
   } else {
     req.professionalId = null;
@@ -368,14 +357,14 @@ function applyVerComo(db, req) {
 export function createActiveClinicMiddleware(db) {
   return async function activeClinic(req, res, next) {
     if (req.clinic) return roleGuard(db, req, res, next);
-    const result = resolveClinicForUser(db, req);
+    const result = await resolveClinicForUser(db, req);
     if (result.clinic) {
       req.clinic = result.clinic;
-      const membership = getMembership(db, req.user?.id, result.clinic.id);
+      const membership = await getMembership(db, req.user?.id, result.clinic.id);
       req.clinicRole = membership?.role || null;
       req.clinicAccesses = membership?.accesses || new Set();
       req.professionalId = membership?.professionalId || null;
-      const visitor = applyVerComo(db, req);
+      const visitor = await applyVerComo(db, req);
       if (visitor) return res.status(visitor.status).json(visitor.body);
       return roleGuard(db, req, res, next);
     }
@@ -410,15 +399,15 @@ export async function createSession(db, userId, req) {
   const expiresAt = new Date(now.getTime() + maxSeconds * 1000).toISOString();
 
   try {
-    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
+    await db.run("DELETE FROM sessions WHERE expires_at <= ?", [now.toISOString()]);
   } catch {
     // ignora
   }
 
-  db.prepare(`
+  await db.run(`
     INSERT INTO sessions (id, user_id, token_hash, expires_at, ip, user_agent, created_at, last_seen_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
+  `, [
     makeId("ses"),
     userId,
     tokenHash,
@@ -427,19 +416,18 @@ export async function createSession(db, userId, req) {
     String(req.headers["user-agent"] || "").slice(0, 200),
     now.toISOString(),
     now.toISOString(),
-  );
+  ]);
 
   return { rawToken, expiresAt };
 }
 
-export function getSessionUser(db, req) {
+export async function getSessionUser(db, req) {
   const cookies = parseCookies(req);
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) return null;
 
   const tokenHash = hashSecret(rawToken);
-  const row = db
-    .prepare(`
+  const row = await db.one(`
       SELECT
         s.id AS session_id,
         s.expires_at,
@@ -450,8 +438,7 @@ export function getSessionUser(db, req) {
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
       LIMIT 1
-    `)
-    .get(tokenHash);
+    `, [tokenHash]);
 
   if (!row || !row.active) return null;
   const now = Date.now();
@@ -459,11 +446,11 @@ export function getSessionUser(db, req) {
   const expired = new Date(row.expires_at).getTime() <= now;
   const idle = now - lastSeen > getSessionPolicy().idleMs;
   if (expired || idle) {
-    db.prepare("DELETE FROM sessions WHERE id = ?").run(row.session_id);
+    await db.run("DELETE FROM sessions WHERE id = ?", [row.session_id]);
     return null;
   }
   if (now - lastSeen > LAST_SEEN_WRITE_INTERVAL_MS) {
-    db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ?").run(new Date(now).toISOString(), row.session_id);
+    await db.run("UPDATE sessions SET last_seen_at = ? WHERE id = ?", [new Date(now).toISOString(), row.session_id]);
   }
 
   return {
@@ -476,7 +463,7 @@ export function getSessionUser(db, req) {
 // Chaves de API v1
 // ---------------------------------------------------------------------------
 
-export function authenticateApiKey(db, req) {
+export async function authenticateApiKey(db, req) {
   const authHeader = String(req.headers.authorization || "");
   const headerKey = String(req.headers["x-api-key"] || "");
   let rawKey = "";
@@ -488,22 +475,20 @@ export function authenticateApiKey(db, req) {
   if (!rawKey || !rawKey.startsWith("pls_")) return null;
 
   const keyHash = hashSecret(rawKey);
-  const row = db
-    .prepare(`
+  const row = await db.one(`
       SELECT id, clinic_id, name, key_prefix, scopes_json, active
       FROM api_keys
       WHERE key_hash = ? AND active = 1
       LIMIT 1
-    `)
-    .get(keyHash);
+    `, [keyHash]);
 
   if (!row) return null;
 
   try {
-    db.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").run(
+    await db.run("UPDATE api_keys SET last_used_at = ? WHERE id = ?", [
       new Date().toISOString(),
       row.id,
-    );
+    ]);
   } catch {
     // ignora
   }
@@ -518,8 +503,8 @@ export function authenticateApiKey(db, req) {
 }
 
 export function createRequireAuth(db) {
-  return function requireAuth(req, res, next) {
-    const session = getSessionUser(db, req);
+  return async function requireAuth(req, res, next) {
+    const session = await getSessionUser(db, req);
     if (session) {
       req.user = session.user;
       req.sessionId = session.sessionId;
@@ -536,14 +521,14 @@ export function createRequireAuth(db) {
 const apiKeyFailures = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 20 });
 
 export function createRequireApiKey(db, requiredScope = "read") {
-  return function requireApiKey(req, res, next) {
+  return async function requireApiKey(req, res, next) {
     const ipKey = `apikey:${getClientIp(req)}`;
     const limite = apiKeyFailures.check(ipKey);
     if (!limite.allowed) {
       res.setHeader("Retry-After", String(limite.retryAfterSec));
       return res.status(429).json({ error: "Muitas tentativas com chave inválida. Espere alguns minutos.", code: "RATE_LIMITED" });
     }
-    const apiKey = authenticateApiKey(db, req);
+    const apiKey = await authenticateApiKey(db, req);
     if (!apiKey) {
       apiKeyFailures.hit(ipKey);
       return res.status(401).json({
@@ -582,49 +567,47 @@ export const DEMO_TEAM = {
 };
 const DEMO_CLINIC_ID = "cli_helena";
 
-function ensureDemoMember(db, key) {
+async function ensureDemoMember(db, key) {
   const p = DEMO_TEAM[key];
   if (!p) return null;
-  if (!db.prepare("SELECT 1 FROM clinics WHERE id = ?").get(DEMO_CLINIC_ID)) return null;
-  const prof = p.professionalId ? db.prepare("SELECT 1 FROM professionals WHERE id = ? AND clinic_id = ?").get(p.professionalId, DEMO_CLINIC_ID) : null;
+  if (!(await db.one("SELECT 1 FROM clinics WHERE id = ?", [DEMO_CLINIC_ID]))) return null;
+  const prof = p.professionalId ? await db.one("SELECT 1 FROM professionals WHERE id = ? AND clinic_id = ?", [p.professionalId, DEMO_CLINIC_ID]) : null;
   const now = new Date().toISOString();
-  let row = db.prepare("SELECT * FROM users WHERE id = ?").get(p.id);
+  let row = await db.one("SELECT * FROM users WHERE id = ?", [p.id]);
   if (!row) {
-    db.prepare(`
+    await db.run(`
       INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
       VALUES (?, ?, ?, ?, 'atendente', ?, 1, ?)
-    `).run(p.id, p.name, p.email, hashPassword(crypto.randomBytes(24).toString("base64url")), DEMO_CLINIC_ID, now);
+    `, [p.id, p.name, p.email, hashPassword(crypto.randomBytes(24).toString("base64url")), DEMO_CLINIC_ID, now]);
   } else if (!row.active) {
-    db.prepare("UPDATE users SET active = 1 WHERE id = ?").run(p.id);
+    await db.run("UPDATE users SET active = 1 WHERE id = ?", [p.id]);
   }
-  db.prepare(`
+  await db.run(`
     INSERT INTO clinic_members (user_id, clinic_id, role, accesses, professional_id, created_at)
     VALUES (?, ?, 'atendente', ?, ?, ?)
     ON CONFLICT(user_id, clinic_id) DO UPDATE SET accesses = excluded.accesses, professional_id = excluded.professional_id
-  `).run(p.id, DEMO_CLINIC_ID, p.accesses, prof ? p.professionalId : null, now);
-  return db.prepare("SELECT * FROM users WHERE id = ?").get(p.id);
+  `, [p.id, DEMO_CLINIC_ID, p.accesses, prof ? p.professionalId : null, now]);
+  return db.one("SELECT * FROM users WHERE id = ?", [p.id]);
 }
 
-export function hardenInstallation(db, { log = console } = {}) {
+export async function hardenInstallation(db, { log = console } = {}) {
   if (!isDemoEnabled()) {
     // Equipe da demo fora do ar quando a demo está desligada.
     for (const p of Object.values(DEMO_TEAM)) {
-      db.prepare("UPDATE users SET active = 0 WHERE id = ? AND active = 1").run(p.id);
-      db.prepare("DELETE FROM sessions WHERE user_id = ?").run(p.id);
+      await db.run("UPDATE users SET active = 0 WHERE id = ? AND active = 1", [p.id]);
+      await db.run("DELETE FROM sessions WHERE user_id = ?", [p.id]);
     }
-    const demo = db
-      .prepare("SELECT id, password_hash FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1")
-      .get(DEMO_EMAIL);
+    const demo = await db.one("SELECT id, password_hash FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
     if (demo && verifyPassword(DEMO_PASSWORD, demo.password_hash)) {
-      db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(demo.id);
-      db.prepare("DELETE FROM sessions WHERE user_id = ?").run(demo.id);
+      await db.run("UPDATE users SET active = 0 WHERE id = ?", [demo.id]);
+      await db.run("DELETE FROM sessions WHERE user_id = ?", [demo.id]);
       log.warn?.(
         `[pulso] Conta demo ${DEMO_EMAIL} (senha publica) foi DESATIVADA porque o modo demo esta desligado.`,
       );
     }
   }
-  const activeUsers = db.prepare("SELECT COUNT(*) AS n FROM users WHERE active = 1").get()?.n || 0;
-  const totalUsers = db.prepare("SELECT COUNT(*) AS n FROM users").get()?.n || 0;
+  const activeUsers = (await db.one("SELECT COUNT(*) AS n FROM users WHERE active = 1"))?.n || 0;
+  const totalUsers = (await db.one("SELECT COUNT(*) AS n FROM users"))?.n || 0;
   if (totalUsers === 0 && isSetupTokenRequired()) {
     log.log?.(
       `\n[pulso] Instalacao sem administrador. Codigo de instalacao: ${getSetupToken()}\n` +
@@ -655,36 +638,32 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
   const accountLimiter = createRateLimiter({ maxAttempts: LOGIN_MAX_FAILS_PER_ACCOUNT });
   const ipLimiter = createRateLimiter({ maxAttempts: LOGIN_MAX_FAILS_PER_IP });
 
-  function getAuthMeta() {
-    const userCount = db.prepare("SELECT COUNT(*) AS total FROM users").get()?.total || 0;
-    const demoUser = db
-      .prepare("SELECT id FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1")
-      .get(DEMO_EMAIL);
+  async function getAuthMeta() {
+    const userCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
+    const demoUser = await db.one("SELECT id FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
     return {
       needsSetup: userCount === 0,
       setupTokenRequired: userCount === 0 && isSetupTokenRequired(),
       demoAvailable: isDemoEnabled() && Boolean(demoUser),
       // Pessoas da equipe demo que dá para "ser" no login (só com a clínica demo).
       demoRoles:
-        isDemoEnabled() && demoUser && db.prepare("SELECT 1 FROM clinics WHERE id = ?").get(DEMO_CLINIC_ID)
+        isDemoEnabled() && demoUser && (await db.one("SELECT 1 FROM clinics WHERE id = ?", [DEMO_CLINIC_ID]))
           ? ["gestao", ...Object.keys(DEMO_TEAM)]
           : [],
     };
   }
 
-  function authPayload(userRow) {
+  async function authPayload(userRow) {
     const user = sanitizeUser(userRow);
     // Sem foto própria: quem atende usa a foto que a clínica já mostra no site.
     if (!user.avatarUrl) {
-      const prof = db
-        .prepare(`
+      const prof = await db.one(`
           SELECT p.avatar_url FROM clinic_members m JOIN professionals p ON p.id = m.professional_id
           WHERE m.user_id = ? AND p.avatar_url != '' ORDER BY (m.clinic_id = ?) DESC LIMIT 1
-        `)
-        .get(user.id, user.defaultClinicId || "");
+        `, [user.id, user.defaultClinicId || ""]);
       if (prof?.avatar_url) user.avatarUrl = prof.avatar_url;
     }
-    const clinics = listClinicsForUser(db, user.id);
+    const clinics = await listClinicsForUser(db, user.id);
     return {
       authenticated: true,
       user,
@@ -693,13 +672,13 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     };
   }
 
-  router.get("/me", (req, res) => {
-    const meta = getAuthMeta();
-    const session = getSessionUser(db, req);
+  router.get("/me", async (req, res) => {
+    const meta = await getAuthMeta();
+    const session = await getSessionUser(db, req);
     if (!session) {
       return res.json({ authenticated: false, user: null, ...meta });
     }
-    const clinics = listClinicsForUser(db, session.user.id);
+    const clinics = await listClinicsForUser(db, session.user.id);
     return res.json({
       authenticated: true,
       user: session.user,
@@ -714,13 +693,14 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const gate = ipLimiter.check(`setup:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
-    const existingCount = db.prepare("SELECT COUNT(*) AS total FROM users").get()?.total || 0;
-    if (existingCount > 0) {
-      return res.status(409).json({
+    const alreadyConfigured = (res) =>
+      res.status(409).json({
         error: "O administrador inicial ja foi configurado. Use a tela de login.",
         code: "ALREADY_CONFIGURED",
       });
-    }
+
+    const existingCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
+    if (existingCount > 0) return alreadyConfigured(res);
 
     if (!checkSetupToken(req.body?.setupToken)) {
       ipLimiter.hit(`setup:${ip}`);
@@ -748,24 +728,32 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       });
     }
 
-    const firstClinic = db.prepare("SELECT id FROM clinics ORDER BY created_at ASC LIMIT 1").get();
     const userId = makeId("usr");
     const nowIso = new Date().toISOString();
+    const passwordHash = hashPassword(password);
 
-    db.prepare(`
-      INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
-      VALUES (?, ?, ?, ?, 'owner', ?, 1, ?)
-    `).run(userId, name, email, hashPassword(password), firstClinic?.id || null, nowIso);
+    // Contagem de usuarios + insercao na mesma transacao: setups simultaneos criam um so dono.
+    const created = await db.tx(async (tx) => {
+      const count = (await tx.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
+      if (count > 0) return false;
+      const firstClinic = await tx.one("SELECT id FROM clinics ORDER BY created_at ASC LIMIT 1");
+      await tx.run(`
+        INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
+        VALUES (?, ?, ?, ?, 'owner', ?, 1, ?)
+      `, [userId, name, email, passwordHash, firstClinic?.id || null, nowIso]);
 
-    // O dono da instalacao assume as clinicas que ja existem nela.
-    for (const c of db.prepare("SELECT id FROM clinics").all()) addClinicMember(db, userId, c.id, "owner");
+      // O dono da instalacao assume as clinicas que ja existem nela.
+      for (const c of await tx.all("SELECT id FROM clinics")) await addClinicMember(tx, userId, c.id, "owner");
+      return true;
+    });
+    if (!created) return alreadyConfigured(res);
 
     const { rawToken } = await createSession(db, userId, req);
     setSessionCookie(req, res, rawToken);
     await audit(db, req, "auth.setup", { userId, status: 201 });
 
-    const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
-    return res.status(201).json(authPayload(userRow));
+    const userRow = await db.one("SELECT * FROM users WHERE id = ?", [userId]);
+    return res.status(201).json(await authPayload(userRow));
   });
 
   router.post("/login", async (req, res) => {
@@ -795,9 +783,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       });
     }
 
-    const userRow = db
-      .prepare("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1")
-      .get(email);
+    const userRow = await db.one("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [email]);
 
     // Sempre calcula um hash, mesmo sem usuario: tempo de resposta igual nos dois casos.
     const ok = await verifyPasswordAsync(password, userRow ? userRow.password_hash : getDummyPasswordHash());
@@ -814,13 +800,13 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
     accountLimiter.reset(accountKey);
     if (passwordNeedsRehash(userRow.password_hash)) {
-      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), userRow.id);
+      await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(password), userRow.id]);
     }
 
     const { rawToken } = await createSession(db, userRow.id, req);
     setSessionCookie(req, res, rawToken);
     await audit(db, req, "auth.login", { userId: userRow.id, status: 200 });
-    return res.json(authPayload(userRow));
+    return res.json(await authPayload(userRow));
   });
 
   router.post("/demo-login", async (req, res) => {
@@ -837,15 +823,13 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
     // Somente a conta demo. Nunca cai para "o primeiro usuario" (isso entregaria o dono real).
-    const owner = db
-      .prepare("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1")
-      .get(DEMO_EMAIL);
+    const owner = await db.one("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
     // Entrar como alguém da equipe demo (recepção, enfermagem, médico). Só se a dona demo existe.
     const as = String(req.body?.as || "").trim();
     if (as && as !== "gestao" && !DEMO_TEAM[as]) {
       return res.status(400).json({ error: "Escolha recepção, enfermagem ou médico.", code: "INVALID_DEMO_ROLE" });
     }
-    const demoUser = owner && DEMO_TEAM[as] ? ensureDemoMember(db, as) : owner;
+    const demoUser = owner && DEMO_TEAM[as] ? await ensureDemoMember(db, as) : owner;
 
     if (!demoUser) {
       return res.status(404).json({
@@ -857,18 +841,18 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     rateLimiter.hit(rateKey);
     // Clínica demo sem ninguém marcado hoje: monta um dia com gente em cada etapa.
     try {
-      ensureDemoDay(db);
+      await ensureDemoDay(db);
     } catch {
       /* a demo abre mesmo sem o dia montado */
     }
     const { rawToken } = await createSession(db, demoUser.id, req);
     setSessionCookie(req, res, rawToken);
     await audit(db, req, "auth.demo_login", { userId: demoUser.id, status: 200 });
-    return res.json(authPayload(demoUser));
+    return res.json(await authPayload(demoUser));
   });
 
   router.post("/password", async (req, res) => {
-    const session = getSessionUser(db, req);
+    const session = await getSessionUser(db, req);
     if (!session) {
       return res.status(401).json({ error: "Faca login para continuar.", code: "UNAUTHORIZED" });
     }
@@ -878,7 +862,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const gate = accountLimiter.check(accountKey);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
-    const row = db.prepare("SELECT * FROM users WHERE id = ?").get(session.user.id);
+    const row = await db.one("SELECT * FROM users WHERE id = ?", [session.user.id]);
     if (!row || !(await verifyPasswordAsync(current, row.password_hash))) {
       accountLimiter.hit(accountKey);
       await audit(db, req, "auth.password_change_failed", { userId: session.user.id, status: 401 });
@@ -890,9 +874,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
         code: "WEAK_PASSWORD",
       });
     }
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(next), row.id);
+    await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(next), row.id]);
     // Troca de senha derruba todas as outras sessoes (ex.: celular roubado).
-    db.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").run(row.id, session.sessionId);
+    await db.run("DELETE FROM sessions WHERE user_id = ? AND id != ?", [row.id, session.sessionId]);
     await audit(db, req, "auth.password_changed", { userId: row.id, status: 200 });
     return res.json({ ok: true });
   });
@@ -901,8 +885,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const cookies = parseCookies(req);
     const rawToken = cookies[SESSION_COOKIE_NAME];
     if (rawToken) {
-      const session = getSessionUser(db, req);
-      db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashSecret(rawToken));
+      const session = await getSessionUser(db, req);
+      await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashSecret(rawToken)]);
       if (session) await audit(db, req, "auth.logout", { userId: session.user.id, status: 200 });
     }
     clearSessionCookie(req, res);
@@ -910,9 +894,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
   });
 
   router.post("/logout-all", async (req, res) => {
-    const session = getSessionUser(db, req);
+    const session = await getSessionUser(db, req);
     if (session) {
-      const removed = db.prepare("DELETE FROM sessions WHERE user_id = ?").run(session.user.id);
+      const removed = await db.run("DELETE FROM sessions WHERE user_id = ?", [session.user.id]);
       await audit(db, req, "auth.logout_all", {
         userId: session.user.id,
         status: 200,

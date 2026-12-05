@@ -57,7 +57,7 @@ export async function createApp({
   await backfillClinicMembers(db);
   ensurePrimeiroAcessoSchema(db);
   ensureMidiaSchema(db);
-  hardenInstallation(db, { log: silent ? {} : console });
+  await hardenInstallation(db, { log: silent ? {} : console });
   const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log: silent ? {} : console });
   const ai = createAiService(db, wa, { log: silent ? {} : console });
   const team = createAtendimentoService(db, wa, { ai });

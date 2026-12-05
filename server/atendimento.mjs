@@ -188,7 +188,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
   }
 
   /** Cria o login de um atendente (ou liga um usuario que ja existe) nesta clinica. */
-  function addMember(clinicId, { name, email, password, role = "atendente" }) {
+  async function addMember(clinicId, { name, email, password, role = "atendente" }) {
     const cleanEmail = normalizeEmail(email);
     const cleanName = String(name || "").trim().slice(0, 120);
     if (!MEMBER_ROLES.has(role) || role === "owner") throw fail(400, "Papel inválido.", "INVALID_ROLE");
@@ -209,7 +209,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     } else if (memberRole(clinicId, user.id)) {
       throw fail(409, "Essa pessoa já faz parte da equipe.", "ALREADY_MEMBER");
     }
-    addClinicMember(db, user.id, clinicId, role);
+    await addClinicMember(db, user.id, clinicId, role);
     return user;
   }
 

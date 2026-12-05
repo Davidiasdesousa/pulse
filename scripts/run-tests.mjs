@@ -751,7 +751,7 @@ try {
         body: "{}",
       });
       assert.equal(demo.status, 403);
-      hardenInstallation(db, { log: {} });
+      await hardenInstallation(db, { log: {} });
       const row = db.prepare("SELECT active FROM users WHERE email = 'admin@pulso.clinic'").get();
       assert.equal(row.active, 0, "Conta demo com senha publica tem que ser desativada");
       const me = await httpJson("/api/auth/me", { headers: { Cookie: adminCookie } });

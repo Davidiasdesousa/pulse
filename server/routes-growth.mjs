@@ -2155,7 +2155,7 @@ export function createGrowthAdminRouter(db) {
       nowIso,
     );
 
-    addClinicMember(db, req.user.id, id, "owner");
+    await addClinicMember(db, req.user.id, id, "owner");
     await audit(db, req, "clinic.create", { clinicId: id, status: 201 });
     const created = db.prepare("SELECT * FROM clinics WHERE id = ? LIMIT 1").get(id);
     return res.status(201).json({ clinic: formatClinicFull(created, getBaseOrigin(req)) });
@@ -2460,7 +2460,7 @@ export function createGrowthAdminRouter(db) {
         );
       }
 
-      addClinicMember(db, req.user.id, newClinicId, "owner");
+      await addClinicMember(db, req.user.id, newClinicId, "owner");
       db.exec("COMMIT");
     } catch (err) {
       db.exec("ROLLBACK");
@@ -2498,7 +2498,7 @@ export function createGrowthAdminRouter(db) {
   router.delete("/agency/clinics/:id", async (req, res) => {
     const targetId = String(req.params.id || "").trim();
     // Apagar exige ser DONO daquela clinica (antes qualquer usuario logado apagava qualquer uma).
-    if (getMembershipRole(db, req.user.id, targetId) !== "owner") {
+    if ((await getMembershipRole(db, req.user.id, targetId)) !== "owner") {
       await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
     }

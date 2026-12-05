@@ -685,9 +685,9 @@ export function createAdminRouter(db) {
    * GET /api/admin/context
    * Retorna contexto completo da clinica ativa, lista de clinicas, equipe e servicos.
    */
-  router.get("/context", (req, res) => {
+  router.get("/context", async (req, res) => {
     const clinic = req.clinic;
-    const clinics = listClinicsForUser(db, req.user.id);
+    const clinics = await listClinicsForUser(db, req.user.id);
 
     const professionals = db
       .prepare("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC")
