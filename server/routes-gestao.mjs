@@ -98,28 +98,24 @@ const brl = (c) => (c / 100).toLocaleString("pt-BR", { style: "currency", curren
 // ---------------------------------------------------------------- Relatório do mês
 
 /** Números de um mês. Atendimento conta pelo dia marcado; dinheiro recebido conta pelo dia em que entrou. */
-export function buildMonthReport(db, clinicId, month) {
-  const appts = db
-    .prepare(`
+export async function buildMonthReport(db, clinicId, month) {
+  const appts = await db.all(`
       SELECT a.id, a.status, a.kind, a.starts_at, a.price_cents, a.professional_id, a.service_id, a.patient_id, a.contract_id,
              s.name AS service_name, ct.client_name AS contract_title, ct.items_json AS contract_items
       FROM appointments a
       LEFT JOIN services s ON s.id = a.service_id
       LEFT JOIN contracts ct ON ct.id = a.contract_id
       WHERE a.clinic_id = ? AND substr(a.starts_at, 1, 7) = ? AND a.kind != 'block' AND a.status != 'blocked'
-    `)
-    .all(clinicId, month);
+    `, [clinicId, month]);
 
-  const tx = db
-    .prepare(`
+  const tx = await db.all(`
       SELECT type, status, category, amount_cents, professional_id, due_date, paid_at
       FROM transactions
       WHERE clinic_id = ? AND status != 'cancelled'
         AND (substr(COALESCE(paid_at, due_date), 1, 7) = ? OR (status = 'pending' AND substr(due_date, 1, 7) <= ?))
-    `)
-    .all(clinicId, month, month);
+    `, [clinicId, month, month]);
 
-  const profs = db.prepare("SELECT id, name, role, commission_pct, active FROM professionals WHERE clinic_id = ?").all(clinicId);
+  const profs = await db.all("SELECT id, name, role, commission_pct, active FROM professionals WHERE clinic_id = ?", [clinicId]);
 
   const s = {
     scheduled: appts.length,
@@ -217,9 +213,7 @@ export function buildMonthReport(db, clinicId, month) {
   }
 
   s.newPatients = Number(
-    db
-      .prepare("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ? AND substr(datetime(created_at, '-3 hours'), 1, 7) = ?")
-      .get(clinicId, month)?.n || 0,
+    (await db.one("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ? AND substr(datetime(created_at, '-3 hours'), 1, 7) = ?", [clinicId, month]))?.n || 0,
   );
 
   const decided = s.completed + s.noShow;
@@ -244,16 +238,16 @@ export function buildMonthReport(db, clinicId, month) {
 
 // ---------------------------------------------------------------- Contratos
 
-function nextNumber(db, clinicId) {
+async function nextNumber(db, clinicId) {
   const year = today().slice(0, 4);
-  const rows = db.prepare("SELECT number FROM contracts WHERE clinic_id = ? AND number LIKE ?").all(clinicId, `CT-${year}-%`);
+  const rows = await db.all("SELECT number FROM contracts WHERE clinic_id = ? AND number LIKE ?", [clinicId, `CT-${year}-%`]);
   const max = rows.reduce((m, r) => Math.max(m, Number(String(r.number).split("-")[2]) || 0), 0);
   return `CT-${year}-${String(max + 1).padStart(3, "0")}`;
 }
 
-function cleanItems(db, clinicId, raw, kind) {
+async function cleanItems(db, clinicId, raw, kind) {
   const list = Array.isArray(raw) ? raw : [];
-  const services = new Map(db.prepare("SELECT id, name, price_cents, sigtap_code FROM services WHERE clinic_id = ?").all(clinicId).map((s) => [s.id, s]));
+  const services = new Map((await db.all("SELECT id, name, price_cents, sigtap_code FROM services WHERE clinic_id = ?", [clinicId])).map((s) => [s.id, s]));
   const out = [];
   for (const it of list.slice(0, 60)) {
     const sid = clip(it?.serviceId, 80);
@@ -272,7 +266,7 @@ function cleanItems(db, clinicId, raw, kind) {
   return out;
 }
 
-function sessionsUsage(db, c) {
+async function sessionsUsage(db, c) {
   if (c.kind !== "paciente" || !c.patient_id) return null;
   const items = safeJsonParse(c.items_json, []);
   const ids = items.map((i) => i.serviceId).filter(Boolean);
@@ -281,23 +275,20 @@ function sessionsUsage(db, c) {
   const marks = ids.map(() => "?").join(",");
   const end = c.ends_on || "9999-12-31";
   const used = Number(
-    db
-      .prepare(`
+    (await db.one(`
         SELECT COUNT(*) AS n FROM appointments
         WHERE clinic_id = ? AND patient_id = ? AND status = 'completed' AND service_id IN (${marks})
           AND substr(starts_at, 1, 10) >= ? AND substr(starts_at, 1, 10) <= ?
-      `)
-      .get(c.clinic_id, c.patient_id, ...ids, c.starts_on, end)?.n || 0,
+      `, [c.clinic_id, c.patient_id, ...ids, c.starts_on, end]))?.n || 0,
   );
   return { total, used: Math.min(used, total || used), done: used };
 }
 
-function production(db, c, month) {
+async function production(db, c, month) {
   if (c.kind !== "convenio") return null;
   const items = safeJsonParse(c.items_json, []);
   const price = new Map(items.filter((i) => i.serviceId).map((i) => [i.serviceId, cents(i.unitCents)]));
-  const rows = db
-    .prepare(`
+  const rows = await db.all(`
       SELECT a.id, a.starts_at, a.status, a.price_cents, a.service_id, s.name AS service_name, p.name AS patient_name, pr.name AS professional_name
       FROM appointments a
       LEFT JOIN services s ON s.id = a.service_id
@@ -305,8 +296,7 @@ function production(db, c, month) {
       LEFT JOIN professionals pr ON pr.id = a.professional_id
       WHERE a.clinic_id = ? AND a.contract_id = ? AND substr(a.starts_at, 1, 7) = ?
       ORDER BY a.starts_at
-    `)
-    .all(c.clinic_id, c.id, month);
+    `, [c.clinic_id, c.id, month]);
   const list = rows.map((r) => ({
     appointmentId: r.id,
     date: r.starts_at,
@@ -320,9 +310,7 @@ function production(db, c, month) {
   const done = list.filter((r) => r.status === "completed");
   const totalCents = done.reduce((n, r) => n + r.valueCents, 0);
   const billed = c.monthly_cap_cents > 0 ? Math.min(totalCents, c.monthly_cap_cents) : totalCents;
-  const charge = db
-    .prepare("SELECT id, amount_cents, status FROM transactions WHERE contract_id = ? AND category = 'convenio' AND substr(due_date, 1, 7) = ? AND status != 'cancelled' LIMIT 1")
-    .get(c.id, addMonths(`${month}-01`, 1).slice(0, 7));
+  const charge = await db.one("SELECT id, amount_cents, status FROM transactions WHERE contract_id = ? AND category = 'convenio' AND substr(due_date, 1, 7) = ? AND status != 'cancelled' LIMIT 1", [c.id, addMonths(`${month}-01`, 1).slice(0, 7)]);
   return {
     month,
     label: monthLabel(month),
@@ -335,11 +323,9 @@ function production(db, c, month) {
   };
 }
 
-function formatContract(db, c, { month, detail = false } = {}) {
-  const patient = c.patient_id ? db.prepare("SELECT id, name, cpf, phone, email FROM patients WHERE id = ?").get(c.patient_id) : null;
-  const installments = db
-    .prepare("SELECT id, description, amount_cents, due_date, status, paid_at FROM transactions WHERE contract_id = ? AND category != 'convenio' ORDER BY due_date")
-    .all(c.id);
+async function formatContract(db, c, { month, detail = false } = {}) {
+  const patient = c.patient_id ? await db.one("SELECT id, name, cpf, phone, email FROM patients WHERE id = ?", [c.patient_id]) : null;
+  const installments = await db.all("SELECT id, description, amount_cents, due_date, status, paid_at FROM transactions WHERE contract_id = ? AND category != 'convenio' ORDER BY due_date", [c.id]);
   const paid = installments.filter((t) => t.status === "paid").reduce((n, t) => n + t.amount_cents, 0);
   const out = {
     id: c.id,
@@ -370,22 +356,22 @@ function formatContract(db, c, { month, detail = false } = {}) {
     activatedAt: c.activated_at,
     createdAt: c.created_at,
     paidCents: paid,
-    sessions: sessionsUsage(db, c),
+    sessions: await sessionsUsage(db, c),
     expired: Boolean(c.ends_on && c.ends_on < today() && c.status === "ativo"),
   };
   if (detail) {
     out.patient = patient ? { id: patient.id, name: patient.name, cpf: patient.cpf, phone: patient.phone, email: patient.email } : null;
     out.schedule = installments.map((t) => ({ id: t.id, description: t.description, amountCents: t.amount_cents, dueDate: t.due_date, status: t.status, paidAt: t.paid_at }));
-    out.production = production(db, c, month || today().slice(0, 7));
+    out.production = await production(db, c, month || today().slice(0, 7));
   } else if (c.kind === "convenio") {
-    const p = production(db, c, today().slice(0, 7));
+    const p = await production(db, c, today().slice(0, 7));
     out.monthCompleted = p.completed;
     out.monthTotalCents = p.totalCents;
   }
   return out;
 }
 
-function readBody(db, clinic, body, current) {
+async function readBody(db, clinic, body, current) {
   const kind = current ? current.kind : clip(body.kind, 20);
   if (!KINDS.has(kind)) throw fail(400, "Escolha o tipo: paciente ou convênio.", "INVALID_KIND");
   const pick = (k, fallback) => (body[k] !== undefined ? body[k] : fallback);
@@ -397,7 +383,7 @@ function readBody(db, clinic, body, current) {
   let proposalId = current?.proposal_id || null;
   if (kind === "paciente") {
     if (body.patientId !== undefined) {
-      const p = db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(clip(body.patientId, 80), clinic.id);
+      const p = await db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ?", [clip(body.patientId, 80), clinic.id]);
       if (!p) throw fail(400, "Escolha o paciente do contrato.", "INVALID_PATIENT");
       patientId = p.id;
     }
@@ -405,7 +391,7 @@ function readBody(db, clinic, body, current) {
     if (body.proposalId !== undefined) {
       if (!body.proposalId) proposalId = null;
       else {
-        const pr = db.prepare("SELECT id FROM proposals WHERE id = ? AND clinic_id = ? AND patient_id = ?").get(clip(body.proposalId, 80), clinic.id, patientId);
+        const pr = await db.one("SELECT id FROM proposals WHERE id = ? AND clinic_id = ? AND patient_id = ?", [clip(body.proposalId, 80), clinic.id, patientId]);
         if (!pr) throw fail(400, "A proposta não é deste paciente.", "INVALID_PROPOSAL");
         proposalId = pr.id;
       }
@@ -417,7 +403,7 @@ function readBody(db, clinic, body, current) {
   const clientName = kind === "convenio" ? clip(pick("clientName", current?.client_name), 160) : "";
   if (kind === "convenio" && clientName.length < 2) throw fail(400, "Informe o nome do convênio, prefeitura ou empresa.", "INVALID_CLIENT");
 
-  const items = body.items !== undefined ? cleanItems(db, clinic.id, body.items, kind) : safeJsonParse(current?.items_json, []);
+  const items = body.items !== undefined ? await cleanItems(db, clinic.id, body.items, kind) : safeJsonParse(current?.items_json, []);
   if (kind === "convenio" && !items.length) throw fail(400, "Coloque ao menos um serviço na tabela de preços.", "INVALID_ITEMS");
 
   const itemsSum = items.reduce((n, i) => n + i.qty * i.unitCents, 0);
@@ -462,16 +448,16 @@ function readBody(db, clinic, body, current) {
 }
 
 /** Parcelas do contrato de paciente no Financeiro. Proposta já cobrada: aproveita o que existe. */
-function createInstallments(db, clinic, c) {
+async function createInstallments(db, clinic, c) {
   if (c.kind !== "paciente") return 0;
-  const has = db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?").get(c.id).n;
+  const has = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?", [c.id])).n;
   if (has) return 0;
-  const patient = db.prepare("SELECT name FROM patients WHERE id = ?").get(c.patient_id);
+  const patient = await db.one("SELECT name FROM patients WHERE id = ?", [c.patient_id]);
   let already = 0;
   if (c.proposal_id) {
-    const prev = db.prepare("SELECT id, amount_cents FROM transactions WHERE proposal_id = ? AND clinic_id = ? AND status != 'cancelled'").all(c.proposal_id, clinic.id);
+    const prev = await db.all("SELECT id, amount_cents FROM transactions WHERE proposal_id = ? AND clinic_id = ? AND status != 'cancelled'", [c.proposal_id, clinic.id]);
     for (const t of prev) {
-      db.prepare("UPDATE transactions SET contract_id = ? WHERE id = ?").run(c.id, t.id);
+      await db.run("UPDATE transactions SET contract_id = ? WHERE id = ?", [c.id, t.id]);
       already += t.amount_cents;
     }
   }
@@ -481,12 +467,12 @@ function createInstallments(db, clinic, c) {
   const base = Math.floor(rest / n);
   const first = rest - base * (n - 1);
   const now = new Date().toISOString();
-  const prof = c.proposal_id ? db.prepare("SELECT professional_id FROM proposals WHERE id = ?").get(c.proposal_id)?.professional_id || null : null;
+  const prof = c.proposal_id ? (await db.one("SELECT professional_id FROM proposals WHERE id = ?", [c.proposal_id]))?.professional_id || null : null;
   for (let i = 0; i < n; i++) {
-    db.prepare(`
+    await db.run(`
       INSERT INTO transactions (id, clinic_id, patient_id, proposal_id, professional_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 'income', 'contrato', ?, ?, ?, 'pending', ?, ?)
-    `).run(
+    `, [
       makeId("tx"),
       clinic.id,
       c.patient_id,
@@ -498,7 +484,7 @@ function createInstallments(db, clinic, c) {
       c.method,
       addMonths(c.first_due_date || c.starts_on, i),
       now,
-    );
+    ]);
   }
   return n;
 }
@@ -514,22 +500,21 @@ export function createGestaoRouter(db) {
   // Meu perfil: nome da pessoa e, se ela atende, o cadastro dela na agenda
   // (especialidade, registro no conselho, sala, apresentação).
   // ---------------------------------------------------------------------
-  const perfilOf = (req) => {
-    const user = db.prepare("SELECT id, name, email, avatar_url, created_at FROM users WHERE id = ?").get(req.user.id);
+  const perfilOf = async (req) => {
+    const user = await db.one("SELECT id, name, email, avatar_url, created_at FROM users WHERE id = ?", [req.user.id]);
     const prof = req.professionalId
-      ? db.prepare("SELECT id, name, role, registry, room_name, bio, slot_interval_min, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?").get(req.professionalId, req.clinic.id)
+      ? await db.one("SELECT id, name, role, registry, room_name, bio, slot_interval_min, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [req.professionalId, req.clinic.id])
       : null;
     const hoje = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
     const stats = prof
-      ? db
-          .prepare(
+      ? await db.one(
             `SELECT
                SUM(CASE WHEN substr(starts_at, 1, 10) = ? AND status NOT IN ('cancelled','blocked') AND kind != 'block' THEN 1 ELSE 0 END) AS hoje,
                SUM(CASE WHEN substr(starts_at, 1, 10) >= date(?, '-30 day') AND substr(starts_at, 1, 10) <= ? AND status = 'completed' THEN 1 ELSE 0 END) AS mes,
                COUNT(DISTINCT CASE WHEN status = 'completed' THEN patient_id END) AS pacientes
              FROM appointments WHERE clinic_id = ? AND professional_id = ?`,
+            [hoje, hoje, hoje, req.clinic.id, prof.id],
           )
-          .get(hoje, hoje, hoje, req.clinic.id, prof.id)
       : null;
     return {
       clinicName: req.clinic.name,
@@ -542,20 +527,20 @@ export function createGestaoRouter(db) {
         : null,
     };
   };
-  router.get("/me/perfil", (req, res) => res.json(perfilOf(req)));
+  router.get("/me/perfil", async (req, res) => res.json(await perfilOf(req)));
   router.put("/me/perfil", async (req, res) => {
     const b = req.body || {};
     const name = String(b.name ?? "").trim().slice(0, 120);
     if (b.name !== undefined && name.length < 3) return res.status(400).json({ error: "Escreva o nome completo.", code: "INVALID_NAME" });
-    if (name) db.prepare("UPDATE users SET name = ? WHERE id = ?").run(name, req.user.id);
+    if (name) await db.run("UPDATE users SET name = ? WHERE id = ?", [name, req.user.id]);
     const p = b.professional;
     if (p && req.professionalId) {
-      const cur = db.prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ?").get(req.professionalId, req.clinic.id);
+      const cur = await db.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ?", [req.professionalId, req.clinic.id]);
       if (cur) {
         const txt = (v, max, fb) => (v === undefined || v === null ? fb : String(v).trim().slice(0, max));
         const interval = p.slotIntervalMin === undefined ? cur.slot_interval_min : Math.round(Number(p.slotIntervalMin));
         if (![10, 15, 20, 30, 40, 45, 60].includes(interval)) return res.status(400).json({ error: "Intervalo da agenda inválido.", code: "INVALID_INTERVAL" });
-        db.prepare("UPDATE professionals SET name = ?, role = ?, registry = ?, room_name = ?, bio = ?, slot_interval_min = ? WHERE id = ?").run(
+        await db.run("UPDATE professionals SET name = ?, role = ?, registry = ?, room_name = ?, bio = ?, slot_interval_min = ? WHERE id = ?", [
           name || cur.name,
           txt(p.specialty, 80, cur.role) || cur.role,
           txt(p.registry, 80, cur.registry),
@@ -563,11 +548,11 @@ export function createGestaoRouter(db) {
           txt(p.bio, 600, cur.bio),
           interval,
           cur.id,
-        );
+        ]);
       }
     }
     await audit(db, req, "me.profile_updated", { meta: { professionalId: req.professionalId || null } });
-    return res.json(perfilOf(req));
+    return res.json(await perfilOf(req));
   });
 
   const handle = (fn) => (req, res, next) => {
@@ -579,8 +564,8 @@ export function createGestaoRouter(db) {
       return falhou(err);
     }
   };
-  const getContract = (req) => {
-    const c = db.prepare("SELECT * FROM contracts WHERE id = ? AND clinic_id = ?").get(req.params.id, req.clinic.id);
+  const getContract = async (req) => {
+    const c = await db.one("SELECT * FROM contracts WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
     if (!c) throw fail(404, "Contrato não encontrado.", "NOT_FOUND");
     // Recepção fecha contrato com paciente; convênio, prefeitura e empresa são da gestão.
     if (c.kind !== "paciente" && !hasAccess(req)) throw fail(403, "Contrato de convênio fica com a gestão.", "ROLE_FORBIDDEN");
@@ -593,10 +578,10 @@ export function createGestaoRouter(db) {
   // -------- Relatório
   router.get(
     "/reports/month",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const month = validMonth(req.query.month) || today().slice(0, 7);
-      const report = buildMonthReport(db, req.clinic.id, month);
-      const previous = buildMonthReport(db, req.clinic.id, prevMonth(month));
+      const report = await buildMonthReport(db, req.clinic.id, month);
+      const previous = await buildMonthReport(db, req.clinic.id, prevMonth(month));
       return res.json({ ...report, previous: { month: previous.month, label: previous.label, summary: previous.summary } });
     }),
   );
@@ -604,22 +589,20 @@ export function createGestaoRouter(db) {
   // -------- Contratos
   router.get(
     "/contracts",
-    handle((req, res) => {
+    handle(async (req, res) => {
       const kind = !hasAccess(req) ? "paciente" : KINDS.has(String(req.query.kind)) ? String(req.query.kind) : null;
-      const rows = db
-        .prepare(`SELECT * FROM contracts WHERE clinic_id = ? ${kind ? "AND kind = ?" : ""} ORDER BY CASE status WHEN 'ativo' THEN 0 WHEN 'rascunho' THEN 1 ELSE 2 END, created_at DESC`)
-        .all(...(kind ? [req.clinic.id, kind] : [req.clinic.id]));
-      return res.json({ contracts: rows.map((c) => formatContract(db, c)) });
+      const rows = await db.all(`SELECT * FROM contracts WHERE clinic_id = ? ${kind ? "AND kind = ?" : ""} ORDER BY CASE status WHEN 'ativo' THEN 0 WHEN 'rascunho' THEN 1 ELSE 2 END, created_at DESC`, kind ? [req.clinic.id, kind] : [req.clinic.id]);
+      const contracts = [];
+      for (const c of rows) contracts.push(await formatContract(db, c));
+      return res.json({ contracts });
     }),
   );
 
   /** Para a agenda: convênios ativos que podem pagar um atendimento. Recepção também usa. */
   router.get(
     "/contracts/payers",
-    handle((req, res) => {
-      const rows = db
-        .prepare("SELECT id, number, title, client_name, client_type, items_json, ends_on FROM contracts WHERE clinic_id = ? AND kind = 'convenio' AND status = 'ativo' ORDER BY client_name")
-        .all(req.clinic.id);
+    handle(async (req, res) => {
+      const rows = await db.all("SELECT id, number, title, client_name, client_type, items_json, ends_on FROM contracts WHERE clinic_id = ? AND kind = 'convenio' AND status = 'ativo' ORDER BY client_name", [req.clinic.id]);
       const t = today();
       return res.json({
         payers: rows
@@ -631,10 +614,10 @@ export function createGestaoRouter(db) {
 
   router.get(
     "/contracts/:id",
-    handle((req, res) => {
-      const c = getContract(req);
-      const clinic = db.prepare("SELECT name, address, city, state, phone, email FROM clinics WHERE id = ?").get(req.clinic.id);
-      return res.json({ contract: formatContract(db, c, { month: validMonth(req.query.month), detail: true }), clinic });
+    handle(async (req, res) => {
+      const c = await getContract(req);
+      const clinic = await db.one("SELECT name, address, city, state, phone, email FROM clinics WHERE id = ?", [req.clinic.id]);
+      return res.json({ contract: await formatContract(db, c, { month: validMonth(req.query.month), detail: true }), clinic });
     }),
   );
 
@@ -642,53 +625,53 @@ export function createGestaoRouter(db) {
     "/contracts",
     handle(async (req, res) => {
       soPacienteSeRecepcao(req);
-      const data = readBody(db, req.clinic, req.body || {}, null);
+      const data = await readBody(db, req.clinic, req.body || {}, null);
       const id = makeId("ct");
       const now = new Date().toISOString();
-      db.prepare(`
+      await db.run(`
         INSERT INTO contracts (id, clinic_id, number, kind, title, patient_id, proposal_id, client_type, client_name, client_doc, client_contact, client_email, client_phone,
           items_json, total_cents, installments, first_due_date, method, monthly_cap_cents, billing_day, starts_on, ends_on, status, terms, notes, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rascunho', ?, ?, ?, ?)
-      `).run(
-        id, req.clinic.id, nextNumber(db, req.clinic.id), data.kind, data.title, data.patient_id, data.proposal_id, data.client_type, data.client_name, data.client_doc,
+      `, [
+        id, req.clinic.id, await nextNumber(db, req.clinic.id), data.kind, data.title, data.patient_id, data.proposal_id, data.client_type, data.client_name, data.client_doc,
         data.client_contact, data.client_email, data.client_phone, data.items_json, data.total_cents, data.installments, data.first_due_date, data.method,
         data.monthly_cap_cents, data.billing_day, data.starts_on, data.ends_on, data.terms, data.notes, now, now,
-      );
+      ]);
       await audit(db, req, "contract.created", { meta: { contractId: id, kind: data.kind } });
-      const c = db.prepare("SELECT * FROM contracts WHERE id = ?").get(id);
-      return res.status(201).json({ contract: formatContract(db, c, { detail: true }) });
+      const c = await db.one("SELECT * FROM contracts WHERE id = ?", [id]);
+      return res.status(201).json({ contract: await formatContract(db, c, { detail: true }) });
     }),
   );
 
   router.put(
     "/contracts/:id",
     handle(async (req, res) => {
-      const current = getContract(req);
+      const current = await getContract(req);
       if (current.status === "cancelado" || current.status === "encerrado") throw fail(409, "Contrato encerrado ou cancelado não muda mais.", "CONTRACT_CLOSED");
-      const data = readBody(db, req.clinic, req.body || {}, current);
+      const data = await readBody(db, req.clinic, req.body || {}, current);
       // Parcelas já geradas: valor, parcelas e paciente ficam travados.
       if (current.status === "ativo" && current.kind === "paciente") {
         const locked = ["total_cents", "installments", "first_due_date", "patient_id", "method"].filter((k) => String(data[k] ?? "") !== String(current[k] ?? ""));
         if (locked.length) throw fail(409, "Contrato ativo: valor, parcelas e paciente não mudam. Cancele e faça outro.", "CONTRACT_LOCKED");
       }
-      db.prepare(`
+      await db.run(`
         UPDATE contracts SET title = ?, patient_id = ?, proposal_id = ?, client_type = ?, client_name = ?, client_doc = ?, client_contact = ?, client_email = ?, client_phone = ?,
           items_json = ?, total_cents = ?, installments = ?, first_due_date = ?, method = ?, monthly_cap_cents = ?, billing_day = ?, starts_on = ?, ends_on = ?, terms = ?, notes = ?, updated_at = ?
         WHERE id = ?
-      `).run(
+      `, [
         data.title, data.patient_id, data.proposal_id, data.client_type, data.client_name, data.client_doc, data.client_contact, data.client_email, data.client_phone,
         data.items_json, data.total_cents, data.installments, data.first_due_date, data.method, data.monthly_cap_cents, data.billing_day, data.starts_on, data.ends_on,
         data.terms, data.notes, new Date().toISOString(), current.id,
-      );
+      ]);
       await audit(db, req, "contract.updated", { meta: { contractId: current.id } });
-      return res.json({ contract: formatContract(db, getContract(req), { detail: true }) });
+      return res.json({ contract: await formatContract(db, await getContract(req), { detail: true }) });
     }),
   );
 
   router.post(
     "/contracts/:id/status",
     handle(async (req, res) => {
-      const c = getContract(req);
+      const c = await getContract(req);
       const next = clip(req.body?.status, 20);
       if (!STATUSES.has(next) || next === "rascunho") throw fail(400, "Situação inválida.", "INVALID_STATUS");
       const allowed = { rascunho: ["ativo", "cancelado"], ativo: ["encerrado", "cancelado"], encerrado: [], cancelado: [] };
@@ -696,29 +679,24 @@ export function createGestaoRouter(db) {
       const now = new Date().toISOString();
       let created = 0;
       let cancelledInstallments = 0;
-      db.exec("BEGIN");
-      try {
-        db.prepare("UPDATE contracts SET status = ?, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?").run(next, next === "ativo" ? now : null, now, c.id);
-        if (next === "ativo") created = createInstallments(db, req.clinic, { ...c, status: next });
+      await db.tx(async (tx) => {
+        await tx.run("UPDATE contracts SET status = ?, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?", [next, next === "ativo" ? now : null, now, c.id]);
+        if (next === "ativo") created = await createInstallments(tx, req.clinic, { ...c, status: next });
         if (next === "cancelado") {
-          cancelledInstallments = Number(db.prepare("UPDATE transactions SET status = 'cancelled' WHERE contract_id = ? AND status = 'pending'").run(c.id).changes || 0);
+          cancelledInstallments = Number((await tx.run("UPDATE transactions SET status = 'cancelled' WHERE contract_id = ? AND status = 'pending'", [c.id])).changes || 0);
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+      });
       await audit(db, req, `contract.${next}`, { meta: { contractId: c.id, installments: created, cancelledInstallments } });
-      return res.json({ contract: formatContract(db, getContract(req), { detail: true }), installmentsCreated: created, installmentsCancelled: cancelledInstallments });
+      return res.json({ contract: await formatContract(db, await getContract(req), { detail: true }), installmentsCreated: created, installmentsCancelled: cancelledInstallments });
     }),
   );
 
   router.delete(
     "/contracts/:id",
     handle(async (req, res) => {
-      const c = getContract(req);
+      const c = await getContract(req);
       if (c.status !== "rascunho") throw fail(409, "Só rascunho pode ser apagado. Contrato ativo se cancela.", "CONTRACT_NOT_DRAFT");
-      db.prepare("DELETE FROM contracts WHERE id = ?").run(c.id);
+      await db.run("DELETE FROM contracts WHERE id = ?", [c.id]);
       await audit(db, req, "contract.deleted", { meta: { contractId: c.id } });
       return res.json({ ok: true });
     }),
@@ -728,11 +706,11 @@ export function createGestaoRouter(db) {
   router.post(
     "/contracts/:id/parcelas/:txId/pix",
     handle(async (req, res) => {
-      const c = getContract(req);
-      const t = db.prepare("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?").get(req.params.txId, c.id, req.clinic.id);
+      const c = await getContract(req);
+      const t = await db.one("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [req.params.txId, c.id, req.clinic.id]);
       if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
       if (t.status !== "pending") throw fail(409, t.status === "paid" ? "Essa parcela já foi recebida." : "Parcela cancelada.", "NOT_PENDING");
-      const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(req.clinic.id);
+      const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
       if (!clinic.pix_key || !clinic.pix_key.trim()) throw fail(400, "A clínica ainda não tem chave Pix. A gestão põe em Estúdio do site › Paleta & Pix.", "NO_PIX_KEY");
       const txid = t.pix_txid || makePixTxid("CT");
       const pix = await generatePixQr({
@@ -744,8 +722,8 @@ export function createGestaoRouter(db) {
         txid,
         description: `Contrato ${c.number}`,
       });
-      db.prepare("UPDATE transactions SET pix_txid = ?, pix_payload = ?, method = 'pix' WHERE id = ?").run(pix.txid, pix.payload, t.id);
-      const patient = c.patient_id ? db.prepare("SELECT name, phone FROM patients WHERE id = ? AND clinic_id = ?").get(c.patient_id, req.clinic.id) : null;
+      await db.run("UPDATE transactions SET pix_txid = ?, pix_payload = ?, method = 'pix' WHERE id = ?", [pix.txid, pix.payload, t.id]);
+      const patient = c.patient_id ? await db.one("SELECT name, phone FROM patients WHERE id = ? AND clinic_id = ?", [c.patient_id, req.clinic.id]) : null;
       const valor = brl(t.amount_cents);
       const venc = t.due_date ? t.due_date.split("-").reverse().join("/") : "";
       const texto = `Olá${patient?.name ? `, ${patient.name.split(" ")[0]}` : ""}! Segue o Pix da ${t.description.split(" · ")[0].toLowerCase()} do seu contrato na ${clinic.name}: ${valor}${venc ? `, vence em ${venc}` : ""}.\n\nPix copia e cola:\n${pix.payload}`;
@@ -760,14 +738,14 @@ export function createGestaoRouter(db) {
   router.post(
     "/contracts/:id/parcelas/:txId/recebido",
     handle(async (req, res) => {
-      const c = getContract(req);
-      const t = db.prepare("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?").get(req.params.txId, c.id, req.clinic.id);
+      const c = await getContract(req);
+      const t = await db.one("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [req.params.txId, c.id, req.clinic.id]);
       if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
       if (t.status !== "pending") throw fail(409, "Essa parcela não está a receber.", "NOT_PENDING");
       const metodo = ["pix", "dinheiro", "cartao_credito", "cartao_debito", "transferencia"].includes(String(req.body?.method)) ? String(req.body.method) : t.method || "pix";
-      db.prepare("UPDATE transactions SET status = 'paid', method = ?, paid_at = ? WHERE id = ?").run(metodo, new Date().toISOString(), t.id);
+      await db.run("UPDATE transactions SET status = 'paid', method = ?, paid_at = ? WHERE id = ?", [metodo, new Date().toISOString(), t.id]);
       await audit(db, req, "contract.installment_paid", { meta: { contractId: c.id, transactionId: t.id, method: metodo } });
-      return res.json({ contract: formatContract(db, getContract(req), { detail: true }) });
+      return res.json({ contract: await formatContract(db, await getContract(req), { detail: true }) });
     }),
   );
 
@@ -775,41 +753,41 @@ export function createGestaoRouter(db) {
   router.post(
     "/contracts/:id/bill",
     handle(async (req, res) => {
-      const c = getContract(req);
+      const c = await getContract(req);
       if (c.kind !== "convenio") throw fail(400, "Só contrato de convênio tem cobrança do mês.", "NOT_CONVENIO");
       if (c.status !== "ativo" && c.status !== "encerrado") throw fail(409, "Ative o contrato antes de cobrar.", "CONTRACT_NOT_ACTIVE");
       const month = validMonth(req.body?.month);
       if (!month) throw fail(400, "Escolha o mês.", "INVALID_MONTH");
-      const p = production(db, c, month);
+      const p = await production(db, c, month);
       if (p.charge) throw fail(409, "A cobrança deste mês já foi lançada.", "ALREADY_BILLED");
       if (p.billableCents <= 0) throw fail(400, "Nenhum atendimento concluído neste mês para cobrar.", "NOTHING_TO_BILL");
       const due = `${addMonths(`${month}-01`, 1).slice(0, 7)}-${String(c.billing_day).padStart(2, "0")}`;
       const id = makeId("tx");
-      db.prepare(`
+      await db.run(`
         INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)
         VALUES (?, ?, ?, 'income', 'convenio', ?, ?, 'transferencia', 'pending', ?, ?)
-      `).run(id, req.clinic.id, c.id, `${c.client_name} · produção de ${monthLabel(month)} (${p.completed} atend.)`, p.billableCents, due, new Date().toISOString());
+      `, [id, req.clinic.id, c.id, `${c.client_name} · produção de ${monthLabel(month)} (${p.completed} atend.)`, p.billableCents, due, new Date().toISOString()]);
       await audit(db, req, "contract.billed", { meta: { contractId: c.id, month, amountCents: p.billableCents } });
-      return res.status(201).json({ contract: formatContract(db, c, { month, detail: true }), transactionId: id, amountCents: p.billableCents, dueDate: due, label: brl(p.billableCents) });
+      return res.status(201).json({ contract: await formatContract(db, c, { month, detail: true }), transactionId: id, amountCents: p.billableCents, dueDate: due, label: brl(p.billableCents) });
     }),
   );
 
   /** Quem paga o atendimento: particular (null) ou um convênio ativo. */
   router.put(
     "/appointments/:id/payer",
-    handle((req, res) => {
-      const a = db.prepare("SELECT id, service_id, starts_at FROM appointments WHERE id = ? AND clinic_id = ?").get(req.params.id, req.clinic.id);
+    handle(async (req, res) => {
+      const a = await db.one("SELECT id, service_id, starts_at FROM appointments WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
       if (!a) throw fail(404, "Atendimento não encontrado.", "NOT_FOUND");
       const cid = req.body?.contractId ? clip(req.body.contractId, 80) : null;
       let name = "Particular";
       if (cid) {
-        const c = db.prepare("SELECT id, client_name, status, starts_on, ends_on FROM contracts WHERE id = ? AND clinic_id = ? AND kind = 'convenio'").get(cid, req.clinic.id);
+        const c = await db.one("SELECT id, client_name, status, starts_on, ends_on FROM contracts WHERE id = ? AND clinic_id = ? AND kind = 'convenio'", [cid, req.clinic.id]);
         if (!c || c.status !== "ativo") throw fail(400, "Escolha um convênio ativo.", "INVALID_PAYER");
         const day = a.starts_at.slice(0, 10);
         if (day < c.starts_on || (c.ends_on && day > c.ends_on)) throw fail(400, "O atendimento está fora da vigência desse convênio.", "OUT_OF_TERM");
         name = c.client_name;
       }
-      db.prepare("UPDATE appointments SET contract_id = ?, updated_at = ? WHERE id = ?").run(cid, new Date().toISOString(), a.id);
+      await db.run("UPDATE appointments SET contract_id = ?, updated_at = ? WHERE id = ?", [cid, new Date().toISOString(), a.id]);
       return res.json({ appointmentId: a.id, contractId: cid, payerName: name });
     }),
   );
