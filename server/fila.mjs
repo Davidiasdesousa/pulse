@@ -1064,7 +1064,6 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   // Cadastrar funcionário: nome, e-mail, senha inicial e equipes.
   router.post("/acessos", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão cadastra funcionários.");
-    const senhaHash = senhaOk(req.body?.password) ? hashPassword(req.body.password) : null;
     const name = String(req.body?.name || "").trim().slice(0, 120);
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
     const password = req.body?.password;
@@ -1073,6 +1072,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "E-mail inválido.", code: "INVALID_EMAIL" });
     if (!list.length) return res.status(400).json({ error: "Escolha ao menos uma equipe.", code: "EMPTY" });
     if (list.includes("gestao") && req.clinicRole !== "owner") return deny(res, "Só o dono da clínica cadastra alguém na gestão.");
+    // Hash so depois das validacoes de entrada e fora da tx (se o e-mail ja existir, e descartado).
+    const senhaHash = senhaOk(password) ? hashPassword(password) : null;
     const role = list.includes("gestao") ? "admin" : "atendente";
     // Leitura do e-mail, vinculo e cadastro na mesma transacao: dois cadastros do mesmo e-mail nao passam (D20).
     const out = await db.tx(async (tx) => {
