@@ -107,6 +107,7 @@ Transformar este fork do Pulso num SaaS hospedado e vendido por assinatura **com
 ```
 
 - `wrapSqlite(raw: DatabaseSync): Db` no M1. Enquanto o M1 durar, ele também expõe `prepare`/`exec` síncronos (passthrough legado), que somem na tarefa M1-T9. Uma trava assíncrona garante que, com uma `tx` aberta, as consultas de fora dela esperam.
+- **Semântica de transação (vale para os dois adaptadores):** dentro do callback de `tx`, chamadas ao `db` **externo** feitas no mesmo contexto assíncrono (`AsyncLocalStorage`) **entram na transação**. Assim, helpers que recebem `db` funcionam dentro de transações sem deadlock. Chamadas de outros contextos (outras requisições) esperam (SQLite) ou usam outra conexão do pool (Postgres). `db.tx` dentro de uma `tx` lança `tx aninhada nao suportada`.
 - `createPgDb(url: string): Db` no M2. Usa pool, traduz `?` para `$n` (ignorando `?` dentro de aspas simples), converte `int8` e `numeric` em `Number` e faz cada `tx` num client dedicado.
 
 ### 4.2 Processos

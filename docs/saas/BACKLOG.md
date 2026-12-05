@@ -7,10 +7,10 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T1 |
+| Próxima tarefa | M1-T2 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | unit 6/6; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
+| Testes | unit 20/20; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
 | Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
@@ -80,7 +80,7 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 
 Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-05-pulso-saas-m0-m1.md)
 
-- [ ] **M1-T1:** adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
+- [x] **M1-T1:** (`1f0c008` `ef95115` `f3c3790`) adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
 - [ ] **M1-T2:** `createApp` usa o `Db` embrulhado. dep: M1-T1
 - [ ] **M1-T3:** núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
 - [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T3
@@ -103,7 +103,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M2-T1: Postgres de dev e `createPgDb`.**
   Arquivos: `docker-compose.dev.yml` (postgres:17, porta 5432, volume), `.env.example` (`DATABASE_URL`, `PULSO_TEST_DATABASE_URL`), `server/data/pg.mjs`, `test/data-pg.test.mjs`, `.github/workflows/ci.yml` (service postgres:17).
   Interface: `createPgDb(url: string, opts?: {max?: number}): Db` (spec §4.1) e `translatePlaceholders(sql: string): string` (`?` → `$1..$n`, ignorando `?` entre aspas simples). Parsers: `int8` (20) e `numeric` (1700) → `Number`.
-  Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
+  Mesma semântica de transação com `AsyncLocalStorage` (spec §4.1): o `db` externo dentro do contexto da `tx` usa o client da transação. Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
 - [ ] **M2-T2: runner de migrações e baseline.**
   Arquivos: `server/migrate.mjs`, `server/migrations/20261206T0000_baseline.sql`, `scripts/schema-diff.mjs`.
   Interface: `migrate(db: Db, dir?: string): Promise<{applied: string[]}>`, com `pg_advisory_lock(727001)` e a tabela `schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`. CLI: `node server/migrate.mjs`.
@@ -295,6 +295,8 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-05 · M0-REV · Decisão: a revisão profunda do branch (`/code-review high`) do M0 roda junto com a do M1 (M1-T10), porque o plano é um só (M0+M1) · Por quê: o diff do M0 é pequeno e foi revisado tarefa a tarefa · Custo se errado: baixo.
 - 2026-12-05 · M0-REV · Decisão: o trabalho continua empilhado localmente (`saas/m1` a partir de `saas/m0`) sem push nem PR · Por quê: push e PR são ações externas que exigem autorização · Custo se errado: nenhum (os PRs saem depois na ordem).
 
+- 2026-12-05 · M1-T1 · Decisão: semântica de transação com AsyncLocalStorage (o `db` externo dentro da tx entra nela), handle por tx que rejeita `tx ja encerrada` depois do fim e `tx` aninhada que lança. Vale também para o adaptador Postgres · Por quê: evita deadlock de helpers e escrita perdida por continuação vazada · Custo se errado: médio.
+
 ## Log de execução
 
 - 2026-12-05 · M0-T1 · concluída · `530e29a` · DATASUS vira SKIP sem base; o 404 do "Demo por função" era dependência da base (routes-sus 404 sem CID). Revisão aprovada, 4 achados menores no ledger do SDD.
@@ -303,3 +305,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · planejamento · concluído · (sem commit) · spec, plano M0+M1, backlog, dúvidas e guia de retomada criados.
 - 2026-12-05 · M0-T4 · concluída · `30cb638` · marca Bio Leitura (logo, ícone, textos ao paciente). Os textos jurídicos ainda descrevem o software aberto (reescrita na M10-T7). Revisão aprovada.
 - 2026-12-05 · M0-REV · concluído · `saas/m0` · portão verde. A revisão do branch vai para a M1-T10, e PR/push aguardam a autorização do Davi.
+- 2026-12-05 · M1-T1 · concluída · `1f0c008` `ef95115` `f3c3790` · adaptador `wrapSqlite` (server/data/db.mjs) com trava, ALS e handle por tx; `.gitignore` libera `server/data/`. Duas rodadas de correção (deadlock e handle vazado); revisão (opus) aprovada.
