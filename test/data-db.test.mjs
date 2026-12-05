@@ -412,3 +412,77 @@ test("handle de savepoint ativo chamado do contexto do pai aninha sob esse savep
   }));
   assert.deepEqual(await vals(db), ["i", "a"]);
 });
+
+test("operacao sem await no fim do callback escreve e nao gera rejeicao solta", async () => {
+  const db = novoDb();
+  const soltas = [];
+  const h = (e) => soltas.push(e);
+  process.on("unhandledRejection", h);
+  try {
+    await db.tx(async (tx) => { tx.run("INSERT INTO t (v) VALUES (?)", ["ff"]); });
+    await db.tx(async () => { db.run("INSERT INTO t (v) VALUES (?)", ["ff-db"]); });
+    await db.tx(async (tx) => {
+      await tx.tx(async (sp) => { sp.run("INSERT INTO t (v) VALUES (?)", ["ff-sp"]); });
+    });
+    await espera(30);
+  } finally {
+    process.off("unhandledRejection", h);
+  }
+  assert.deepEqual(soltas, []);
+  assert.deepEqual(await vals(db), ["ff", "ff-db", "ff-sp"]);
+});
+
+test("filho nunca aguardado e desfeito quando o pai confirma", async () => {
+  const db = novoDb();
+  let filho;
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "pai");
+    filho = tx.tx(async (sp) => {
+      await ins(sp, "c1");
+      await espera(30);
+      await ins(sp, "c2");
+    });
+    filho.catch(() => {});
+    await espera(5);
+  }));
+  await assert.rejects(filho, /encerrada/);
+  assert.deepEqual(await vals(db), ["pai"]);
+  assert.notEqual(db.raw.isTransaction, true);
+});
+
+test("neto nunca aguardado: pai de savepoint confirma, neto e filho cancelado somem", async () => {
+  const db = novoDb();
+  let neto;
+  await comTimeout(db.tx(async (tx) => {
+    await ins(tx, "topo");
+    await tx.tx(async (f) => {
+      await ins(f, "f");
+      neto = f.tx(async (n) => { await ins(n, "n1"); await espera(30); await ins(n, "n2"); });
+      neto.catch(() => {});
+      await espera(5);
+    });
+  }));
+  await assert.rejects(neto, /encerrada/);
+  assert.deepEqual(await vals(db), ["topo", "f"]);
+});
+
+test("filho que lanca depois do pai encerrar rejeita encerrada com a causa original", async () => {
+  const db = novoDb();
+  let filho;
+  await db.tx(async (tx) => {
+    filho = tx.tx(async () => { await espera(20); throw new Error("orig"); });
+    filho.catch(() => {});
+    await espera(5);
+  });
+  const err = await filho.catch((e) => e);
+  assert.match(err.message, /encerrada/);
+  assert.match(err.cause.message, /orig/);
+});
+
+test("deadlock documentado: promessa com op do pai emitida depois que o filho abriu", async () => {
+  const db = novoDb();
+  await assert.rejects(comTimeout(db.tx(async (tx) => {
+    const p = espera(5).then(() => tx.one("SELECT 1 AS x"));
+    await tx.tx(async () => { await p; });
+  }), 300), /timeout/);
+});

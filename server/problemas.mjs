@@ -56,7 +56,7 @@ function push(db, row, entry) {
 export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, cidLabel, by, at }) {
   const code = String(cidCode || "").trim().toUpperCase();
   if (!code) return;
-  // Le o ultimo problema e grava a partir dele: atomico (D20). Nao pode ser chamado de dentro de outra db.tx.
+  // Le o ultimo problema e grava a partir dele: atomico (D20). Chamado de dentro de outra db.tx, vira um savepoint.
   await db.tx(async (tx) => {
     const row = await tx.one("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1", [clinicId, patientId, code]);
     if (!row) {

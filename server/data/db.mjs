@@ -47,7 +47,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
  *   operacoes diretas do pai (handle ou `db` externo cujo contexto resolve para o pai)
  *   esperam o filho acabar (senao o ROLLBACK TO do filho desfaria escritas do pai).
  *   Operacoes feitas de dentro do filho ou de seus descendentes (inclusive pelo handle
- *   de um ancestral) resolvem para o contexto mais interno e rodam direto: sem deadlock.
+ *   de um ancestral) resolvem para o contexto mais interno e rodam direto. So ha fila
+ *   quando ha um filho ativo ou operacao ja na fila; sem isso a operacao comeca na hora
+ *   (uma operacao sem await no fim do callback ainda entra antes do COMMIT).
+ * - Cancelamento: se o pai termina (COMMIT/RELEASE) com um filho ainda ativo (nunca
+ *   aguardado), o filho e desfeito (ROLLBACK TO + RELEASE do savepoint dele, junto com
+ *   os descendentes) e suas operacoes posteriores rejeitam "tx ja encerrada". Uma chamada
+ *   ao `db` externo de continuacao de filho cancelado, sem tx viva, segue o caminho normal
+ *   (autocommit com trava), embora a promessa do filho rejeite "tx ja encerrada".
+ * - Deadlock conhecido (consequencia da fila do pai): dentro de um savepoint, nao aguarde
+ *   uma promessa cuja operacao no banco e emitida no contexto do pai (ou de um irmao ja
+ *   terminado) DEPOIS que o savepoint abriu; ela espera o filho acabar e o filho espera
+ *   por ela. Emita antes de abrir o filho ou de dentro dele. Exemplo que trava:
+ *     const p = espera(5).then(() => tx.one(sql));
+ *     await tx.tx(async () => { await p; });   // trava
+ *   Correto: `const r = await tx.one(sql); await tx.tx(...)`.
  * Vale igual no adaptador Postgres (um client por tx).
  *
  * Atencao: se o contexto assincrono se perder (ex.: fila/biblioteca de callbacks
@@ -110,15 +124,17 @@ export function wrapSqlite(raw) {
   /** Fila FIFO por contexto (irmaos concorrentes e operacoes do pai). */
   async function acquireCtx(ctx) {
     const anterior = ctx.tail;
-    let release;
-    ctx.tail = new Promise((resolve) => { release = resolve; });
+    let liberar;
+    ctx.tail = new Promise((resolve) => { liberar = resolve; });
+    ctx.n += 1; // titulares + esperando
     await anterior;
-    return release;
+    return () => { ctx.n -= 1; liberar(); };
   }
 
-  /** Executa `fn` no contexto `ctx`, esperando seus filhos ativos. */
+  /** Executa `fn` no contexto `ctx`, esperando seus filhos ativos (so se houver). */
   async function noCtx(ctx, fn) {
     if (!viva(ctx)) throw new Error("tx ja encerrada");
+    if (ctx.n === 0) return fn(); // sem filho ativo nem fila: comeca na hora
     const release = await acquireCtx(ctx);
     try {
       if (!viva(ctx)) throw new Error("tx ja encerrada");
@@ -140,6 +156,16 @@ export function wrapSqlite(raw) {
     }
   }
 
+  /** Pai terminando com filho ainda ativo (nunca aguardado): desfaz o filho e descendentes. */
+  function cancelarFilho(ctx) {
+    const f = ctx.filho;
+    if (!f) return;
+    ctx.filho = null;
+    f.aberta = false;
+    raw.exec(`ROLLBACK TO SAVEPOINT ${f.nome}`);
+    raw.exec(`RELEASE SAVEPOINT ${f.nome}`);
+  }
+
   /** Abre um SAVEPOINT sob o contexto vivo mais interno (ver comentario do wrapper). */
   async function savepoint(base, fn) {
     if (!viva(base)) throw new Error("tx ja encerrada");
@@ -150,14 +176,17 @@ export function wrapSqlite(raw) {
       if (!viva(pai)) throw new Error("tx ja encerrada");
       const nome = `sp_${++spSeq}`;
       raw.exec(`SAVEPOINT ${nome}`);
-      const ctx = { aberta: true, pai, tail: Promise.resolve() };
+      const ctx = { aberta: true, pai, tail: Promise.resolve(), n: 0, filho: null, nome };
+      pai.filho = ctx;
       try {
         let resultado;
         try {
           resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
         } catch (err) {
           // Pai encerrado: a tx de topo ja desfez/confirmou tudo, nao ha SQL a emitir.
-          if (viva(pai)) {
+          if (!ctx.aberta) {
+            // cancelado pelo pai (ja desfeito)
+          } else if (viva(pai)) {
             try {
               raw.exec(`ROLLBACK TO SAVEPOINT ${nome}`);
               raw.exec(`RELEASE SAVEPOINT ${nome}`);
@@ -165,13 +194,16 @@ export function wrapSqlite(raw) {
               throw new Error("falha ao desfazer o savepoint", { cause: rbErr });
             }
           }
+          if (!viva(pai)) throw new Error("tx ja encerrada", { cause: err });
           throw err;
         }
-        if (!viva(pai)) throw new Error("tx ja encerrada");
+        if (!ctx.aberta || !viva(pai)) throw new Error("tx ja encerrada");
+        cancelarFilho(ctx);
         raw.exec(`RELEASE SAVEPOINT ${nome}`);
         return resultado;
       } finally {
         ctx.aberta = false;
+        if (pai.filho === ctx) pai.filho = null;
       }
     } finally {
       release();
@@ -208,9 +240,10 @@ export function wrapSqlite(raw) {
       if (ctxAtual) return savepoint(ctxAtual, fn);
       return locked(async () => {
         raw.exec("BEGIN IMMEDIATE");
-        const ctx = { aberta: true, pai: null, tail: Promise.resolve() };
+        const ctx = { aberta: true, pai: null, tail: Promise.resolve(), n: 0, filho: null };
         try {
           const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
+          cancelarFilho(ctx);
           raw.exec("COMMIT");
           return resultado;
         } catch (err) {
