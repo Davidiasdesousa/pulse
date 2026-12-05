@@ -13,7 +13,7 @@ let db;
 
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
-  try { db?.close?.(); } catch {}
+  try { await db?.close?.(); } catch {}
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

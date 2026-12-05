@@ -2741,7 +2741,7 @@ try {
 
 } finally {
   server.close();
-  try { db.close(); } catch {}
+  try { await db.close(); } catch {}
   try { closeSusDatabase(); } catch {}
   for (const suffix of ["", "-wal", "-shm"]) {
     try { fs.unlinkSync(tmpDb + suffix); } catch {}

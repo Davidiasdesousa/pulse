@@ -8,6 +8,7 @@ import express from "express";
 import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, createRequireAuth, hardenInstallation } from "./auth.mjs";
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
 import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
+import { wrapSqlite } from "./data/db.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
 import { createGrowthAdminRouter, createPublicApiV1Router } from "./routes-growth.mjs";
 import { createPublicRouter } from "./routes-public.mjs";
@@ -46,7 +47,9 @@ export function createApp({
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
-  const db = providedDb || (dbPath ? openDatabase(dbPath) : getDb());
+  // Todos os routers recebem o Db embrulhado (getDb() ja devolve embrulhado; db cru e embrulhado aqui).
+  const baseDb = providedDb || (dbPath ? openDatabase(dbPath) : getDb());
+  const db = typeof baseDb.one === "function" ? baseDb : wrapSqlite(baseDb);
   if (autoSeed) {
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
     seedDatabase(db, { withDemoUser: isDemoEnabled() });

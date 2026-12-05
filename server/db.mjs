@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { wrapSqlite } from "./data/db.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DB_PATH = path.resolve(__dirname, "..", "data", "pulso.sqlite");
@@ -573,12 +574,13 @@ export function getDb(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PATH) {
   if (!singletonDb || singletonPath !== dbPath) {
     if (singletonDb) {
       try {
-        singletonDb.close();
+        singletonDb.raw.close();
       } catch {
         // ignora erro de fechamento previo
       }
     }
-    singletonDb = openDatabase(dbPath);
+    // Singleton embrulhado uma unica vez (Db assincrono + repasse sincrono legado).
+    singletonDb = wrapSqlite(openDatabase(dbPath));
     singletonPath = dbPath;
   }
   return singletonDb;
@@ -587,7 +589,7 @@ export function getDb(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PATH) {
 export function closeDb() {
   if (singletonDb) {
     try {
-      singletonDb.close();
+      singletonDb.raw.close(); // sincrono: fecha o handle cru por baixo do embrulho
     } finally {
       singletonDb = null;
       singletonPath = null;
