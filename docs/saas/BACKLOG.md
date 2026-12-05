@@ -1,0 +1,299 @@
+# Backlog: Pulso SaaS multi-tenant (Rota B)
+
+> **Fonte da verdade do andamento.** Ao retomar, leia [README.md](README.md) (protocolo de retomada) e depois a seção **Estado atual** abaixo. Não reabra decisões que estão na [spec](../superpowers/specs/2026-12-05-pulso-saas-design.md) nem no **Registro de decisões**: continue a partir da próxima tarefa liberada.
+
+## Estado atual
+
+| Campo | Valor |
+|---|---|
+| Marco atual | **M0, em execução (subagent-driven)** |
+| Próxima tarefa | M0-T1 |
+| Branch de trabalho | `saas/m0` |
+| Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
+| Testes na linha de base | 42 passam, 5 falham (05/12/2026; ver M0-T1) |
+| Última atualização | 05/12/2026, plano aprovado; respostas do Davi para Q2, Q5, Q12 e Q22 aplicadas |
+
+**Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
+
+**Regra de liberação:** uma tarefa está liberada quando todas as dependências (`dep:`) estão `[x]`. Tarefas com o mesmo **grupo paralelo** (`‖`) e arquivos disjuntos podem rodar ao mesmo tempo, em worktrees separadas.
+
+---
+
+## Mapa dos marcos
+
+```
+M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─────────────┐
+                ├─► M6 ─► M7 ─┬─► M8 ─────────────┤
+                │             │                    ├─► M10 ─► M11 (go-live) ─► M12 (scale-out)
+                └─► M9a (infra/staging) ─► M9b ────┘
+```
+
+| Marco | Nome | Depende de | Trilha | Portão de revisão |
+|---|---|---|---|---|
+| M0 | Fundação (testes verdes, CI, relatório) | n/a | n/a | testes 0 falhas + CI verde |
+| M1 | Camada de dados assíncrona sobre SQLite | M0 | n/a | ver plano detalhado, M1-T10 |
+| M2 | Postgres + migrações + suíte de isolamento | M1 | n/a | 0 falhas em PG + isolamento verde + `/code-review high` |
+| M3 | Worker, fila e API sem estado | M2 | A | 2 APIs + worker: testes verdes |
+| M4 | Arquivos em object storage | M3 | A | nenhum `fs.writeFile` de dado de clínica |
+| M5 | WhatsApp gerenciado (Evolution) | M3, M4 | A | conexão real por QR + envio e recebimento e2e |
+| M6 | Contas, cadastro, e-mail e superadmin | M2 | B | `/security-review` + isolamento |
+| M7 | Planos e cobrança (Asaas) | M6 | B | máquina de estados 100% testada + `/security-review` |
+| M8 | Domínios e links públicos por clínica | M6-T3, M9a-T4 | C | TLS on-demand em staging |
+| M9a | Infra base e staging | M2 | C | stack sobe em staging |
+| M9b | Produção: backup, CI/CD, carga | M9a, M3, M4 | C | restauração testada + k6 + deploy sem queda |
+| M10 | Segurança e LGPD multi-tenant | M5, M7, M8 | n/a | `/security-review` + isolamento 100% |
+| M11 | Go-live (piloto) | M10, M9b | n/a | checklist go/no-go |
+| M12 | Scale-out (2º servidor) e dívidas | M11 | n/a | por gatilho (ver spec §3 D6) |
+
+### Portões aplicados em todo marco
+
+1. Todas as tarefas do marco estão `[x]`.
+2. `npm test` com 0 falhas (a partir do M2, contra Postgres) e `npm run typecheck` verde.
+3. A partir da M2-T5, a suíte de isolamento está verde, e toda rota nova está coberta ou na allowlist com motivo.
+4. `/code-review high` sobre o diff do marco, com os achados confirmados corrigidos.
+5. `/security-review` nos marcos M6, M7, M8, M9b e M10.
+6. PR `saas/<marco>` → `main` aberto, sem assinatura do Claude, e o marco marcado aqui.
+
+### Regras para trabalho em paralelo (sub-agentes)
+
+- Uma worktree por tarefa paralela (`superpowers:using-git-worktrees`), a partir do branch do marco.
+- **Arquivos são de uma tarefa só.** Pontos de conflito conhecidos e como evitar:
+  - `server/index.mjs`: cada trilha monta seus routers num bloco comentado próprio (`// [trilha A] ...`) e não mexe nos blocos das outras.
+  - Migrações: o nome tem timestamp (`AAAAMMDDTHHMM_nome.sql`), então nunca há colisão de número.
+  - `src/App.tsx`: rotas novas só em linhas novas. Clientes de API novos ficam em arquivos próprios (`src/lib/api-platform.ts`, `src/lib/api-billing.ts`, …), e não em `src/lib/api.ts`.
+- A integração é sequencial: merge de um, testes, merge do próximo.
+- Brief do sub-agente: ver o modelo em [README.md](README.md#modelo-de-brief-para-sub-agente).
+
+---
+
+## M0: Fundação
+
+Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-05-pulso-saas-m0-m1.md)
+
+- [ ] **M0-T1:** triar as 5 falhas da linha de base. DATASUS vira SKIP sem base; o 404 da "Demo por função" é investigado e corrigido. Aceite: `npm test` com `0 falhou`.
+- [ ] **M0-T2:** `node:test` em `test/`, scripts `test:unit`/`test:e2e`/`test` e CI no GitHub Actions. dep: M0-T1. Aceite: CI verde no push.
+- [ ] **M0-T3:** `scripts/db-calls-report.mjs` + allowlist. dep: M0-T2. Aceite: o relatório lista cerca de 550 chamadas.
+- [ ] **M0-T4:** marca Bio Leitura (spec D21): nome, logo e ícone na UI, no `index.html`, nas páginas públicas e nos textos que chegam ao paciente; o Pulsinho sai. dep: M0-T2. Aceite: `grep -rn "Pulso\b" src index.html public/*.html` mostra só identificadores internos justificados no relatório, e o typecheck e os testes estão verdes.
+- [ ] **M0-REV:** portão do marco.
+
+## M1: Camada de dados assíncrona (SQLite)
+
+Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-05-pulso-saas-m0-m1.md)
+
+- [ ] **M1-T1:** adaptador `wrapSqlite` + testes (tx, trava, repasse). dep: M0-REV
+- [ ] **M1-T2:** `createApp` usa o `Db` embrulhado. dep: M1-T1
+- [ ] **M1-T3:** núcleo 1: audit, webhooks, ia-custos, problemas.touch, tvChaveDe, backfill. dep: M1-T2
+- [ ] **M1-T4:** núcleo 2: `auth.mjs` + setup atômico + teste de acesso negado. dep: M1-T3
+- [ ] **M1-T5:** núcleo 3: helpers de agenda e crescimento + reserva atômica + teste de corrida. dep: M1-T4
+- [ ] **M1-T6.G1** ‖ routes-admin + sus-clinica. dep: M1-T5
+- [ ] **M1-T6.G2** ‖ routes-growth. dep: M1-T5
+- [ ] **M1-T6.G3** ‖ routes-public + demo-day + seed + boot do index. dep: M1-T5
+- [ ] **M1-T6.G4** ‖ fila + problemas + midia + teste de pagamento duplo. dep: M1-T5
+- [ ] **M1-T6.G5** ‖ routes-gestao + primeiro-acesso. dep: M1-T5
+- [ ] **M1-T6.G6** ‖ whatsapp + atendimento + routes-whatsapp + ai. dep: M1-T5
+- [ ] **M1-T7:** testes e scripts no formato `Db`. dep: todos os M1-T6.*
+- [ ] **M1-T8:** `docs/saas/estado-em-memoria.md`. ‖ pode rodar junto com a M1-T6
+- [ ] **M1-T9:** remover o repasse legado; `ensure*` recebem `db.raw`. dep: M1-T7
+- [ ] **M1-T10:** revisão do marco (manual + `/code-review high` + PR). dep: M1-T9, M1-T8
+
+## M2: Postgres, migrações e isolamento
+
+Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.md` ao iniciar, a partir destas fichas.
+
+- [ ] **M2-T1: Postgres de dev e `createPgDb`.**
+  Arquivos: `docker-compose.dev.yml` (postgres:17, porta 5432, volume), `.env.example` (`DATABASE_URL`, `PULSO_TEST_DATABASE_URL`), `server/data/pg.mjs`, `test/data-pg.test.mjs`, `.github/workflows/ci.yml` (service postgres:17).
+  Interface: `createPgDb(url: string, opts?: {max?: number}): Db` (spec §4.1) e `translatePlaceholders(sql: string): string` (`?` → `$1..$n`, ignorando `?` entre aspas simples). Parsers: `int8` (20) e `numeric` (1700) → `Number`.
+  Aceite: os mesmos testes de `test/data-db.test.mjs` rodando contra os dois adaptadores (tabela de casos compartilhada), mais `"translatePlaceholders ignora ? em string"`: `"SELECT '?' , ?"` → `"SELECT '?' , $1"`, e mais `"COUNT vem como number"`.
+- [ ] **M2-T2: runner de migrações e baseline.**
+  Arquivos: `server/migrate.mjs`, `server/migrations/20261206T0000_baseline.sql`, `scripts/schema-diff.mjs`.
+  Interface: `migrate(db: Db, dir?: string): Promise<{applied: string[]}>`, com `pg_advisory_lock(727001)` e a tabela `schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`. CLI: `node server/migrate.mjs`.
+  Baseline = `SCHEMA_SQL` + todas as `ensureColumn` + todas as tabelas `ensure*` (`fila`, `problemas`, `midia`, `primeiro-acesso`, `ai`, `atendimento`, `ia-custos`, `routes-gestao/contracts`, `security/pulso_config`), traduzidas com tipos 1:1 (D4). `AUTOINCREMENT` vira `GENERATED BY DEFAULT AS IDENTITY`.
+  Aceite: `node scripts/schema-diff.mjs` compara o SQLite (depois de `openDatabase` + todas as `ensure*`) com o Postgres (`information_schema`) e mostra **0 diferenças** de tabela, coluna e índice. Rodar `migrate` duas vezes não faz nada na segunda.
+- [ ] **M2-T3: dialeto.** dep: M2-T2. Cada item tem um portão de grep com resultado 0 (ou a lista revisada anexada ao commit):
+  - `INSERT OR IGNORE` (9) → `INSERT ... ON CONFLICT DO NOTHING`
+  - `INSERT OR REPLACE` (5) → `ON CONFLICT (<pk>) DO UPDATE SET ...`
+  - `MAX(estimated_value_cents, ?)` em `routes-public.mjs:687` e `:1500` → `GREATEST`
+  - `datetime(created_at, '-3 hours')` (`routes-gestao.mjs:221`), `date(?, '-30 day')` (`routes-gestao.mjs:528`) e `datetime('now')` (`primeiro-acesso.mjs:23`) → calcular a data no JS e passar como parâmetro
+  - `json_extract` (1) → `(col::json ->> 'campo')`
+  - aliases camelCase (`routes-growth.mjs:1287-1292`) → entre aspas duplas
+  - `LIKE` (31) → `ILIKE` onde o SQLite ignorava maiúsculas (todos os de busca)
+  - `GROUP BY` (7): conferir cada um (coluna fora de agregação e fora do GROUP BY dá erro no PG)
+  - `ORDER BY` em coluna que aceita NULL: listar e acrescentar `NULLS FIRST` onde o resultado dependia da ordem do SQLite
+  - `PRAGMA`: removido do caminho do banco principal
+  Aceite: lista anexada ao PR e testes verdes na M2-T4.
+- [ ] **M2-T4: trocar o app para Postgres.** dep: M2-T3.
+  Arquivos: `server/index.mjs` (`createApp({ databaseUrl })`), `server/seed.mjs`, `scripts/run-tests.mjs` (um banco por execução: `CREATE DATABASE pulso_test_<rand>`, migra, roda e faz `DROP`), `test/helpers/pg.mjs` (`withTestDb(fn)`), `scripts/popular-3-meses.mjs`, `scripts/usuario.mjs`.
+  Aceite: `npm test` contra Postgres com 0 falhas, e o seed + popular-3-meses rodando sem erro.
+- [ ] **M2-T5: trava por recurso no Postgres (D20).** dep: M2-T4.
+  Reserva, reagendamento e API v1: `SELECT pg_advisory_xact_lock(hashtext(professional_id))` dentro do `tx`. Pagamento da fila: `SELECT ... FOR UPDATE` no atendimento. Setup: `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` ou uma restrição.
+  Aceite: os testes de corrida da M1 passam **contra Postgres**, com 3 execuções seguidas sem falha intermitente.
+- [ ] **M2-T6: suíte de isolamento cross-tenant.** ‖ com a M2-T5. dep: M2-T4.
+  Arquivos: `test/isolation.test.mjs`, `test/isolation-allowlist.json`.
+  Como funciona: duas contas, A e B, cada uma com clínica, paciente, consulta, nota, proposta, transação, contrato, exame, anexo, contato e webhook, e com textos-marcadores únicos (`MARCA_B_xxx`). O teste lista as rotas pela pilha do Express (`app.router.stack`, recursivo), e para cada rota de `/api/admin` e `/api/v1` com parâmetro `:id`/`:patientId`/… chama com a sessão (ou a chave de API) de A e os ids de B.
+  Aceite: toda resposta é 403 ou 404 e nenhum corpo contém `MARCA_B_`. Rotas sem parâmetro rodam com o `X-Clinic-Id` de B e esperam 403. O relatório final mostra "rotas cobertas N / total N". Rota fora da cobertura só pode ficar na allowlist com motivo.
+- [ ] **M2-T7: remover o SQLite do banco principal.** dep: M2-T5, M2-T6.
+  Remover `openDatabase`, `getDb`, `ensureColumn`, todas as `ensure*` do banco principal e `wrapSqlite`, se nada mais usar. `datasus.mjs` continua com `node:sqlite`. `npm start` exige `DATABASE_URL`, e `server/index.mjs` roda `migrate` no boot **só** em dev (`NODE_ENV !== 'production'`). Atualizar `Dockerfile`, `README` e `docs/ARQUITETURA-E-API.md`.
+  Aceite: `grep -rn "DatabaseSync" server` encontra só `datasus.mjs`, e os testes estão verdes.
+- [ ] **M2-T8: medição de desempenho local.** dep: M2-T7.
+  Arquivos: `scripts/perf-smoke.mjs` (popular 3 meses e medir p50/p95 de 15 rotas principais, 200 chamadas cada).
+  Aceite: tabela de resultados registrada em `docs/saas/perf-m2.md`, com os N+1 acima de 200 ms virando tarefas novas no M12.
+- [ ] **M2-REV:** portão do marco.
+
+## M3: Worker, fila e API sem estado (trilha A)
+
+- [ ] **M3-T1: pg-boss e worker.**
+  Arquivos: `server/jobs/boss.mjs` (`createBoss(databaseUrl): Promise<PgBoss>`, `QUEUES` constante), `server/jobs/handlers/*.mjs`, `server/worker.mjs` (registra os handlers, encerra limpo com SIGTERM), `package.json` (`"worker": "node server/worker.mjs"`, dependência `pg-boss`).
+  Interface: `enqueue(name: string, data: object, opts?): Promise<string>`, exportado por `server/jobs/boss.mjs` e usado pela API.
+  Aceite: `test/jobs.test.mjs`, com `"job enfileirado pela API é processado pelo worker"` (worker no mesmo processo de teste).
+- [ ] **M3-T2: webhooks pela fila.** dep: M3-T1. `dispatchWebhookEvent` enfileira `webhook.deliver`, um por hook. O handler chama `deliverWebhook` com 5 tentativas e backoff exponencial. Aceite: o teste de webhook do run-tests continua verde (esperando o job) e um teste novo `"falha temporária é retentada"` passa.
+- [ ] **M3-T3: debounce da IA pela fila.** ‖ M3-T2. dep: M3-T1. Migração: `wa_contacts.ai_ticket INTEGER NOT NULL DEFAULT 0` e `wa_contacts.last_away_at TEXT`. Remover os Maps `turns`/`lastAway` (`ai.mjs:248-249`). Aceite: `"duas mensagens dentro do debounce geram uma resposta"`.
+- [ ] **M3-T4: entrada do WhatsApp pela fila.** dep: M3-T3. `POST /api/public/whatsapp/:clinicId/webhook` valida, enfileira `wa.inbound` e responde 200 em menos de 100 ms. O worker processa (gravar, distribuir, IA). Aceite: os testes de gateway do run-tests verdes.
+- [ ] **M3-T5: rate limit no Postgres.** ‖ M3-T2. Migração `rate_limits`. `createRateLimiter({ db })` com a mesma interface `check/hit`, feito com `INSERT ... ON CONFLICT DO UPDATE` atômico. Aceite: `"dois apps no mesmo banco somam as tentativas"`.
+- [ ] **M3-T6: presença no Postgres.** ‖ M3-T2. Migração `conversation_viewers`. Remover o Map de `atendimento.mjs:88`, com TTL de 60 s. Aceite: o teste de "quem está vendo" do run-tests verde com dois apps.
+- [ ] **M3-T7: DATASUS pela fila.** ‖ M3-T2. `POST /api/admin/sus/sync` enfileira `sus.sync` (`singletonKey`) e responde 202 com o id do job. `GET /api/admin/sus/sync/:jobId` informa o andamento. Cron mensal no dia 5. A API abre `sus.sqlite` em somente leitura. Aceite: teste com pacote fixture pequeno (ou SKIP sem base, igual à M0-T1).
+- [ ] **M3-T8: limpeza agendada.** dep: M3-T5, M3-T6. Cron diário às 03:30 (America/Sao_Paulo) que apaga sessões expiradas, `rate_limits` antigos, viewers e `webhook_logs` com mais de 90 dias. Aceite: teste do handler com dados vencidos e vigentes.
+- [ ] **M3-T9: `/api/ready` e prova de API sem estado.** dep: todas as anteriores. `/api/ready` checa o Postgres (`SELECT 1`) e o pg-boss. `docker-compose.dev.yml` ganha `api` ×2, `worker` e um `caddy` dev com balanceamento. Aceite: `scripts/stateless-smoke.mjs` faz login, 50 requisições alternando instâncias e uma reserva concorrente, com 0 erros. `grep -n "new Map()" server/*.mjs` sem estado entre requisições (conferir contra `docs/saas/estado-em-memoria.md`, menos o Baileys, que sai no M5).
+- [ ] **M3-REV:** portão do marco.
+
+## M4: Arquivos em object storage (trilha A)
+
+- [ ] **M4-T1: interface de storage.**
+  Arquivos: `server/storage/index.mjs` (`createStorage(env): Storage`), `server/storage/local.mjs`, `server/storage/s3.mjs` (`@aws-sdk/client-s3`), `docker-compose.dev.yml` (+ MinIO).
+  Interface: `Storage = { put(key, buf, {contentType}): Promise<void>, getStream(key): Promise<{stream, contentType, size}>, del(key): Promise<void>, exists(key): Promise<boolean> }`. Chaves no formato `clinics/<clinicId>/<area>/<id>.<ext>`.
+  Aceite: `test/storage.contract.test.mjs`, os mesmos casos nos dois drivers (local e MinIO).
+- [ ] **M4-T2: exames e anexos.** ‖ M4-T3 e M4-T4. dep: M4-T1. `fila.mjs:757` e `:821` passam a usar o storage. O download faz stream pela API com a checagem de acesso atual, e a verificação de magic bytes continua. Aceite: os testes de exames e anexos verdes, e nenhum `writeFileSync` em `fila.mjs`.
+- [ ] **M4-T3: mídia do site.** dep: M4-T1. `midia.mjs` passa a usar o storage, com rota pública de leitura `Cache-Control: public, max-age=86400` só para o prefixo `site/`. Aceite: os testes de mídia verdes.
+- [ ] **M4-T4: mídia do WhatsApp.** dep: M4-T1. `whatsapp.mjs:573` (`mediaFilePath`) passa a usar o storage. Aceite: os testes de gateway com mídia verdes.
+- [ ] **M4-REV:** portão + `grep -rn "writeFileSync\|mkdirSync" server` só em `datasus.mjs` e `secrets.mjs` (que vai para env/secret no M9).
+
+## M5: WhatsApp gerenciado com Evolution API (trilha A)
+
+- [ ] **M5-T1: cliente Evolution.**
+  Arquivos: `server/wa/evolution-client.mjs`, `test/evolution-client.test.mjs` (servidor falso).
+  Interface: `createEvolutionClient({ baseUrl, apiKey, fetchImpl })` com `createInstance(name, webhookUrl)`, `connect(name) → {qrBase64, pairingCode}`, `state(name) → 'open'|'close'|'connecting'`, `logout(name)`, `remove(name)`, `sendText(name, number, text)` e `sendMedia(name, number, {mediatype, mimetype, base64, fileName, caption})`. Versão do Evolution fixada em `docker-compose.dev.yml` (DUVIDAS Q5).
+  Aceite: testes de contrato contra o servidor falso, com payloads reais capturados na M5-T7.
+- [ ] **M5-T2: provedor `evolution_managed`.** dep: M5-T1.
+  `WA_PROVIDERS.evolution_managed`, sem campos para a clínica. Config da plataforma: `PULSO_EVOLUTION_URL` e `PULSO_EVOLUTION_API_KEY`. `PULSO_WA_PROVIDERS` (padrão no SaaS: `evolution_managed,meta`) filtra o que a clínica vê.
+  Rotas: `POST /api/admin/whatsapp/connect` (cria a instância `pulso_<clinicId>` + webhook com token), `GET /api/admin/whatsapp/qr` e `POST /api/admin/whatsapp/disconnect`. A tela `AdminConexoes.tsx` mostra o QR (polling a cada 3 s) e o status.
+  Aceite: teste de integração com o servidor falso.
+- [ ] **M5-T3: normalizar a entrada.** dep: M5-T2. `MESSAGES_UPSERT`, `CONNECTION_UPDATE` e `QRCODE_UPDATED` viram o modelo `wa_messages`/`wa_connections`. A mídia em base64 vai para o storage. Aceite: fixtures reais em `test/fixtures/evolution/*.json`, com testes de cada evento.
+- [ ] **M5-T4: envio pela fila `wa.send`.** dep: M5-T2. 1 mensagem/s por instância (`singletonKey` + `startAfter`), 3 tentativas. Aceite: `"10 envios seguidos respeitam o intervalo"`.
+- [ ] **M5-T5: Baileys desligado no SaaS.** dep: M5-T2. Com `PULSO_SAAS=1`: sem `resumeSavedSessions` no boot e sem o provedor `baileys`. Remover o Map `sessions` do caminho SaaS. Aceite: `grep` + teste de boot em modo SaaS.
+- [ ] **M5-T6: limite `whatsapp_numbers`** (o gancho; a regra entra na M7-T3).
+- [ ] **M5-T7: e2e real em dev.** Evolution no compose dev, conexão por QR com um número de teste, envio e recebimento, captura dos fixtures e runbook `docs/saas/runbooks/whatsapp.md` (instância travada, reconectar, banimento).
+- [ ] **M5-REV:** portão do marco.
+
+## M6: Contas, cadastro, e-mail e superadmin (trilha B)
+
+- [ ] **M6-T1: migração de contas.** Tabelas `accounts`, `platform_admins`, `platform_audit`, `impersonations`, `auth_tokens`, `email_outbox` (spec §5). `clinics.account_id` em duas etapas (expand: nulo + backfill de uma conta por dono atual; contract: `NOT NULL`). Aceite: migração idempotente + teste do backfill.
+- [ ] **M6-T2: e-mail transacional.** ‖ M6-T1.
+  Arquivos: `server/email/index.mjs` (`sendEmail({to, template, data}): Promise<void>`, que grava em `email_outbox` e enfileira `email.send`), `server/email/templates/*.mjs` (`verificar-email`, `redefinir-senha`, `convite-equipe`, `trial-acabando`, `pagamento-atrasado`, `somente-leitura`), driver `smtp` (nodemailer) e driver `outbox` (testes).
+  Aceite: teste de cada template renderizando (assunto + texto + HTML) e do envio pelo driver outbox.
+- [ ] **M6-T3: cadastro aberto.** dep: M6-T1, M6-T2. `POST /api/auth/signup` com `{name, email, password, clinicName, captchaToken}`: captcha (DUVIDAS Q15, padrão Turnstile, desligado em teste), rate limit, e numa `tx` cria user + account(trial, `trial_ends_at` = agora + `PULSO_TRIAL_DIAS`) + clinic(slug único) + member owner. Depois manda o e-mail de verificação. Com `PULSO_SAAS=1`, `/api/auth/setup` responde 404 e o `setup` não adiciona mais o dono em todas as clínicas. Tela `src/pages/Cadastro.tsx`.
+  Aceite: testes de sucesso, e-mail duplicado (409), captcha inválido (400) e 20 cadastros simultâneos com o mesmo slug gerando slugs únicos.
+- [ ] **M6-T4: verificar e-mail e redefinir senha.** dep: M6-T3. `auth_tokens` com hash, validade de 24 h (verificação) e 1 h (redefinição), uso único. Rotas `POST /api/auth/verify-email`, `POST /api/auth/forgot` (resposta igual exista ou não o e-mail) e `POST /api/auth/reset`. Telas correspondentes. Aceite: testes de token expirado, reutilizado e válido. A redefinição derruba as outras sessões.
+- [ ] **M6-T5: Modo Agência dentro da conta.** dep: M6-T1. `/agency/clinics*` cria e clona só dentro da conta do usuário, e só o owner da conta pode. Ponto de checagem `assertLimit(accountId, 'clinics')` (a regra real vem na M7-T3). Aceite: teste de que o owner da conta A não cria clínica na conta B, e de que um membro não-owner recebe 403.
+- [ ] **M6-T6: autenticação da plataforma com TOTP.** ‖ M6-T3. `server/platform/auth.mjs` com `requirePlatformAdmin(role?)`. TOTP RFC 6238 com `node:crypto` (`totpGenerate(secret, t)`, `totpVerify(secret, code, window=1)`), com segredo cifrado no cofre. Fluxo de cadastro do TOTP no primeiro acesso, e a sessão ganha `platform_mfa_at` (validade de 12 h). CLI `scripts/superadmin.mjs --email x --role owner`. Aceite: testes com os vetores do RFC 6238, a rota de plataforma sem MFA respondendo 401 e um membro de clínica respondendo 403.
+- [ ] **M6-T7: API do superadmin.** dep: M6-T6. Router `server/platform/routes.mjs` em `/api/platform`:
+  - `GET /overview` (contas por status, trials vencendo em 7 dias, MRR estimado)
+  - `GET /accounts?q=&status=&page=` e `GET /accounts/:id` (clínicas, uso, assinatura, eventos)
+  - `POST /accounts/:id/suspend|reactivate|extend-trial|change-plan`, com `reason` obrigatório
+  - `PUT /accounts/:id/overrides` (features e limites)
+  - `GET /audit`
+  - `GET /system` (filas do pg-boss: pendentes, falhas; instâncias do Evolution: status)
+  Tudo grava em `platform_audit`. Aceite: testes por rota (permissão, efeito e auditoria).
+- [ ] **M6-T8: UI do superadmin.** dep: M6-T7. `/superadmin` com shell próprio (`src/superadmin/Shell.tsx`) e páginas lazy em `src/superadmin/pages/`: `VisaoGeral`, `Contas`, `Conta`, `Planos` (UI pronta para a M7-T1), `Cobranca`, `Auditoria`, `Sistema`. Cliente `src/lib/api-platform.ts`. Seguir `DESIGN.md`. Aceite: `npm run typecheck` e navegação manual por todas as páginas com dados do seed.
+- [ ] **M6-T9: impersonação de suporte.** dep: M6-T7. `POST /api/platform/impersonate {clinicId, reason}` cria uma sessão de 30 min com acessos `recepcao` e o redator clínico ativo, e a UI mostra uma faixa "Suporte acessando". O owner vê o histórico em "Minha conta". Aceite: testes de que o prontuário vem redigido, de que a sessão expira e de que tudo fica auditado.
+- [ ] **M6-T10: tela "Minha conta" no painel da clínica.** dep: M6-T1. Dados da conta, clínicas da conta, histórico de acesso do suporte e espaço para a assinatura (M7-T5). Aceite: typecheck + teste manual.
+- [ ] **M6-REV:** portão + `/security-review`.
+
+## M7: Planos e cobrança com Asaas (trilha B)
+
+- [ ] **M7-T1: catálogo de planos.** Migração `plans` + seed de 3 planos placeholder (DUVIDAS Q6) com `features_json`/`limits_json`. CRUD em `/api/platform/plans` e a página `Planos`. Aceite: testes do CRUD e de que um plano com assinatura ativa não pode ser apagado (só desativado).
+- [ ] **M7-T2: direitos (entitlements).** dep: M7-T1. `server/billing/entitlements.mjs` com `getEntitlements(db, accountId): Promise<{status, features: Set<string>, limits: Record<string, number>, readOnly: boolean}>` (plano + overrides + status). Middlewares `requireFeature(key)` e `enforceWriteAccess`, todos fail-closed. Mapa rota → feature em `server/billing/feature-map.mjs`. Aceite: testes por status (trial, active, overdue, read_only, suspended, cancelled), por feature desligada (403 `FEATURE_NOT_IN_PLAN`), por somente leitura (POST dá 423 `ACCOUNT_READ_ONLY` e GET dá 200) e por erro interno (nega).
+- [ ] **M7-T3: limites.** dep: M7-T2. `assertLimit(db, accountId, key)` nos pontos de criação: clínica, profissional, membro, número de WhatsApp e storage (soma em `storage_usage`, ou calculada). Aceite: um teste por limite.
+- [ ] **M7-T4: cliente Asaas.** ‖ M7-T2. `server/billing/asaas.mjs` com `createCustomer`, `createSubscription`, `updateSubscription`, `cancelSubscription` e `listPayments`. Usa `ASAAS_API_KEY` e `ASAAS_ENV=sandbox|production`. Porta o padrão do Bio Leitura (cartão informado na fatura do Asaas, não no app). Aceite: testes contra um servidor falso.
+- [ ] **M7-T5: checkout.** dep: M7-T4, M6-T10. Tela "Assinatura": escolher plano, criar cliente e assinatura no Asaas e mostrar o link da fatura. Trocar de plano = `updateSubscription`. Aceite: e2e no sandbox do Asaas (manual, documentado).
+- [ ] **M7-T6: webhook do Asaas.** dep: M7-T4. `POST /api/public/billing/asaas`: valida o token (`ASAAS_WEBHOOK_TOKEN`), grava `billing_events` (`event_id` único, então evento repetido é ignorado) e aplica a máquina de estados da spec §6.3. Aceite: tabela de testes cobrindo **todas** as transições, inclusive evento repetido, evento fora de ordem (um `OVERDUE` antigo depois de `CONFIRMED` não rebaixa) e conta desconhecida.
+- [ ] **M7-T7: crons de cobrança.** dep: M7-T6. Diário às 08:00: e-mail de trial acabando (D-3 e D-0), trial vencido vira `read_only`, carência vencida vira `read_only`, reconciliação com `listPayments`, e cancelado + N dias agenda `tenant.export` e `tenant.purge` (M10). Aceite: testes dos handlers com relógio injetado.
+- [ ] **M7-T8: interface da cobrança.** dep: M7-T2. Faixas (dias de trial, pagamento atrasado, somente leitura), botões desabilitados em somente leitura, site público com "temporariamente indisponível" quando a conta não está ativa, e a página `Cobranca` no superadmin. Cliente `src/lib/api-billing.ts`. Aceite: typecheck + teste manual por status (usar o superadmin para forçar).
+- [ ] **M7-REV:** portão + `/security-review`.
+
+## M8: Domínios e links públicos por clínica (trilha C)
+
+- [ ] **M8-T1: classificar o host.** `PULSO_ROOT_DOMAIN`, `PULSO_APP_HOST`. Middleware `classifyHost(req) → {kind: 'app'|'clinic'|'custom'|'root', clinic?}`. Aceite: testes por tipo de host, incluindo host desconhecido (404) e slug inexistente (404).
+- [ ] **M8-T2: domínio próprio.** dep: M8-T1. Migração `clinic_domains`. API `POST/DELETE /api/admin/domains` e `POST /api/admin/domains/:domain/verify` (TXT `_pulso.<domínio>` = token). UI no Estúdio do Site. Aceite: testes com resolvedor DNS injetado.
+- [ ] **M8-T3: configuração dinâmica do Traefik (spec D14).** dep: M8-T2. Job `domains.sync` (disparado ao ativar ou remover um domínio, e por um cron a cada 10 min) gera `bioleitura-dominios.yaml` com um router por domínio ativo: `Host(\`dominio\`)`, entrypoint `https`, `tls.certResolver: letsencrypt` e o service da API. A escrita é atômica (arquivo temporário + rename) em `PULSO_TRAEFIK_DYNAMIC_DIR` (volume `/data/coolify/proxy/dynamic` montado só no worker). Interface: `renderTraefikDomains(domains: {domain: string}[], serviceUrl: string): string`. Aceite: teste de snapshot do YAML, teste da escrita atômica e teste em staging (o certificado é emitido para um domínio de teste).
+- [ ] **M8-T4: `publicOriginFor(clinic)`.** dep: M8-T1. Substitui `origemPublica` em todos os links (confirmar, triagem, proposta, Pix, ICS, TV, mensagens de WhatsApp). Ordem: domínio ativo, depois `https://<slug>.<raiz>`. Aceite: `grep -rn "origemPublica" server` resulta em 0, e testes dos links por clínica.
+- [ ] **M8-T5: SPA por host.** dep: M8-T1. A landing descobre a clínica por `GET /api/public/site` (resolvida pelo host). O painel (`/admin`, `/superadmin`) só abre em `app.<raiz>` (em outro host, redireciona). Confirmar, triagem, proposta e TV funcionam no host da clínica. Aceite: testes de rota + teste manual com hosts locais (`*.localhost`).
+- [ ] **M8-T6: site da plataforma.** dep: M8-T5. Página raiz com venda, planos públicos (`plans.public = 1`), link para o cadastro, termos e privacidade da plataforma. O texto é placeholder (DUVIDAS Q2/Q16). Aceite: typecheck + teste manual.
+- [ ] **M8-T7: cookies, CORS e CSRF por host.** dep: M8-T5. Cookie de sessão host-only em `app.<raiz>`, CSRF aceitando só a origem do app, e `/api/public` funcionando na mesma origem em cada host. Aceite: testes de CSRF entre hosts e `/security-review`.
+- [ ] **M8-REV:** portão + certificado de domínio próprio e de subdomínio testados no staging (M9a).
+
+## M9a: Infra base e staging (trilha C, começa depois do M2)
+
+> A VPS já tem Coolify (2 vCPU, 8 GB, 100 GB NVMe). Tarefas que mexem na VPS ou no painel do Coolify são **operações fora do repositório**: o agente prepara os arquivos e o runbook, e o Davi (ou o agente, com autorização explícita) aplica.
+
+- [ ] **M9a-T1: conferir a VPS e o Coolify.** Runbook `docs/saas/runbooks/vps-coolify.md`: versão do Coolify, ssh só com chave, ufw (22, 80, 443 e a porta do painel do Coolify restrita), unattended-upgrades e o que mais já roda na VPS (RAM livre real). Aceite: runbook preenchido com a saída de `free -h`, `df -h`, `docker ps` e a versão do Coolify.
+- [ ] **M9a-T2: imagem.** `Dockerfile` multi-stage, usuário não-root e `server/entry.mjs` escolhendo o papel por `PULSO_ROLE=api|worker|migrate`. `HEALTHCHECK` em `/api/ready`. Aceite: `docker build` + `docker run` local nos três papéis.
+- [ ] **M9a-T3: recursos no Coolify.** Projeto "Bio Leitura" com o ambiente `production`, contendo: PostgreSQL 17 (recurso de banco, com parâmetros conforme o orçamento), aplicação `api` (Docker Image do GHCR, healthcheck `/api/ready`, pre-deployment `PULSO_ROLE=migrate`, domínio `app.<raiz>`), aplicação `worker` (mesma imagem, `PULSO_ROLE=worker`, sem domínio, volume `/data/coolify/proxy/dynamic`) e o serviço Evolution API (database `evolution` separado). **Orçamento de RAM** em `docs/saas/orcamento-ram.md`, com limite por container (Coolify ~1 GB, Postgres 1,5 GB, api 512 MB, worker 512 MB, Evolution 2 GB, staging 1,5 GB, folga 1 GB). Aceite: tudo de pé com `/api/ready` respondendo 200.
+- [ ] **M9a-T4: certificados.** Traefik do Coolify com DNS challenge Cloudflare para `*.<raiz>` (wildcard) e HTTP challenge para os domínios próprios (M8-T3). Aceite: certificado emitido em staging para o app, um subdomínio e um domínio de teste.
+- [ ] **M9a-T5: segredos.** Variáveis de ambiente marcadas como secretas no Coolify (`DATABASE_URL`, `PULSO_MASTER_KEY`, Asaas, SMTP, Evolution, S3, Cloudflare). `.env.production.example` sem valores. Aceite: `grep` no repositório sem segredo e o app lendo as variáveis.
+- [ ] **M9a-T6: staging.** Ambiente `staging` no mesmo projeto do Coolify (DUVIDAS Q11), com banco próprio, limites baixos, Asaas sandbox e Evolution compartilhado com prefixo de instância `stg_`. Aceite: staging acessível em `staging.<raiz>`.
+- [ ] **M9a-REV**
+
+## M9b: Produção (trilha C, depois de M3 e M4)
+
+- [ ] **M9b-T1: backups.** Backup agendado do Coolify (pg_dump) **a cada hora** para o object storage (bucket separado do de arquivos), retenção de 30 dias (DUVIDAS Q21), cobrindo os bancos da aplicação e do `evolution`, com versionamento no bucket de arquivos. Aceite: `docs/saas/runbooks/restore.md` com uma restauração real num banco novo e o RTO medido.
+- [ ] **M9b-T2: CI/CD.** GitHub Actions: no push em `main`, testes, build, push para o GHCR (`bioleitura:<sha>`) e chamada ao webhook de deploy do Coolify (staging). Numa tag `v*`, o webhook de produção. O rollback é o redeploy da imagem anterior pelo Coolify (documentado). Aceite: um deploy completo em staging pelo pipeline.
+- [ ] **M9b-T3: monitoramento.** Monitor externo em `/api/ready` (DUVIDAS Q14), alertas de disco > 80%, RAM > 85% e fila com falhas > 0 por e-mail, e logs JSON com rotação. Aceite: alerta disparado de propósito em staging.
+- [ ] **M9b-T4: carga.** `deploy/k6/clinicas.js` simulando 50 clínicas (agenda, fila, conversas, reserva pública). Aceite: p95 < 500 ms e 0 erros em staging, com os resultados em `docs/saas/carga.md`.
+- [ ] **M9b-T5: deploy sem queda.** Deploy no meio do k6. Aceite: 0 respostas 5xx.
+- [ ] **M9b-REV:** portão + `/security-review`.
+
+## M10: Segurança e LGPD multi-tenant
+
+- [ ] **M10-T1: isolamento com 100% de cobertura.** Estender a M2-T6 para `/api/platform` (um não-admin sempre negado), rotas públicas por token (token de A não serve para B), host (o subdomínio de A não entrega dado de B) e chave de API de A contra B. Aceite: relatório com 100% de cobertura e allowlist vazia ou justificada.
+- [ ] **M10-T2: chave por clínica.** ‖ M10-T1. `secrets.mjs`: HKDF(chave mestra, `clinic_id`) + job de recifragem. Aceite: teste de que o segredo de A não decifra com a chave de B, e recifragem idempotente.
+- [ ] **M10-T3: exportação total.** ‖ M10-T1. Job `tenant.export`: ZIP com JSON por tabela + arquivos do storage, link assinado por e-mail com validade de 72 h, disparado pelo owner ou pelo superadmin. Aceite: teste de que o ZIP contém só dados da clínica (marcadores da M2-T6).
+- [ ] **M10-T4: offboarding.** dep: M10-T3. Cancelado, depois N dias de leitura (DUVIDAS Q7), depois aviso final, depois `tenant.purge` com dry-run, respeitando a retenção do prontuário decidida em DUVIDAS Q16, e com auditoria. Aceite: testes com relógio injetado e de que o dry-run não apaga nada.
+- [ ] **M10-T5: revisão de segurança.** `/security-review` do branch, checklist OWASP ASVS L2 em `docs/saas/seguranca-asvs.md` e `npm audit --omit=dev --audit-level=high` no CI. Aceite: achados altos corrigidos.
+- [ ] **M10-T6 (opcional): RLS.** Avaliar as políticas RLS por `app.clinic_id` nas tabelas da clínica, atrás de flag. Decidir e registrar no Registro de decisões.
+- [ ] **M10-T7: textos legais.** Modelos de Termos do SaaS, DPA (operador) e Política de privacidade da plataforma, com `[campos]`. Revisão por advogado (DUVIDAS Q16).
+- [ ] **M10-REV**
+
+## M11: Go-live (piloto)
+
+- [ ] **M11-T1: itens do upstream.** Remover da UI do SaaS o Pedágio e os links pessoais do autor original, mantendo `LICENSE` e créditos (DUVIDAS Q20). Reescrever o `README.md` para o produto Bio Leitura. (A marca já entrou na M0-T4.)
+- [ ] **M11-T2: runbooks.** Restauração, incidente, rotação de chaves, Evolution travado, fila acumulada, disco cheio e rollback, em `docs/saas/runbooks/`.
+- [ ] **M11-T3: checklist go/no-go.** Todos os portões verdes, restauração testada nos últimos 30 dias, k6 aprovado, textos legais aprovados, monitor ativo e canal de suporte definido.
+- [ ] **M11-T4: piloto.** Colocar as primeiras clínicas (DUVIDAS Q26), coletar feedback e registrar incidentes.
+- [ ] **M11-REV:** `/code-review high` + `/security-review` do branch inteiro antes de abrir ao público.
+
+## M12: Scale-out e dívidas (por gatilho, depois do go-live)
+
+- [ ] **M12-T1:** segundo servidor. Postgres gerenciado ou numa VPS dedicada, Evolution numa VPS própria e `sus.sqlite` distribuído pelo object storage (o worker publica e cada nó baixa).
+- [ ] **M12-T2:** endurecer os tipos no Postgres (timestamptz, boolean, jsonb), coluna a coluna, em expand/contract.
+- [ ] **M12-T3:** N+1 listados na M2-T8.
+- [ ] **M12-T4:** decisão sobre RLS (se a M10-T6 adiou).
+- [ ] **M12-T5:** PITR com WAL-G (RPO de minutos) no lugar do pg_dump horário.
+
+---
+
+## Registro de decisões (rulings durante a execução)
+
+Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Custo se errado: <custo>`
+
+- 2026-12-05 · planejamento · Decisão: rota B (escalável), conforme o pedido do Davi · Por quê: o banco não fica no mesmo processo, o WhatsApp vai para um serviço consolidado, e superadmin e worker são exigidos · Custo se errado: tempo a mais antes do primeiro cliente.
+- 2026-12-05 · planejamento · Decisão: migração em duas etapas (async sobre SQLite e depois Postgres) · Por quê: isola os riscos e mantém testes verdes a cada passo · Custo se errado: um marco a mais.
+- 2026-12-05 · planejamento · Decisão: o plugin superpowers não está carregado nesta sessão (instalado em `~/.claude`, sessão em `~/.claude-antigravity`), então as skills foram lidas direto de `~/.claude/plugins/cache/superpowers-marketplace/superpowers/6.4.2/skills/` e seguidas manualmente · Custo se errado: nenhum.
+
+- 2026-12-05 · aprovação · Decisão: marca **Bio Leitura**, com logo e ícone do projeto bio_leitura (Q2); a troca entra cedo (M0-T4), antes do M1, para não conflitar com a conversão do servidor · Por quê: resposta do Davi · Custo se errado: baixo.
+- 2026-12-05 · aprovação · Decisão: **Coolify** no lugar de Swarm + Caddy (Q12); domínio próprio por configuração dinâmica do Traefik; backup horário do Coolify (RPO ≤ 1 h), com PITR em M12-T5 · Por quê: o Coolify já está na VPS e cobre proxy, TLS, rolling, backups e ambientes · Custo se errado: médio (alternativa registrada na spec D14 e D15).
+- 2026-12-05 · aprovação · Decisão: VPS com 2 vCPU, 8 GB e 100 GB NVMe (Q22); Evolution API confirmado (Q5); execução subagent-driven · Por quê: respostas do Davi · Custo se errado: nenhum.
+
+## Log de execução
+
+Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
+
+- 2026-12-05 · planejamento · concluído · (sem commit) · spec, plano M0+M1, backlog, dúvidas e guia de retomada criados.
