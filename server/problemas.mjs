@@ -78,84 +78,91 @@ export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, c
 }
 
 /** Evoluções antigas com CID que ainda não viraram item da lista. */
-function backfill(db, clinicId, patientId) {
-  const notes = db
-    .prepare(
+async function backfill(db, clinicId, patientId) {
+  // Le o que ja existe e insere o que falta: junto, para dois GET simultaneos nao duplicarem (D20).
+  await db.tx(async (tx) => {
+    const notes = await tx.all(
       `SELECT n.cid_code, n.cid_label, n.created_at, COALESCE(pr.name, n.author_name, '') AS who
        FROM clinical_notes n LEFT JOIN professionals pr ON pr.id = n.professional_id
        WHERE n.clinic_id = ? AND n.patient_id = ? AND n.cid_code != '' ORDER BY n.created_at`,
-    )
-    .all(clinicId, patientId);
-  const have = new Set(db.prepare("SELECT cid_code FROM patient_problems WHERE clinic_id = ? AND patient_id = ?").all(clinicId, patientId).map((r) => r.cid_code));
-  const ins = db.prepare(
-    `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
-  );
-  for (const n of notes) {
-    const code = String(n.cid_code).trim().toUpperCase();
-    if (have.has(code)) continue;
-    have.add(code);
-    ins.run(makeId("prb"), clinicId, patientId, code, String(n.cid_label || code).slice(0, 200), JSON.stringify([{ at: n.created_at, by: n.who, action: "aberto", note: "Registrado na evolução" }]), n.created_at, n.created_at);
-  }
+      [clinicId, patientId],
+    );
+    const have = new Set((await tx.all("SELECT cid_code FROM patient_problems WHERE clinic_id = ? AND patient_id = ?", [clinicId, patientId])).map((r) => r.cid_code));
+    for (const n of notes) {
+      const code = String(n.cid_code).trim().toUpperCase();
+      if (have.has(code)) continue;
+      have.add(code);
+      await tx.run(
+        `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
+        [makeId("prb"), clinicId, patientId, code, String(n.cid_label || code).slice(0, 200), JSON.stringify([{ at: n.created_at, by: n.who, action: "aberto", note: "Registrado na evolução" }]), n.created_at, n.created_at],
+      );
+    }
+  });
 }
 
 export function createProblemasRouter(db) {
   ensureProblemSchema(db);
   const router = express.Router();
 
-  const whoIs = (req) => db.prepare("SELECT name FROM users WHERE id = ?").get(req.user?.id)?.name || "Equipe";
-  const patientOf = (req) => db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(req.params.id, req.clinic.id);
-  const list = (req) =>
-    db
-      .prepare("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? ORDER BY CASE status WHEN 'pendente' THEN 0 ELSE 1 END, COALESCE(resolved_at, opened_at) DESC")
-      .all(req.clinic.id, req.params.id)
+  const whoIs = async (req) => (await db.one("SELECT name FROM users WHERE id = ?", [req.user?.id]))?.name || "Equipe";
+  const patientOf = (req) => db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
+  const list = async (req) =>
+    (await db.all("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? ORDER BY CASE status WHEN 'pendente' THEN 0 ELSE 1 END, COALESCE(resolved_at, opened_at) DESC", [req.clinic.id, req.params.id]))
       .map(format);
 
-  router.get("/patients/:id/problemas", (req, res) => {
-    if (!patientOf(req)) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
-    backfill(db, req.clinic.id, req.params.id);
-    return res.json({ problems: list(req) });
+  router.get("/patients/:id/problemas", async (req, res) => {
+    if (!(await patientOf(req))) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
+    await backfill(db, req.clinic.id, req.params.id);
+    return res.json({ problems: await list(req) });
   });
 
   router.post("/patients/:id/problemas", async (req, res) => {
-    if (!patientOf(req)) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
+    if (!(await patientOf(req))) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
     const label = String(req.body?.label || "").trim().slice(0, 200);
     const cidCode = String(req.body?.cidCode || "").trim().toUpperCase().slice(0, 8);
     if (label.length < 2) return res.status(400).json({ error: "Escreva o problema (ex.: dor lombar).", code: "INVALID_LABEL" });
     const at = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO patient_problems (id, clinic_id, patient_id, cid_code, label, status, history_json, opened_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)`,
-    ).run(makeId("prb"), req.clinic.id, req.params.id, cidCode, label, JSON.stringify([{ at, by: whoIs(req), action: "aberto", note: String(req.body?.note || "").trim().slice(0, 400) }]), at, at);
+      [makeId("prb"), req.clinic.id, req.params.id, cidCode, label, JSON.stringify([{ at, by: await whoIs(req), action: "aberto", note: String(req.body?.note || "").trim().slice(0, 400) }]), at, at],
+    );
     await audit(db, req, "patient.problem_opened", { meta: { patientId: req.params.id } });
-    return res.status(201).json({ problems: list(req) });
+    return res.status(201).json({ problems: await list(req) });
   });
 
   /** status: resolvido | pendente; ou só uma anotação no histórico. */
   router.patch("/patients/:id/problemas/:problemId", async (req, res) => {
-    const row = db.prepare("SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?").get(req.params.problemId, req.clinic.id, req.params.id);
-    if (!row) return res.status(404).json({ error: "Problema não encontrado.", code: "NOT_FOUND" });
     const status = req.body?.status;
     const note = String(req.body?.note || "").trim().slice(0, 400);
-    if (status !== undefined && status !== "resolvido" && status !== "pendente") return res.status(400).json({ error: "Situação inválida.", code: "INVALID_STATUS" });
-    if (status === undefined && !note) return res.status(400).json({ error: "Nada para registrar.", code: "EMPTY" });
     const at = new Date().toISOString();
-    const by = whoIs(req);
-    let action = "nota";
-    let next = row.status;
-    if (status && status !== row.status) {
-      action = status === "resolvido" ? "resolvido" : "reaberto";
-      next = status;
-    }
-    db.prepare("UPDATE patient_problems SET status = ?, resolved_at = ?, history_json = ?, updated_at = ? WHERE id = ?").run(
-      next,
-      next === "resolvido" ? (row.status === "resolvido" ? row.resolved_at : at) : null,
-      push(db, row, { at, by, action, note }),
-      at,
-      row.id,
-    );
-    await audit(db, req, `patient.problem_${action}`, { meta: { patientId: req.params.id, problemId: row.id } });
-    return res.json({ problems: list(req) });
+    const by = await whoIs(req);
+    // Le o historico e grava a partir dele: atomico, senao duas anotacoes simultaneas perdem uma (D20).
+    const out = await db.tx(async (tx) => {
+      const row = await tx.one("SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?", [req.params.problemId, req.clinic.id, req.params.id]);
+      if (!row) return { status: 404, body: { error: "Problema não encontrado.", code: "NOT_FOUND" } };
+      if (status !== undefined && status !== "resolvido" && status !== "pendente") return { status: 400, body: { error: "Situação inválida.", code: "INVALID_STATUS" } };
+      if (status === undefined && !note) return { status: 400, body: { error: "Nada para registrar.", code: "EMPTY" } };
+      let action = "nota";
+      let next = row.status;
+      if (status && status !== row.status) {
+        action = status === "resolvido" ? "resolvido" : "reaberto";
+        next = status;
+      }
+      await tx.run("UPDATE patient_problems SET status = ?, resolved_at = ?, history_json = ?, updated_at = ? WHERE id = ?", [
+        next,
+        next === "resolvido" ? (row.status === "resolvido" ? row.resolved_at : at) : null,
+        push(tx, row, { at, by, action, note }),
+        at,
+        row.id,
+      ]);
+      return { status: 200, action, rowId: row.id };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    const action = out.action;
+    await audit(db, req, `patient.problem_${action}`, { meta: { patientId: req.params.id, problemId: out.rowId } });
+    return res.json({ problems: await list(req) });
   });
 
   return router;

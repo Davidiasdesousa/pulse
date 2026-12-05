@@ -303,30 +303,28 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     res.status(403).json({ error: msg, code: "ROLE_FORBIDDEN" });
   const who = (req) => req.user?.name || req.user?.email || "equipe";
 
-  function getAppt(req) {
-    return db.prepare("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? AND kind != 'block' LIMIT 1").get(req.params.id, req.clinic.id);
+  function getAppt(req, h = db) {
+    return h.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? AND kind != 'block' LIMIT 1", [req.params.id, req.clinic.id]);
   }
 
-  function filaRow(id) {
-    return db.prepare(`${FILA_SELECT} WHERE a.id = ?`).get(id);
+  function filaRow(id, h = db) {
+    return h.one(`${FILA_SELECT} WHERE a.id = ?`, [id]);
   }
 
-  function addTask(clinicId, t) {
+  async function addTask(clinicId, t, h = db) {
     const id = makeId("tsk");
-    db.prepare(`
+    await h.run(`
       INSERT INTO recepcao_tarefas (id, clinic_id, patient_id, appointment_id, exam_id, kind, title, detail, due_date, amount_cents, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, clinicId, t.patientId || null, t.appointmentId || null, t.examId || null, t.kind, cleanText(t.title, 160), cleanText(t.detail, 600), t.dueDate || null, Math.max(0, Math.round(t.amountCents || 0)), t.by || "", nowIso());
+    `, [id, clinicId, t.patientId || null, t.appointmentId || null, t.examId || null, t.kind, cleanText(t.title, 160), cleanText(t.detail, 600), t.dueDate || null, Math.max(0, Math.round(t.amountCents || 0)), t.by || "", nowIso()]);
     return id;
   }
 
   // ------------------------------------------------------------------ Fila do dia
 
-  router.get("/fila", (req, res) => {
+  router.get("/fila", async (req, res) => {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || "")) ? String(req.query.date) : getSaoPauloTodayDateStr();
-    let rows = db
-      .prepare(`${FILA_SELECT} WHERE a.clinic_id = ? AND a.kind != 'block' AND a.status != 'cancelled' AND substr(a.starts_at, 1, 10) = ? ORDER BY a.starts_at ASC`)
-      .all(req.clinic.id, date);
+    let rows = await db.all(`${FILA_SELECT} WHERE a.clinic_id = ? AND a.kind != 'block' AND a.status != 'cancelled' AND substr(a.starts_at, 1, 10) = ? ORDER BY a.starts_at ASC`, [req.clinic.id, date]);
     if (req.query.mine === "1" && req.professionalId) rows = rows.filter((r) => r.professional_id === req.professionalId);
     const items = rows.map((r) => formatFila(r, req));
     // Quem esta na clinica vem primeiro, por risco e depois por chegada (como a fila do PEC).
@@ -338,7 +336,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       if (la === 0 && RISK_ORDER[a.risk] !== RISK_ORDER[b.risk]) return RISK_ORDER[a.risk] - RISK_ORDER[b.risk];
       return String(a.arrivedAt || a.startsAt).localeCompare(String(b.arrivedAt || b.startsAt));
     });
-    const clinicRow = db.prepare("SELECT escuta_inicial FROM clinics WHERE id = ?").get(req.clinic.id);
+    const clinicRow = await db.one("SELECT escuta_inicial FROM clinics WHERE id = ?", [req.clinic.id]);
     return res.json({
       date,
       items,
@@ -347,98 +345,108 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     });
   });
 
-  router.put("/fila/config", (req, res) => {
+  router.put("/fila/config", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão muda esta configuração.");
-    db.prepare("UPDATE clinics SET escuta_inicial = ? WHERE id = ?").run(req.body?.escutaInicial ? 1 : 0, req.clinic.id);
+    await db.run("UPDATE clinics SET escuta_inicial = ? WHERE id = ?", [req.body?.escutaInicial ? 1 : 0, req.clinic.id]);
     return res.json({ settings: { escutaInicial: Boolean(req.body?.escutaInicial) } });
   });
 
   /** Recepcao coloca na fila quem chegou sem hora marcada (demanda espontanea). */
-  router.post("/fila", (req, res) => {
+  router.post("/fila", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
     const body = req.body || {};
-    const prof = db.prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1").get(String(body.professionalId || ""), req.clinic.id);
+    const prof = await db.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.professionalId || ""), req.clinic.id]);
     if (!prof) return res.status(400).json({ error: "Escolha o profissional.", code: "INVALID_PROFESSIONAL" });
 
-    let patientId = null;
-    if (body.patientId) {
-      const p = db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(String(body.patientId), req.clinic.id);
-      if (!p) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
-      patientId = p.id;
-    } else {
-      const name = cleanText(body.name, 140);
-      const phone = normalizePhoneDigits(body.phone || "");
+    let name = "";
+    let phone = "";
+    if (!body.patientId) {
+      name = cleanText(body.name, 140);
+      phone = normalizePhoneDigits(body.phone || "");
       if (name.length < 2) return res.status(400).json({ error: "Informe o nome do paciente.", code: "INVALID_NAME" });
       if (phone.length < 10) return res.status(400).json({ error: "Informe o telefone com DDD.", code: "INVALID_PHONE" });
-      const existing = db.prepare("SELECT id FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1").get(req.clinic.id, phone);
-      if (existing) patientId = existing.id;
-      else {
-        patientId = makeId("pat");
-        const ts = nowIso();
-        db.prepare(`
-          INSERT INTO patients (id, clinic_id, name, phone, stage, source, created_at, updated_at)
-          VALUES (?, ?, ?, ?, 'confirmado', 'recepcao', ?, ?)
-        `).run(patientId, req.clinic.id, name, phone, ts, ts);
-      }
     }
 
-    const service = body.serviceId
-      ? db.prepare("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1").get(String(body.serviceId), req.clinic.id)
-      : null;
-    const now = new Date();
-    const duration = service?.duration_min || 30;
-    const id = makeId("apt");
-    const ts = nowIso();
-    db.prepare(`
-      INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min,
-        status, price_cents, deposit_cents, deposit_status, checked_in_at, confirmed_at, channel, chief_complaint, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'waiting', ?, 0, 'waived', ?, ?, 'demanda', ?, ?, ?)
-    `).run(
-      id,
-      req.clinic.id,
-      patientId,
-      prof.id,
-      service?.id || null,
-      service?.name || "Demanda espontânea",
-      toSaoPauloIso(now),
-      toSaoPauloIso(new Date(now.getTime() + duration * 60000)),
-      duration,
-      service?.price_cents || 0,
-      ts,
-      ts,
-      cleanText(body.queixa, 600),
-      ts,
-      ts,
-    );
-    return res.status(201).json({ item: formatFila(filaRow(id), req) });
+    // Paciente (achar ou criar) e atendimento juntos: dois pacientes novos com o mesmo telefone nao se duplicam (D20).
+    const out = await db.tx(async (tx) => {
+      let patientId = null;
+      if (body.patientId) {
+        const p = await tx.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ?", [String(body.patientId), req.clinic.id]);
+        if (!p) return { status: 404, body: { error: "Paciente não encontrado.", code: "NOT_FOUND" } };
+        patientId = p.id;
+      } else {
+        const existing = await tx.one("SELECT id FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [req.clinic.id, phone]);
+        if (existing) patientId = existing.id;
+        else {
+          patientId = makeId("pat");
+          const ts = nowIso();
+          await tx.run(`
+            INSERT INTO patients (id, clinic_id, name, phone, stage, source, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'confirmado', 'recepcao', ?, ?)
+          `, [patientId, req.clinic.id, name, phone, ts, ts]);
+        }
+      }
+
+      const service = body.serviceId
+        ? await tx.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.serviceId), req.clinic.id])
+        : null;
+      const now = new Date();
+      const duration = service?.duration_min || 30;
+      const id = makeId("apt");
+      const ts = nowIso();
+      await tx.run(`
+        INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, kind, title, starts_at, ends_at, duration_min,
+          status, price_cents, deposit_cents, deposit_status, checked_in_at, confirmed_at, channel, chief_complaint, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'waiting', ?, 0, 'waived', ?, ?, 'demanda', ?, ?, ?)
+      `, [
+        id,
+        req.clinic.id,
+        patientId,
+        prof.id,
+        service?.id || null,
+        service?.name || "Demanda espontânea",
+        toSaoPauloIso(now),
+        toSaoPauloIso(new Date(now.getTime() + duration * 60000)),
+        duration,
+        service?.price_cents || 0,
+        ts,
+        ts,
+        cleanText(body.queixa, 600),
+        ts,
+        ts,
+      ]);
+      return { status: 201, id };
+    });
+    if (out.status !== 201) return res.status(out.status).json(out.body);
+    return res.status(201).json({ item: formatFila(await filaRow(out.id), req) });
   });
 
-  router.post("/fila/:id/nao-aguardou", (req, res) => {
+  router.post("/fila/:id/nao-aguardou", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     if (!["waiting", "called"].includes(a.status)) return res.status(409).json({ error: "Só quem está aguardando pode sair da fila.", code: "INVALID_STATE" });
-    db.prepare("UPDATE appointments SET status = 'no_show', desfecho_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ tipo: "nao_aguardou", por: who(req) }), nowIso(), a.id);
-    return res.json({ item: formatFila(filaRow(a.id), req) });
+    await db.run("UPDATE appointments SET status = 'no_show', desfecho_json = ?, updated_at = ? WHERE id = ?", [JSON.stringify({ tipo: "nao_aguardou", por: who(req) }), nowIso(), a.id]);
+    return res.json({ item: formatFila(await filaRow(a.id), req) });
   });
 
-  router.post("/fila/:id/escuta", (req, res) => {
+  router.post("/fila/:id/escuta", async (req, res) => {
     if (!hasAccess(req, "enfermagem", "profissional")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     const escuta = sanitizeEscuta(req.body || {});
     escuta.por = who(req);
     escuta.em = nowIso();
     const risk = RISKS.includes(req.body?.risk) ? req.body.risk : a.risk || "";
-    db.prepare("UPDATE appointments SET escuta_json = ?, risk = ?, chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END, updated_at = ? WHERE id = ?").run(
+    await db.run("UPDATE appointments SET escuta_json = ?, risk = ?, chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END, updated_at = ? WHERE id = ?", [
       JSON.stringify(escuta),
       risk,
       escuta.queixa,
       escuta.queixa,
       nowIso(),
       a.id,
-    );
-    return res.json({ item: formatFila(filaRow(a.id), req) });
+    ]);
+    return res.json({ item: formatFila(await filaRow(a.id), req) });
   });
 
   // ------------------------------------------------------------------ IA do médico
@@ -459,13 +467,13 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
 
   router.post("/fila/:id/ia", async (req, res) => {
     if (!podeUsarIa(req)) return deny(res, "O assistente de IA não está liberado para o seu acesso.");
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     const perm = ai.getSettings(req.clinic.id).permissoes.medico;
     let contexto = "";
     if (perm.dadosDaConsulta && req.body?.incluirConsulta !== false) {
       // Sem nome, CPF, telefone ou endereço: só o que ajuda a pensar o caso.
-      const p = a.patient_id ? db.prepare("SELECT birth_date, allergies, medications, blood_type FROM patients WHERE id = ? AND clinic_id = ?").get(a.patient_id, req.clinic.id) : null;
+      const p = a.patient_id ? await db.one("SELECT birth_date, allergies, medications, blood_type FROM patients WHERE id = ? AND clinic_id = ?", [a.patient_id, req.clinic.id]) : null;
       const esc = safeJsonParse(a.escuta_json, {});
       const idade = p?.birth_date ? Math.floor((Date.now() - new Date(p.birth_date).getTime()) / (365.25 * 864e5)) : null;
       const vit = [esc.pa && `PA ${esc.pa}`, esc.fc && `FC ${esc.fc}`, esc.fr && `FR ${esc.fr}`, esc.temp && `T ${esc.temp} °C`, esc.sat && `SpO2 ${esc.sat}%`, esc.glicemia && `glicemia ${esc.glicemia}`, esc.peso && `peso ${esc.peso} kg`, esc.altura && `altura ${esc.altura} cm`].filter(Boolean);
@@ -490,68 +498,75 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     return res.json({ text: out.text, enviouDados: Boolean(contexto) });
   });
 
-  router.post("/fila/:id/chamar", (req, res) => {
+  router.post("/fila/:id/chamar", async (req, res) => {
     if (!hasAccess(req, "enfermagem", "profissional")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     if (!["waiting", "called", "confirmed", "scheduled"].includes(a.status)) {
       return res.status(409).json({ error: "Este paciente não está aguardando.", code: "INVALID_STATE" });
     }
-    const prof = db.prepare("SELECT room_name FROM professionals WHERE id = ?").get(a.professional_id);
+    const prof = await db.one("SELECT room_name FROM professionals WHERE id = ?", [a.professional_id]);
     const room = cleanText(req.body?.room || prof?.room_name || "Consultório", 80);
     const ts = nowIso();
-    db.prepare("UPDATE appointments SET status = 'called', called_at = ?, called_room = ?, checked_in_at = COALESCE(checked_in_at, ?), updated_at = ? WHERE id = ?").run(ts, room, ts, ts, a.id);
-    return res.json({ item: formatFila(filaRow(a.id), req) });
+    await db.run("UPDATE appointments SET status = 'called', called_at = ?, called_room = ?, checked_in_at = COALESCE(checked_in_at, ?), updated_at = ? WHERE id = ?", [ts, room, ts, ts, a.id]);
+    return res.json({ item: formatFila(await filaRow(a.id), req) });
   });
 
-  router.post("/fila/:id/iniciar", (req, res) => {
+  router.post("/fila/:id/iniciar", async (req, res) => {
     if (!hasAccess(req, "enfermagem", "profissional")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     if (["completed", "no_show", "cancelled"].includes(a.status)) return res.status(409).json({ error: "Este atendimento já foi encerrado.", code: "INVALID_STATE" });
     const ts = nowIso();
-    db.prepare("UPDATE appointments SET status = 'in_progress', started_at = COALESCE(started_at, ?), checked_in_at = COALESCE(checked_in_at, ?), updated_at = ? WHERE id = ?").run(ts, ts, ts, a.id);
-    return res.json({ item: formatFila(filaRow(a.id), req) });
+    await db.run("UPDATE appointments SET status = 'in_progress', started_at = COALESCE(started_at, ?), checked_in_at = COALESCE(checked_in_at, ?), updated_at = ? WHERE id = ?", [ts, ts, ts, a.id]);
+    return res.json({ item: formatFila(await filaRow(a.id), req) });
   });
 
   /** Desfecho: o profissional encerra e a recepcao recebe as tarefas. */
-  router.post("/fila/:id/finalizar", (req, res) => {
+  router.post("/fila/:id/finalizar", async (req, res) => {
     if (!hasAccess(req, "profissional", "enfermagem")) return deny(res);
-    const a = getAppt(req);
-    if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
-    if (["completed", "no_show", "cancelled"].includes(a.status)) return res.status(409).json({ error: "Este atendimento já foi encerrado.", code: "INVALID_STATE" });
     const body = req.body || {};
     const tipo = ["liberar", "retorno", "encaminhar"].includes(body.tipo) ? body.tipo : "liberar";
     const retornoDias = tipo === "retorno" ? Math.max(1, Math.min(365, Math.round(Number(body.retornoDias) || 30))) : null;
     const encaminhamento = tipo === "encaminhar" ? cleanText(body.encaminhamento, 200) : "";
-    if (tipo === "encaminhar" && !encaminhamento) return res.status(400).json({ error: "Para onde o paciente vai ser encaminhado?", code: "MISSING_REFERRAL" });
-    const recado = cleanText(body.recado, 400);
-    const ts = nowIso();
-    const desfecho = { tipo, retornoDias, encaminhamento, recado, por: who(req), em: ts };
-    db.prepare("UPDATE appointments SET status = 'completed', finished_at = ?, started_at = COALESCE(started_at, ?), desfecho_json = ?, updated_at = ? WHERE id = ?").run(ts, ts, JSON.stringify(desfecho), ts, a.id);
-    if (a.patient_id) db.prepare("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?").run(ts, ts, a.patient_id);
+    // A checagem de estado e as escritas ficam juntas: dois "finalizar" nao duplicam as tarefas (D20).
+    const out = await db.tx(async (tx) => {
+      const a = await getAppt(req, tx);
+      if (!a) return { status: 404, body: { error: "Atendimento não encontrado.", code: "NOT_FOUND" } };
+      if (["completed", "no_show", "cancelled"].includes(a.status)) return { status: 409, body: { error: "Este atendimento já foi encerrado.", code: "INVALID_STATE" } };
+      if (tipo === "encaminhar" && !encaminhamento) return { status: 400, body: { error: "Para onde o paciente vai ser encaminhado?", code: "MISSING_REFERRAL" } };
+      const recado = cleanText(body.recado, 400);
+      const ts = nowIso();
+      const desfecho = { tipo, retornoDias, encaminhamento, recado, por: who(req), em: ts };
+      await tx.run("UPDATE appointments SET status = 'completed', finished_at = ?, started_at = COALESCE(started_at, ?), desfecho_json = ?, updated_at = ? WHERE id = ?", [ts, ts, JSON.stringify(desfecho), ts, a.id]);
+      if (a.patient_id) await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [ts, ts, a.patient_id]);
 
-    const base = { patientId: a.patient_id, appointmentId: a.id, by: who(req) };
-    const today = getSaoPauloTodayDateStr();
-    if (tipo === "retorno") {
-      addTask(req.clinic.id, { ...base, kind: "agendar_retorno", title: `Agendar retorno em ${retornoDias} dias`, detail: recado, dueDate: addDaysToDateStr(today, retornoDias) });
-    }
-    if (tipo === "encaminhar") {
-      addTask(req.clinic.id, { ...base, kind: "encaminhamento", title: `Encaminhamento: ${encaminhamento}`, detail: recado, dueDate: today });
-    }
-    const paid = db.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS v FROM transactions WHERE appointment_id = ? AND type = 'income' AND status = 'paid'").get(a.id).v;
-    const depositPaid = a.deposit_status === "paid" ? a.deposit_cents : 0;
-    const due = Math.max(0, (a.price_cents || 0) - paid - depositPaid);
-    if (due > 0 && body.cobrar !== false) {
-      addTask(req.clinic.id, { ...base, kind: "cobrar", title: "Receber pela consulta", detail: tipo === "liberar" ? recado : "", dueDate: today, amountCents: due });
-    }
-    if (tipo === "liberar" && recado && due === 0) {
-      addTask(req.clinic.id, { ...base, kind: "encaminhamento", title: "Recado do profissional", detail: recado, dueDate: today });
-    }
-    return res.json({ item: formatFila(filaRow(a.id), req) });
+      const base = { patientId: a.patient_id, appointmentId: a.id, by: who(req) };
+      const today = getSaoPauloTodayDateStr();
+      if (tipo === "retorno") {
+        await addTask(req.clinic.id, { ...base, kind: "agendar_retorno", title: `Agendar retorno em ${retornoDias} dias`, detail: recado, dueDate: addDaysToDateStr(today, retornoDias) }, tx);
+      }
+      if (tipo === "encaminhar") {
+        await addTask(req.clinic.id, { ...base, kind: "encaminhamento", title: `Encaminhamento: ${encaminhamento}`, detail: recado, dueDate: today }, tx);
+      }
+      const paid = (await tx.one("SELECT COALESCE(SUM(amount_cents), 0) AS v FROM transactions WHERE appointment_id = ? AND type = 'income' AND status = 'paid'", [a.id])).v;
+      const depositPaid = a.deposit_status === "paid" ? a.deposit_cents : 0;
+      const due = Math.max(0, (a.price_cents || 0) - paid - depositPaid);
+      if (due > 0 && body.cobrar !== false) {
+        await addTask(req.clinic.id, { ...base, kind: "cobrar", title: "Receber pela consulta", detail: tipo === "liberar" ? recado : "", dueDate: today, amountCents: due }, tx);
+      }
+      if (tipo === "liberar" && recado && due === 0) {
+        await addTask(req.clinic.id, { ...base, kind: "encaminhamento", title: "Recado do profissional", detail: recado, dueDate: today }, tx);
+      }
+      return { status: 200, id: a.id };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    return res.json({ item: formatFila(await filaRow(out.id), req) });
   });
 
   const METODOS = ["pix", "dinheiro", "cartao_credito", "cartao_debito"];
+  /** Dois recebimentos iguais (mesma consulta, valor e forma) dentro desta janela contam como repeticao. */
+  const PAGAMENTO_JANELA_MS = 10_000;
 
   /**
    * Recepcao gera o Pix da consulta na hora (QR + copia e cola com a chave da clinica).
@@ -559,19 +574,17 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    */
   router.post("/fila/:id/pix", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     const amount = Math.round(Number(req.body?.amountCents));
     if (!Number.isFinite(amount) || amount < 100 || amount > 10_000_000) return res.status(400).json({ error: "Valor inválido (mínimo R$ 1,00).", code: "INVALID_AMOUNT" });
-    const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(req.clinic.id);
+    const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
     if (!String(clinic?.pix_key || "").trim()) {
       return res.status(400).json({ error: "A clínica ainda não tem chave Pix. Peça para a gestão cadastrar no Estúdio do Site.", code: "PIX_KEY_MISSING" });
     }
-    const patient = a.patient_id ? db.prepare("SELECT name FROM patients WHERE id = ?").get(a.patient_id) : null;
+    const patient = a.patient_id ? await db.one("SELECT name FROM patients WHERE id = ?", [a.patient_id]) : null;
     const description = `Consulta${patient ? ` · ${patient.name}` : ""}`;
-    let tx = db
-      .prepare("SELECT * FROM transactions WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND method = 'pix' AND status = 'pending' AND category = 'consulta' AND amount_cents = ? ORDER BY created_at DESC LIMIT 1")
-      .get(req.clinic.id, a.id, amount);
+    let tx = await db.one("SELECT * FROM transactions WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND method = 'pix' AND status = 'pending' AND category = 'consulta' AND amount_cents = ? ORDER BY created_at DESC LIMIT 1", [req.clinic.id, a.id, amount]);
     const qrOpts = {
       key: clinic.pix_key,
       keyType: clinic.pix_key_type,
@@ -583,10 +596,10 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const pix = await generatePixQr({ ...qrOpts, txid: tx?.pix_txid || makePixTxid("CNS") });
     if (!tx) {
       const id = makeId("tx");
-      db.prepare(`
+      await db.run(`
         INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, pix_txid, pix_payload, due_date, created_at)
         VALUES (?, ?, ?, ?, ?, 'income', 'consulta', ?, ?, 'pix', 'pending', ?, ?, ?, ?)
-      `).run(id, req.clinic.id, a.patient_id, a.id, a.professional_id, description, amount, pix.txid, pix.payload, getSaoPauloTodayDateStr(), nowIso());
+      `, [id, req.clinic.id, a.patient_id, a.id, a.professional_id, description, amount, pix.txid, pix.payload, getSaoPauloTodayDateStr(), nowIso()]);
       tx = { id };
     }
     return res.status(201).json({ transactionId: tx.id, pix: { payload: pix.payload, qrDataUrl: pix.qrDataUrl, amountCents: amount } });
@@ -599,40 +612,55 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    */
   router.post("/fila/:id/pagamento", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const a = getAppt(req);
+    const a = await getAppt(req);
     if (!a) return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
     const method = METODOS.includes(req.body?.method) ? req.body.method : "pix";
     const ts = nowIso();
     const today = getSaoPauloTodayDateStr();
-    const pend = req.body?.transactionId
-      ? db.prepare("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending'").get(String(req.body.transactionId), req.clinic.id, a.id)
-      : null;
-    let txId;
-    if (pend) {
-      txId = pend.id;
-      db.prepare("UPDATE transactions SET status = 'paid', method = ?, paid_at = ?, due_date = ? WHERE id = ?").run(method, ts, today, pend.id);
-    } else {
-      const amount = Math.round(Number(req.body?.amountCents));
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) return res.status(400).json({ error: "Valor inválido.", code: "INVALID_AMOUNT" });
-      txId = makeId("tx");
-      const patient = a.patient_id ? db.prepare("SELECT name FROM patients WHERE id = ?").get(a.patient_id) : null;
-      db.prepare(`
-        INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, due_date, paid_at, created_at)
-        VALUES (?, ?, ?, ?, ?, 'income', 'consulta', ?, ?, ?, 'paid', ?, ?, ?)
-      `).run(txId, req.clinic.id, a.patient_id, a.id, a.professional_id, `Consulta${patient ? ` · ${patient.name}` : ""}`, amount, method, today, ts, ts);
-    }
-    db.prepare("UPDATE transactions SET status = 'cancelled' WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending' AND category = 'consulta' AND method = 'pix' AND id != ?").run(req.clinic.id, a.id, txId);
-    db.prepare("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE clinic_id = ? AND appointment_id = ? AND kind = 'cobrar' AND done_at IS NULL").run(ts, who(req), req.clinic.id, a.id);
-    await audit(db, req, "fila.pagamento", { meta: { appointmentId: a.id, method, transactionId: txId } });
-    return res.status(201).json({ ok: true, transactionId: txId });
+    const transactionId = req.body?.transactionId ? String(req.body.transactionId) : "";
+    const amountBody = Math.round(Number(req.body?.amountCents));
+    // Checagem e baixa na mesma transacao: dois pagamentos simultaneos nao viram duas transacoes (D20).
+    const out = await db.tx(async (tx) => {
+      const pend = transactionId
+        ? await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending'", [transactionId, req.clinic.id, a.id])
+        : null;
+      let txId;
+      if (pend) {
+        txId = pend.id;
+        await tx.run("UPDATE transactions SET status = 'paid', method = ?, paid_at = ?, due_date = ? WHERE id = ?", [method, ts, today, pend.id]);
+      } else {
+        // Guarda contra repeticao: o Pix confirmado agora por outra requisicao, ou o mesmo valor e forma lancados ha instantes.
+        const jaPago = transactionId
+          ? await tx.one("SELECT id FROM transactions WHERE id = ? AND clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'paid'", [transactionId, req.clinic.id, a.id])
+          : null;
+        const repetido = jaPago || (Number.isFinite(amountBody) && amountBody > 0
+          ? await tx.one("SELECT id FROM transactions WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'paid' AND amount_cents = ? AND method = ? AND created_at >= ? LIMIT 1", [req.clinic.id, a.id, amountBody, method, new Date(Date.now() - PAGAMENTO_JANELA_MS).toISOString()])
+          : null);
+        if (repetido) return { status: 409, body: { error: "Este pagamento já foi registrado.", code: "ALREADY_PAID" } };
+        const amount = amountBody;
+        if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) return { status: 400, body: { error: "Valor inválido.", code: "INVALID_AMOUNT" } };
+        txId = makeId("tx");
+        const patient = a.patient_id ? await tx.one("SELECT name FROM patients WHERE id = ?", [a.patient_id]) : null;
+        await tx.run(`
+          INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, due_date, paid_at, created_at)
+          VALUES (?, ?, ?, ?, ?, 'income', 'consulta', ?, ?, ?, 'paid', ?, ?, ?)
+        `, [txId, req.clinic.id, a.patient_id, a.id, a.professional_id, `Consulta${patient ? ` · ${patient.name}` : ""}`, amount, method, today, ts, ts]);
+      }
+      await tx.run("UPDATE transactions SET status = 'cancelled' WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending' AND category = 'consulta' AND method = 'pix' AND id != ?", [req.clinic.id, a.id, txId]);
+      await tx.run("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE clinic_id = ? AND appointment_id = ? AND kind = 'cobrar' AND done_at IS NULL", [ts, who(req), req.clinic.id, a.id]);
+      return { status: 201, txId };
+    });
+    if (out.status !== 201) return res.status(out.status).json(out.body);
+    await audit(db, req, "fila.pagamento", { meta: { appointmentId: a.id, method, transactionId: out.txId } });
+    return res.status(201).json({ ok: true, transactionId: out.txId });
   });
 
   /** Link da TV com o código: só para quem é da recepção ou da gestão daquela clínica. */
   router.get("/tv/chave", async (req, res) => {
     const slug = String(req.query.slug || "");
-    const clinic = slug ? db.prepare("SELECT id, slug FROM clinics WHERE slug = ?").get(slug) : db.prepare("SELECT id, slug FROM clinics WHERE id = ?").get(req.clinic.id);
+    const clinic = slug ? await db.one("SELECT id, slug FROM clinics WHERE slug = ?", [slug]) : await db.one("SELECT id, slug FROM clinics WHERE id = ?", [req.clinic.id]);
     if (!clinic) return res.status(404).json({ error: "Clínica não encontrada.", code: "NOT_FOUND" });
-    const m = db.prepare("SELECT role, accesses, professional_id FROM clinic_members WHERE clinic_id = ? AND user_id = ?").get(clinic.id, req.user.id);
+    const m = await db.one("SELECT role, accesses, professional_id FROM clinic_members WHERE clinic_id = ? AND user_id = ?", [clinic.id, req.user.id]);
     const acc = m ? parseAccesses(m.accesses, m.role, m.professional_id) : new Set();
     if (!acc.has("recepcao") && !acc.has("gestao")) return deny(res, "Só a recepção ou a gestão abre a TV.");
     const k = await tvChaveDe(db, clinic.id);
@@ -640,17 +668,15 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   });
 
   /** Caixa de hoje da recepcao: o que entrou hoje, por forma de pagamento, para fechar a gaveta no fim do dia. */
-  router.get("/caixa/hoje", (req, res) => {
+  router.get("/caixa/hoje", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
     const today = getSaoPauloTodayDateStr();
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT t.id, t.amount_cents, t.method, t.category, t.paid_at, t.description, p.name AS patient_name
         FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id
         WHERE t.clinic_id = ? AND t.type = 'income' AND t.status = 'paid' AND substr(COALESCE(t.paid_at, ''), 1, 10) >= ?
         ORDER BY t.paid_at DESC LIMIT 300
-      `)
-      .all(req.clinic.id, addDaysToDateStr(today, -1));
+      `, [req.clinic.id, addDaysToDateStr(today, -1)]);
     const hoje = rows.filter((r) => (toSaoPauloIso(r.paid_at) || "").slice(0, 10) === today);
     const porForma = { pix: 0, dinheiro: 0, cartao_credito: 0, cartao_debito: 0 };
     for (const r of hoje) porForma[r.method] = (porForma[r.method] || 0) + r.amount_cents;
@@ -671,27 +697,25 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
 
   // ------------------------------------------------------------------ Tarefas da recepcao
 
-  router.get("/tarefas", (req, res) => {
+  router.get("/tarefas", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone
         FROM recepcao_tarefas t LEFT JOIN patients p ON p.id = t.patient_id
         WHERE t.clinic_id = ? AND (t.done_at IS NULL OR t.done_at >= ?)
         ORDER BY t.done_at IS NOT NULL, COALESCE(t.due_date, '9999') ASC, t.created_at ASC
         LIMIT 200
-      `)
-      .all(req.clinic.id, `${getSaoPauloTodayDateStr()}T00:00:00`);
+      `, [req.clinic.id, `${getSaoPauloTodayDateStr()}T00:00:00`]);
     return res.json({ tasks: rows.map(formatTask) });
   });
 
-  router.post("/tarefas/:id/concluir", (req, res) => {
+  router.post("/tarefas/:id/concluir", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const t = db.prepare("SELECT * FROM recepcao_tarefas WHERE id = ? AND clinic_id = ?").get(req.params.id, req.clinic.id);
+    const t = await db.one("SELECT * FROM recepcao_tarefas WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
     if (!t) return res.status(404).json({ error: "Tarefa não encontrada.", code: "NOT_FOUND" });
-    db.prepare("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE id = ?").run(nowIso(), who(req), t.id);
+    await db.run("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE id = ?", [nowIso(), who(req), t.id]);
     if (t.exam_id && t.kind === "exame_entregar") {
-      db.prepare("UPDATE exames SET status = 'entregue', delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND clinic_id = ?").run(nowIso(), t.exam_id, req.clinic.id);
+      await db.run("UPDATE exames SET status = 'entregue', delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND clinic_id = ?", [nowIso(), t.exam_id, req.clinic.id]);
     }
     return res.json({ ok: true });
   });
@@ -699,9 +723,9 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   // ------------------------------------------------------------------ Exames
 
   const EXAM_SELECT = "SELECT e.*, p.name AS patient_name FROM exames e LEFT JOIN patients p ON p.id = e.patient_id";
-  const getExam = (req) => db.prepare(`${EXAM_SELECT} WHERE e.id = ? AND e.clinic_id = ?`).get(req.params.id, req.clinic.id);
+  const getExam = (req) => db.one(`${EXAM_SELECT} WHERE e.id = ? AND e.clinic_id = ?`, [req.params.id, req.clinic.id]);
 
-  router.get("/exames", (req, res) => {
+  router.get("/exames", async (req, res) => {
     const where = ["e.clinic_id = ?"];
     const args = [req.clinic.id];
     if (req.query.patientId) {
@@ -714,35 +738,40 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     } else if (req.query.open === "1") {
       where.push("e.status != 'entregue'");
     }
-    const rows = db.prepare(`${EXAM_SELECT} WHERE ${where.join(" AND ")} ORDER BY e.requested_at DESC LIMIT 300`).all(...args);
+    const rows = await db.all(`${EXAM_SELECT} WHERE ${where.join(" AND ")} ORDER BY e.requested_at DESC LIMIT 300`, args);
     return res.json({ exams: rows.map((e) => formatExam(e, req)) });
   });
 
-  router.post("/exames", (req, res) => {
+  router.post("/exames", async (req, res) => {
     if (!hasAccess(req, "profissional", "enfermagem")) return deny(res);
     const body = req.body || {};
-    const patient = db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(String(body.patientId || ""), req.clinic.id);
+    const patient = await db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ?", [String(body.patientId || ""), req.clinic.id]);
     if (!patient) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
     const names = (Array.isArray(body.names) ? body.names : [body.name])
       .map((n) => cleanText(n, 120))
       .filter(Boolean)
       .slice(0, 20);
     if (!names.length) return res.status(400).json({ error: "Informe ao menos um exame.", code: "EMPTY" });
-    const appt = body.appointmentId ? db.prepare("SELECT id FROM appointments WHERE id = ? AND clinic_id = ?").get(String(body.appointmentId), req.clinic.id) : null;
+    const appt = body.appointmentId ? await db.one("SELECT id FROM appointments WHERE id = ? AND clinic_id = ?", [String(body.appointmentId), req.clinic.id]) : null;
     const ts = nowIso();
-    const ids = names.map((name) => {
-      const id = makeId("exm");
-      db.prepare("INSERT INTO exames (id, clinic_id, patient_id, appointment_id, name, status, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, 'pedido', ?, ?)").run(id, req.clinic.id, patient.id, appt?.id || null, name, who(req), ts);
-      return id;
+    const ids = [];
+    // Pedido de varios exames: tudo ou nada.
+    await db.tx(async (tx) => {
+      for (const name of names) {
+        const id = makeId("exm");
+        await tx.run("INSERT INTO exames (id, clinic_id, patient_id, appointment_id, name, status, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, 'pedido', ?, ?)", [id, req.clinic.id, patient.id, appt?.id || null, name, who(req), ts]);
+        ids.push(id);
+      }
     });
-    const rows = ids.map((id) => db.prepare(`${EXAM_SELECT} WHERE e.id = ?`).get(id));
+    const rows = [];
+    for (const id of ids) rows.push(await db.one(`${EXAM_SELECT} WHERE e.id = ?`, [id]));
     return res.status(201).json({ exams: rows.map((e) => formatExam(e, req)) });
   });
 
   /** Resultado chegou (com ou sem arquivo). Quem anexa nao precisa ver o conteudo depois. */
-  router.post("/exames/:id/chegou", (req, res) => {
+  router.post("/exames/:id/chegou", async (req, res) => {
     if (!hasAccess(req, "recepcao", "enfermagem", "profissional")) return deny(res);
-    const e = getExam(req);
+    const e = await getExam(req);
     if (!e) return res.status(404).json({ error: "Exame não encontrado.", code: "NOT_FOUND" });
     if (e.status === "entregue") return res.status(409).json({ error: "Este exame já foi entregue.", code: "INVALID_STATE" });
     let file = null;
@@ -760,17 +789,17 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       file = { name: cleanText(f.name || `resultado${ext}`, 120), path: fp, mime: f.mime };
     }
     const ts = nowIso();
-    db.prepare(`
+    await db.run(`
       UPDATE exames SET status = CASE WHEN status = 'pedido' THEN 'chegou' ELSE status END, arrived_at = COALESCE(arrived_at, ?),
         file_name = COALESCE(?, file_name), file_path = COALESCE(?, file_path), file_mime = COALESCE(?, file_mime)
       WHERE id = ?
-    `).run(ts, file?.name ?? null, file?.path ?? null, file?.mime ?? null, e.id);
-    return res.json({ exam: formatExam(getExam(req), req) });
+    `, [ts, file?.name ?? null, file?.path ?? null, file?.mime ?? null, e.id]);
+    return res.json({ exam: formatExam(await getExam(req), req) });
   });
 
-  router.get("/exames/:id/arquivo", (req, res) => {
+  router.get("/exames/:id/arquivo", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res, "O resultado do exame é visto pela equipe clínica.");
-    const e = getExam(req);
+    const e = await getExam(req);
     if (!e || !e.file_path) return res.status(404).json({ error: "Sem arquivo.", code: "NOT_FOUND" });
     const root = path.resolve(examesDir);
     const fp = path.resolve(e.file_path);
@@ -793,22 +822,22 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     createdAt: a.created_at,
     mine: false,
   });
-  const getAnexo = (req) => db.prepare("SELECT * FROM anexos WHERE id = ? AND clinic_id = ?").get(req.params.id, req.clinic.id);
+  const getAnexo = (req) => db.one("SELECT * FROM anexos WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
 
-  router.get("/anexos", (req, res) => {
+  router.get("/anexos", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são vistos pela equipe clínica.");
     const patientId = String(req.query.patientId || "");
-    const rows = db.prepare("SELECT * FROM anexos WHERE clinic_id = ? AND patient_id = ? ORDER BY created_at DESC LIMIT 200").all(req.clinic.id, patientId);
+    const rows = await db.all("SELECT * FROM anexos WHERE clinic_id = ? AND patient_id = ? ORDER BY created_at DESC LIMIT 200", [req.clinic.id, patientId]);
     return res.json({ anexos: rows.map((a) => ({ ...formatAnexo(a), mine: a.created_by_user === req.user.id })) });
   });
 
   router.post("/anexos", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são feitos pela equipe clínica.");
     const body = req.body || {};
-    const patient = db.prepare("SELECT id FROM patients WHERE id = ? AND clinic_id = ?").get(String(body.patientId || ""), req.clinic.id);
+    const patient = await db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ?", [String(body.patientId || ""), req.clinic.id]);
     if (!patient) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
     const appt = body.appointmentId
-      ? db.prepare("SELECT id FROM appointments WHERE id = ? AND clinic_id = ? AND patient_id = ?").get(String(body.appointmentId), req.clinic.id, patient.id)
+      ? await db.one("SELECT id FROM appointments WHERE id = ? AND clinic_id = ? AND patient_id = ?", [String(body.appointmentId), req.clinic.id, patient.id])
       : null;
     const f = body.file || {};
     const ext = ALLOWED_FILE[f.mime];
@@ -822,18 +851,18 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const fp = path.join(dir, `${id}${ext}`);
     fs.writeFileSync(fp, buf);
     const name = cleanText(String(f.name || "").replace(/[\u0000-\u001f\\/]/g, ""), 120) || `anexo${ext}`;
-    db.prepare(`
+    await db.run(`
       INSERT INTO anexos (id, clinic_id, patient_id, appointment_id, title, file_name, file_path, file_mime, size_bytes, created_by_user, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso());
+    `, [id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso()]);
     await audit(db, req, "patient.file_attached", { meta: { patientId: patient.id, anexoId: id } });
-    const row = db.prepare("SELECT * FROM anexos WHERE id = ?").get(id);
+    const row = await db.one("SELECT * FROM anexos WHERE id = ?", [id]);
     return res.status(201).json({ anexo: { ...formatAnexo(row), mine: true } });
   });
 
-  router.get("/anexos/:id/arquivo", (req, res) => {
+  router.get("/anexos/:id/arquivo", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são vistos pela equipe clínica.");
-    const a = getAnexo(req);
+    const a = await getAnexo(req);
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
     const root = path.resolve(anexosRoot);
     const fp = path.resolve(a.file_path);
@@ -843,10 +872,10 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
 
   router.delete("/anexos/:id", async (req, res) => {
     if (!hasClinicalAccess(req)) return deny(res);
-    const a = getAnexo(req);
+    const a = await getAnexo(req);
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
     if (a.created_by_user !== req.user.id && !hasAccess(req, "gestao")) return deny(res, "Só quem anexou ou a gestão apaga este arquivo.");
-    db.prepare("DELETE FROM anexos WHERE id = ?").run(a.id);
+    await db.run("DELETE FROM anexos WHERE id = ?", [a.id]);
     const fp = path.resolve(a.file_path);
     if (fp.startsWith(path.resolve(anexosRoot) + path.sep)) fs.rmSync(fp, { force: true });
     await audit(db, req, "patient.file_removed", { meta: { patientId: a.patient_id, anexoId: a.id } });
@@ -854,42 +883,47 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   });
 
   /** Profissional avalia: o resultado fica no prontuario; a recepcao recebe so o recado e o que fazer. */
-  router.post("/exames/:id/avaliar", (req, res) => {
+  router.post("/exames/:id/avaliar", async (req, res) => {
     if (!hasAccess(req, "profissional")) return deny(res);
-    const e = getExam(req);
+    const e = await getExam(req);
     if (!e) return res.status(404).json({ error: "Exame não encontrado.", code: "NOT_FOUND" });
     const acao = req.body?.acao === "agendar_retorno" ? "agendar_retorno" : "entregar";
     const recado = cleanText(req.body?.recado, 300) || (acao === "entregar" ? "Pode entregar ao paciente." : "Agendar retorno para mostrar o resultado.");
     const ts = nowIso();
-    db.prepare("UPDATE exames SET status = 'avaliado', evaluated_at = ?, arrived_at = COALESCE(arrived_at, ?), result_note = ?, recado = ?, acao = ? WHERE id = ?").run(
-      ts,
-      ts,
-      cleanText(req.body?.resultNote, 2000),
-      recado,
-      acao,
-      e.id,
-    );
-    addTask(req.clinic.id, {
-      patientId: e.patient_id,
-      examId: e.id,
-      kind: acao === "entregar" ? "exame_entregar" : "exame_retorno",
-      title: acao === "entregar" ? `Entregar resultado: ${e.name}` : `Agendar retorno (exame ${e.name})`,
-      detail: recado,
-      dueDate: getSaoPauloTodayDateStr(),
-      by: who(req),
+    // Avaliacao e tarefa da recepcao juntas: nao fica avaliado sem a tarefa.
+    await db.tx(async (tx) => {
+      await tx.run("UPDATE exames SET status = 'avaliado', evaluated_at = ?, arrived_at = COALESCE(arrived_at, ?), result_note = ?, recado = ?, acao = ? WHERE id = ?", [
+        ts,
+        ts,
+        cleanText(req.body?.resultNote, 2000),
+        recado,
+        acao,
+        e.id,
+      ]);
+      await addTask(req.clinic.id, {
+        patientId: e.patient_id,
+        examId: e.id,
+        kind: acao === "entregar" ? "exame_entregar" : "exame_retorno",
+        title: acao === "entregar" ? `Entregar resultado: ${e.name}` : `Agendar retorno (exame ${e.name})`,
+        detail: recado,
+        dueDate: getSaoPauloTodayDateStr(),
+        by: who(req),
+      }, tx);
     });
-    return res.json({ exam: formatExam(getExam(req), req) });
+    return res.json({ exam: formatExam(await getExam(req), req) });
   });
 
-  router.post("/exames/:id/entregue", (req, res) => {
+  router.post("/exames/:id/entregue", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
-    const e = getExam(req);
+    const e = await getExam(req);
     if (!e) return res.status(404).json({ error: "Exame não encontrado.", code: "NOT_FOUND" });
     if (e.status !== "avaliado") return res.status(409).json({ error: "O profissional ainda não avaliou este exame.", code: "NOT_EVALUATED" });
     const ts = nowIso();
-    db.prepare("UPDATE exames SET status = 'entregue', delivered_at = ? WHERE id = ?").run(ts, e.id);
-    db.prepare("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE clinic_id = ? AND exam_id = ? AND done_at IS NULL").run(ts, who(req), req.clinic.id, e.id);
-    return res.json({ exam: formatExam(getExam(req), req) });
+    await db.tx(async (tx) => {
+      await tx.run("UPDATE exames SET status = 'entregue', delivered_at = ? WHERE id = ?", [ts, e.id]);
+      await tx.run("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE clinic_id = ? AND exam_id = ? AND done_at IS NULL", [ts, who(req), req.clinic.id, e.id]);
+    });
+    return res.json({ exam: formatExam(await getExam(req), req) });
   });
 
   // ------------------------------------------------------------------ Acessos da equipe
@@ -900,51 +934,45 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    * - vazio ou "new": cria o profissional na hora, com o nome da pessoa, e ele já aparece na agenda e no site.
    * Devolve { id, created } ou { error }.
    */
-  async function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null }) {
+  async function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null }, h = db) {
     const wanted = String(professionalId || "").trim();
     if (wanted && wanted !== "new") {
-      const prof = db.prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?").get(wanted, req.clinic.id);
+      const prof = await h.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?", [wanted, req.clinic.id]);
       if (!prof) return { error: "Profissional inválido.", code: "INVALID_PROFESSIONAL" };
-      const taken = db
-        .prepare("SELECT u.name FROM clinic_members m JOIN users u ON u.id = m.user_id WHERE m.clinic_id = ? AND m.professional_id = ? AND m.user_id != ?")
-        .get(req.clinic.id, prof.id, userId || "");
+      const taken = await h.one("SELECT u.name FROM clinic_members m JOIN users u ON u.id = m.user_id WHERE m.clinic_id = ? AND m.professional_id = ? AND m.user_id != ?", [req.clinic.id, prof.id, userId || ""]);
       if (taken) return { error: `Esse cadastro da agenda já é de ${taken.name}.`, code: "PROFESSIONAL_TAKEN" };
       return { id: prof.id, created: false };
     }
     if (!wanted && keepId) return { id: keepId, created: false };
     const id = makeId("prof");
-    db.prepare(`
+    await h.run(`
       INSERT INTO professionals (id, clinic_id, name, role, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, '', '/clinica/medico-1.webp', 'Consultório 01', 45, 30, '{}', 1, ?)
-    `).run(
+    `, [
       id,
       req.clinic.id,
       String(name || "").trim().slice(0, 120) || "Profissional",
       String(professionalRole || "").trim().slice(0, 120) || "Profissional de saúde",
       String(registry || "").trim().slice(0, 80),
       nowIso(),
-    );
-    await audit(db, req, "professional.created_with_staff", { meta: { professionalId: id, userId } });
+    ]);
+    await audit(h, req, "professional.created_with_staff", { meta: { professionalId: id, userId } });
     return { id, created: true };
   }
 
-  router.get("/acessos", (req, res) => {
+  router.get("/acessos", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão vê os acessos da equipe.");
-    const rows = db
-      .prepare(`
+    const rows = await db.all(`
         SELECT u.id, u.name, u.email, m.role, m.accesses, m.professional_id
         FROM clinic_members m JOIN users u ON u.id = m.user_id
         WHERE m.clinic_id = ? ORDER BY u.name
-      `)
-      .all(req.clinic.id);
+      `, [req.clinic.id]);
     // linkedUserId: de quem já é o cadastro da agenda (um cadastro, uma pessoa).
-    const professionals = db
-      .prepare(`
+    const professionals = (await db.all(`
         SELECT p.id, p.name, p.role,
           (SELECT m.user_id FROM clinic_members m WHERE m.clinic_id = p.clinic_id AND m.professional_id = p.id LIMIT 1) AS linked_user_id
         FROM professionals p WHERE p.clinic_id = ? AND p.active = 1 ORDER BY p.name
-      `)
-      .all(req.clinic.id)
+      `, [req.clinic.id]))
       .map((p) => ({ id: p.id, name: p.name, role: p.role, linkedUserId: p.linked_user_id || null }));
     return res.json({
       members: rows.map((r) => ({
@@ -961,42 +989,48 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
 
   router.put("/acessos/:userId", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão muda acessos.");
-    const m = db.prepare("SELECT role, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?").get(req.params.userId, req.clinic.id);
-    if (!m) return res.status(404).json({ error: "Pessoa não encontrada na equipe.", code: "NOT_FOUND" });
-    const list = (Array.isArray(req.body?.accesses) ? req.body.accesses : []).filter((a) => ACCESSES.includes(a));
-    if (!list.length) return res.status(400).json({ error: "Escolha ao menos um acesso.", code: "EMPTY" });
-    if (m.role === "owner" && !list.includes("gestao")) return res.status(400).json({ error: "O dono da clínica sempre mantém a gestão.", code: "OWNER_NEEDS_GESTAO" });
-    const alvoGestao = m.role === "owner" || m.role === "admin";
-    if ((alvoGestao || list.includes("gestao")) && m.role !== "owner" && req.clinicRole !== "owner") {
-      return deny(res, "Só o dono da clínica dá ou tira o acesso de gestão.");
-    }
-    let professionalId = null;
-    let professionalCreated = false;
-    if (list.includes("profissional")) {
-      const nome = db.prepare("SELECT name FROM users WHERE id = ?").get(req.params.userId)?.name;
-      const out = await ligarProfissional(req, { ...(req.body || {}), userId: req.params.userId, name: nome, keepId: m.professional_id });
-      if (out.error) return res.status(400).json({ error: out.error, code: out.code });
-      professionalId = out.id;
-      professionalCreated = out.created;
-    } else if (req.body?.professionalId) {
-      // Sem Consultório o vínculo é opcional (ex.: dono que também aparece na agenda).
-      const out = await ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId });
-      if (out.error) return res.status(400).json({ error: out.error, code: out.code });
-      professionalId = out.id;
-    }
-    // Atendente passa a ser so um nome antigo para "recepcao"; o papel fica coerente com a gestao.
-    const role = m.role === "owner" ? "owner" : list.includes("gestao") ? "admin" : "atendente";
-    db.prepare("UPDATE clinic_members SET accesses = ?, professional_id = ?, role = ? WHERE user_id = ? AND clinic_id = ?").run(list.join(","), professionalId, role, req.params.userId, req.clinic.id);
-    await audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: list } });
-    return res.json({ ok: true, accesses: list, professionalId, professionalCreated, role });
+    const negado = (error) => ({ status: 403, body: { error, code: "ROLE_FORBIDDEN" } });
+    // Leitura do membro, vinculo com a agenda e gravacao na mesma transacao (D20).
+    const out = await db.tx(async (tx) => {
+      const m = await tx.one("SELECT role, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [req.params.userId, req.clinic.id]);
+      if (!m) return { status: 404, body: { error: "Pessoa não encontrada na equipe.", code: "NOT_FOUND" } };
+      const list = (Array.isArray(req.body?.accesses) ? req.body.accesses : []).filter((a) => ACCESSES.includes(a));
+      if (!list.length) return { status: 400, body: { error: "Escolha ao menos um acesso.", code: "EMPTY" } };
+      if (m.role === "owner" && !list.includes("gestao")) return { status: 400, body: { error: "O dono da clínica sempre mantém a gestão.", code: "OWNER_NEEDS_GESTAO" } };
+      const alvoGestao = m.role === "owner" || m.role === "admin";
+      if ((alvoGestao || list.includes("gestao")) && m.role !== "owner" && req.clinicRole !== "owner") {
+        return negado("Só o dono da clínica dá ou tira o acesso de gestão.");
+      }
+      let professionalId = null;
+      let professionalCreated = false;
+      if (list.includes("profissional")) {
+        const nome = (await tx.one("SELECT name FROM users WHERE id = ?", [req.params.userId]))?.name;
+        const lig = await ligarProfissional(req, { ...(req.body || {}), userId: req.params.userId, name: nome, keepId: m.professional_id }, tx);
+        if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
+        professionalId = lig.id;
+        professionalCreated = lig.created;
+      } else if (req.body?.professionalId) {
+        // Sem Consultório o vínculo é opcional (ex.: dono que também aparece na agenda).
+        const lig = await ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId }, tx);
+        if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
+        professionalId = lig.id;
+      }
+      // Atendente passa a ser so um nome antigo para "recepcao"; o papel fica coerente com a gestao.
+      const role = m.role === "owner" ? "owner" : list.includes("gestao") ? "admin" : "atendente";
+      await tx.run("UPDATE clinic_members SET accesses = ?, professional_id = ?, role = ? WHERE user_id = ? AND clinic_id = ?", [list.join(","), professionalId, role, req.params.userId, req.clinic.id]);
+      return { status: 200, list, professionalId, professionalCreated, role };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    await audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: out.list } });
+    return res.json({ ok: true, accesses: out.list, professionalId: out.professionalId, professionalCreated: out.professionalCreated, role: out.role });
   });
 
   // ------------------------------------------------------------------ Funcionários (dono e gestão)
 
   /** Pode mexer nesta pessoa? Ninguém mexe no dono nem em si mesmo por aqui; só o dono mexe em quem é da gestão. */
-  function podeMexer(req, res, userId) {
+  async function podeMexer(req, res, userId) {
     if (!hasAccess(req)) return deny(res, "Só a gestão cuida dos funcionários."), null;
-    const m = db.prepare("SELECT role FROM clinic_members WHERE user_id = ? AND clinic_id = ?").get(userId, req.clinic.id);
+    const m = await db.one("SELECT role FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [userId, req.clinic.id]);
     if (!m) return res.status(404).json({ error: "Pessoa não encontrada na equipe.", code: "NOT_FOUND" }), null;
     if (userId === req.user.id) return res.status(400).json({ error: "Para a sua própria conta, use o seu perfil.", code: "SELF" }), null;
     if (m.role === "owner") return deny(res, "O dono da clínica não pode ser alterado por aqui."), null;
@@ -1019,72 +1053,87 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!list.length) return res.status(400).json({ error: "Escolha ao menos uma equipe.", code: "EMPTY" });
     if (list.includes("gestao") && req.clinicRole !== "owner") return deny(res, "Só o dono da clínica cadastra alguém na gestão.");
     const role = list.includes("gestao") ? "admin" : "atendente";
-    let user = db.prepare("SELECT id, active FROM users WHERE email = ?").get(email);
-    if (user && db.prepare("SELECT 1 FROM clinic_members WHERE user_id = ? AND clinic_id = ?").get(user.id, req.clinic.id)) {
-      return res.status(409).json({ error: "Essa pessoa já faz parte da equipe.", code: "ALREADY_MEMBER" });
-    }
-    if (user && !user.active) {
-      return res.status(409).json({ error: "Esse e-mail é de uma conta desativada. Use outro e-mail.", code: "INACTIVE" });
-    }
-    if (!user && !senhaOk(password)) {
-      return res.status(400).json({ error: `A senha inicial precisa de pelo menos ${SENHA_MIN} caracteres.`, code: "WEAK_PASSWORD" });
-    }
-    // Consultório: liga a um cadastro da agenda ou cria um novo, com o nome da pessoa.
-    let professionalId = null;
-    let professionalCreated = false;
-    if (list.includes("profissional") || req.body?.professionalId) {
-      if (!list.includes("profissional") && req.body.professionalId === "new") {
-        return res.status(400).json({ error: "Só quem é do Consultório ganha cadastro novo na agenda.", code: "INVALID_PROFESSIONAL" });
+    // Leitura do e-mail, vinculo e cadastro na mesma transacao: dois cadastros do mesmo e-mail nao passam (D20).
+    const out = await db.tx(async (tx) => {
+      let user = await tx.one("SELECT id, active FROM users WHERE email = ?", [email]);
+      if (user && await tx.one("SELECT 1 FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [user.id, req.clinic.id])) {
+        return { status: 409, body: { error: "Essa pessoa já faz parte da equipe.", code: "ALREADY_MEMBER" } };
       }
-      const out = await ligarProfissional(req, { ...(req.body || {}), name });
-      if (out.error) return res.status(400).json({ error: out.error, code: out.code });
-      professionalId = out.id;
-      professionalCreated = out.created;
-    }
-    // Conta que já existe (trabalha em outra clínica): só entra nesta, a senha continua a dela.
-    if (!user) {
-      const id = makeId("usr");
-      db.prepare(`
-        INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `).run(id, name, email, hashPassword(password), role, req.clinic.id, nowIso());
-      user = { id, active: 1 };
-    }
-    db.prepare(`
-      INSERT INTO clinic_members (user_id, clinic_id, role, accesses, professional_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(user.id, req.clinic.id, role, list.join(","), professionalId, nowIso());
-    await audit(db, req, "staff.created", { meta: { userId: user.id, accesses: list } });
-    return res.status(201).json({ ok: true, id: user.id, professionalId, professionalCreated });
+      if (user && !user.active) {
+        return { status: 409, body: { error: "Esse e-mail é de uma conta desativada. Use outro e-mail.", code: "INACTIVE" } };
+      }
+      if (!user && !senhaOk(password)) {
+        return { status: 400, body: { error: `A senha inicial precisa de pelo menos ${SENHA_MIN} caracteres.`, code: "WEAK_PASSWORD" } };
+      }
+      // Consultório: liga a um cadastro da agenda ou cria um novo, com o nome da pessoa.
+      let professionalId = null;
+      let professionalCreated = false;
+      if (list.includes("profissional") || req.body?.professionalId) {
+        if (!list.includes("profissional") && req.body.professionalId === "new") {
+          return { status: 400, body: { error: "Só quem é do Consultório ganha cadastro novo na agenda.", code: "INVALID_PROFESSIONAL" } };
+        }
+        const lig = await ligarProfissional(req, { ...(req.body || {}), name }, tx);
+        if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
+        professionalId = lig.id;
+        professionalCreated = lig.created;
+      }
+      // Conta que já existe (trabalha em outra clínica): só entra nesta, a senha continua a dela.
+      if (!user) {
+        const id = makeId("usr");
+        await tx.run(`
+          INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        `, [id, name, email, hashPassword(password), role, req.clinic.id, nowIso()]);
+        user = { id, active: 1 };
+      }
+      await tx.run(`
+        INSERT INTO clinic_members (user_id, clinic_id, role, accesses, professional_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `, [user.id, req.clinic.id, role, list.join(","), professionalId, nowIso()]);
+      return { status: 201, userId: user.id, professionalId, professionalCreated };
+    });
+    if (out.status !== 201) return res.status(out.status).json(out.body);
+    await audit(db, req, "staff.created", { meta: { userId: out.userId, accesses: list } });
+    return res.status(201).json({ ok: true, id: out.userId, professionalId: out.professionalId, professionalCreated: out.professionalCreated });
   });
 
   // Trocar a senha de um funcionário. Derruba as sessões abertas dele.
   router.put("/acessos/:userId/senha", async (req, res) => {
-    const m = podeMexer(req, res, req.params.userId);
+    const m = await podeMexer(req, res, req.params.userId);
     if (!m) return;
     if (!senhaOk(req.body?.password)) return res.status(400).json({ error: `A senha precisa de pelo menos ${SENHA_MIN} caracteres.`, code: "WEAK_PASSWORD" });
     // Quem também trabalha em outra clínica é dono da própria senha: trocar daqui tomaria a conta dele lá.
-    const outras = db.prepare("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ? AND clinic_id != ?").get(req.params.userId, req.clinic.id).n;
+    const outras = (await db.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ? AND clinic_id != ?", [req.params.userId, req.clinic.id])).n;
     if (outras > 0) return deny(res, "Essa pessoa também trabalha em outra clínica. Só ela pode trocar a própria senha.");
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(req.body.password), req.params.userId);
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(req.params.userId);
+    const novoHash = hashPassword(req.body.password);
+    await db.tx(async (tx) => {
+      await tx.run("UPDATE users SET password_hash = ? WHERE id = ?", [novoHash, req.params.userId]);
+      await tx.run("DELETE FROM sessions WHERE user_id = ?", [req.params.userId]);
+    });
     await audit(db, req, "staff.password_reset", { meta: { userId: req.params.userId } });
     return res.json({ ok: true });
   });
 
   // Apagar funcionário: sai desta clínica e é desconectado. Se não trabalha em outra, a conta é desativada.
   router.delete("/acessos/:userId", async (req, res) => {
-    const m = podeMexer(req, res, req.params.userId);
+    const m = await podeMexer(req, res, req.params.userId);
     if (!m) return;
     const uid = req.params.userId;
-    db.prepare("DELETE FROM clinic_members WHERE clinic_id = ? AND user_id = ?").run(req.clinic.id, uid);
-    try {
-      db.prepare("DELETE FROM wa_department_members WHERE user_id = ? AND department_id IN (SELECT id FROM wa_departments WHERE clinic_id = ?)").run(uid, req.clinic.id);
-      db.prepare("UPDATE wa_contacts SET assigned_user_id = NULL WHERE clinic_id = ? AND assigned_user_id = ?").run(req.clinic.id, uid);
-    } catch {}
-    const outras = db.prepare("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?").get(uid).n;
-    if (!outras) db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(uid);
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(uid);
+    // Sair da clinica, contar as outras e desativar a conta: uma transacao so (D20).
+    const outras = await db.tx(async (tx) => {
+      await tx.run("DELETE FROM clinic_members WHERE clinic_id = ? AND user_id = ?", [req.clinic.id, uid]);
+      try {
+        // Savepoint: se as tabelas do WhatsApp nao existirem, so isto e desfeito.
+        await tx.tx(async (sp) => {
+          await sp.run("DELETE FROM wa_department_members WHERE user_id = ? AND department_id IN (SELECT id FROM wa_departments WHERE clinic_id = ?)", [uid, req.clinic.id]);
+          await sp.run("UPDATE wa_contacts SET assigned_user_id = NULL WHERE clinic_id = ? AND assigned_user_id = ?", [req.clinic.id, uid]);
+        });
+      } catch {}
+      const n = (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [uid])).n;
+      if (!n) await tx.run("UPDATE users SET active = 0 WHERE id = ?", [uid]);
+      await tx.run("DELETE FROM sessions WHERE user_id = ?", [uid]);
+      return n;
+    });
     await audit(db, req, "staff.removed", { meta: { userId: uid, deactivated: !outras } });
     return res.json({ ok: true, deactivated: !outras });
   });
