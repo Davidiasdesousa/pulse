@@ -7,7 +7,7 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M1, em execução (subagent-driven)** |
-| Próxima tarefa | M1-T7 |
+| Próxima tarefa | M1-T9 |
 | Branch de trabalho | `saas/m1` (empilhado sobre `saas/m0`; nenhum dos dois foi enviado ao GitHub, aguardando autorização) |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
 | Testes | unit 78/78; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham |
@@ -93,7 +93,7 @@ Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-0
 - [x] **M1-T6.G5** (`1861b4c` `817104b` `8972e0b`, merge `406c2ee`) ‖ routes-gestao + primeiro-acesso. dep: M1-T5
 - [x] **M1-T6.G6** (`4a1009c` `1d705ce`, merge `34e7214`) ‖ whatsapp + atendimento + routes-whatsapp + ai. dep: M1-T5
 - [x] **M1-T6.INT:** (`31cc722`..`7dee2b1`) integração dos grupos. dep: todos os M1-T6.G*. (1) Fronteira: `buildClinicSusRadar` vira async (a versão síncrona sai) e `routes-sus.mjs` aguarda; `fila.mjs` usa `await ai.lerSettings`/`ai.lerProviderModel` e `scripts/run-tests.mjs` usa `await ai.salvarSettings`/`ai.salvarProviderConfig`; os gêmeos síncronos (`getSettings`, `getProviderModel`, `saveSettings`, `saveProviderConfig`) saem. (2) `scripts/db-calls-allowlist.json` recebe os `ensure*` restantes com motivo `"ensure* ate M1-T9"`. (3) Pendências menores das revisões: checagem "já populado" do `seed.mjs` dentro da tx; `PUT /acessos/:userId/senha` só calcula o scrypt depois da checagem de permissão; `PATCH /patients/:id` relê `stage`/`stage_history_json` dentro da tx (ou só grava se `body.stage`); indentação do find-or-create em `routes-admin.mjs` (~1498-1527); `src/pages/ConfirmPage.tsx` trata `code === "ALREADY_CANCELLED"` no 409 do reagendamento (recarrega a consulta e mostra a mensagem certa). Opcional: teste de corrida do `/contracts/:id/bill`.
-- [ ] **M1-T7:** testes e scripts no formato `Db`. dep: todos os M1-T6.*
+- [x] **M1-T7:** (`80557c5`) testes e scripts no formato `Db`. dep: todos os M1-T6.*
 - [x] **M1-T8:** (`6c1fa2c`) `docs/saas/estado-em-memoria.md`. ‖ pode rodar junto com a M1-T6
 - [ ] **M1-T9:** remover o repasse legado; `ensure*` recebem `db.raw`. dep: M1-T7
 - [ ] **M1-T10:** revisão do marco (manual + `/code-review high` + PR). dep: M1-T9, M1-T8
@@ -326,3 +326,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-05 · M1-T5 · concluída · `666508e` `8295ee0` `0d90da8` · helpers de agenda/crescimento async; as três reservas (pública, reagendamento, API v1) checam e gravam no mesmo `db.tx`; testes de corrida com latência (20→1×201) e mutation check. Revisão (opus) achou paciente duplicado na API v1 com sinal Pix (busca fora da tx); corrigido com nova busca dentro da tx. Pendências: slug na G2, reagendamento na G3.
 - 2026-12-05 · M1-T6 · concluída · G1-G6 em worktrees paralelas, integrados em sequência (`fb109cb` `bc5acd9` `406c2ee` `6e15bd8` `6a002ce` `34e7214`) e integração `31cc722`..`7dee2b1` · todas as rotas no `Db` assíncrono; chamadas legadas 794 → 107 (74 do datasus, o resto `ensure*`/DDL na allowlist até a M1-T9); cada grupo com revisão (opus nos de concorrência), correções de regressões de atomicidade e testes de corrida com mutation check. unit 78/78, e2e 43/4/0.
 - 2026-12-05 · M1-T8 · concluída · `6c1fa2c` · mapa do estado em memória (19 itens); lacuna `setupToken` anotada antes da M6-T3.
+- 2026-12-05 · M1-T7 · concluída · `80557c5` · run-tests, popular-3-meses e usuario no `Db` assíncrono (173 chamadas legadas → 0). Revisão confirmou contagem de asserts idêntica e que mutações no servidor quebram o e2e.
