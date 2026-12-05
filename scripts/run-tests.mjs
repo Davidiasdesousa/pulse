@@ -654,9 +654,7 @@ try {
     assert.equal(clone.status, 201);
     assert.notEqual(clone.json.clonedFrom, clinicA.id, "Nao pode clonar clinica alheia");
 
-    const denied = db
-      .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE user_id = ? AND action = 'access.denied_clinic'")
-      .get(intruder.userId).n;
+    const denied = (await db.one("SELECT COUNT(*) AS n FROM audit_log WHERE user_id = ? AND action = 'access.denied_clinic'", [intruder.userId])).n;
     assert.ok(denied >= 8, "Tentativas de invasao precisam ficar na auditoria");
   });
 
@@ -1598,9 +1596,7 @@ try {
     const caioId = await mk("Dr. Caio", "caio@clinica-a.com");
     const liaId = await mk("Enf. Lia", "lia@clinica-a.com");
     // Cadastro da agenda que ainda nao e de ninguem (o da dona ja esta ligado a ela).
-    const prof = db
-      .prepare("SELECT id FROM professionals p WHERE clinic_id = ? AND active = 1 AND NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.professional_id = p.id) ORDER BY created_at LIMIT 1")
-      .get(clinicA.id);
+    const prof = await db.one("SELECT id FROM professionals p WHERE clinic_id = ? AND active = 1 AND NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.professional_id = p.id) ORDER BY created_at LIMIT 1", [clinicA.id]);
     const service = await db.one("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 LIMIT 1", [clinicA.id]);
 
     // Acessos: medico sem cadastro na agenda ganha um na hora, com o nome dele; dono nunca perde a gestao.

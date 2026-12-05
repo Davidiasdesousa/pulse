@@ -68,12 +68,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * criada antes da tx), uma chamada ao `db` externo de dentro da tx espera a trava
  * e trava (deadlock); nesse tipo de codigo use o handle `tx`.
  *
- * LIMITACAO TRANSITORIA: o repasse legado sincrono `prepare`/`exec` nao tem como
- * esperar a trava; um comando legado executado enquanto uma tx aguarda roda
- * DENTRO dessa transacao. Some quando a M1-T9 remover o repasse.
+ * Sem repasse sincrono: o objeto devolvido NAO expoe `prepare`/`exec`. O `raw` (DatabaseSync)
+ * fica exposto so para o DDL de boot (`ensure*`, ate o M2 trocar por migracoes); ele nao pega
+ * a trava, entao nunca deve ser usado por requisicao nem enquanto uma tx estiver aberta.
  *
  * @param {import("node:sqlite").DatabaseSync} raw
- * @returns {Db & { raw: import("node:sqlite").DatabaseSync, prepare: Function, exec: Function }}
+ * @returns {Db & { raw: import("node:sqlite").DatabaseSync }}
  */
 export function wrapSqlite(raw) {
   let tail = Promise.resolve();
@@ -258,8 +258,5 @@ export function wrapSqlite(raw) {
       await tail;
       raw.close();
     },
-    // Repasse legado sincrono, temporario (removido na M1-T9).
-    prepare: (...args) => raw.prepare(...args),
-    exec: (...args) => raw.exec(...args),
   };
 }

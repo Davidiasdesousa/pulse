@@ -12,15 +12,15 @@ import { makeId } from "./db.mjs";
 import { DEMO_EMAIL } from "./security.mjs";
 
 /** Colunas novas. Clínicas que já existiam antes do assistente ficam como "já feito". */
-export function ensurePrimeiroAcessoSchema(db) {
-  const cols = db.prepare("PRAGMA table_info(clinics)").all().map((c) => c.name);
+export function ensurePrimeiroAcessoSchema(raw) {
+  const cols = raw.prepare("PRAGMA table_info(clinics)").all().map((c) => c.name);
   if (!cols.includes("exemplo")) {
-    db.exec("ALTER TABLE clinics ADD COLUMN exemplo INTEGER NOT NULL DEFAULT 0");
-    db.exec("UPDATE clinics SET exemplo = 1 WHERE id IN ('cli_helena', 'cli_odontoprime')");
+    raw.exec("ALTER TABLE clinics ADD COLUMN exemplo INTEGER NOT NULL DEFAULT 0");
+    raw.exec("UPDATE clinics SET exemplo = 1 WHERE id IN ('cli_helena', 'cli_odontoprime')");
   }
   if (!cols.includes("onboarding_done_at")) {
-    db.exec("ALTER TABLE clinics ADD COLUMN onboarding_done_at TEXT DEFAULT NULL");
-    db.exec("UPDATE clinics SET onboarding_done_at = COALESCE(created_at, datetime('now'))");
+    raw.exec("ALTER TABLE clinics ADD COLUMN onboarding_done_at TEXT DEFAULT NULL");
+    raw.exec("UPDATE clinics SET onboarding_done_at = COALESCE(created_at, datetime('now'))");
   }
 }
 

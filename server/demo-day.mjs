@@ -6,7 +6,6 @@
  * uma vez por dia (os atendimentos do dia demo têm id apt_demo_*).
  */
 import { makeId } from "./db.mjs";
-import { ensureProblemSchema } from "./problemas.mjs";
 import { getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 
 const DEMO_CLINIC_ID = "cli_helena";
@@ -46,7 +45,6 @@ const DEMO_PROBLEMS = [
 ];
 
 async function ensureDemoProblems(db, now) {
-  ensureProblemSchema(db);
   await db.tx((tx) => inserirDemoProblems(tx, now));
 }
 

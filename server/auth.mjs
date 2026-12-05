@@ -22,6 +22,7 @@ import {
   getSetupToken,
   isDemoEnabled,
   isSetupTokenRequired,
+  ensureOrigemTabela,
   lembrarOrigem,
 } from "./security.mjs";
 
@@ -591,6 +592,7 @@ async function ensureDemoMember(db, key) {
 }
 
 export async function hardenInstallation(db, { log = console } = {}) {
+  ensureOrigemTabela(db.raw);
   if (!isDemoEnabled()) {
     // Equipe da demo fora do ar quando a demo está desligada.
     for (const p of Object.values(DEMO_TEAM)) {

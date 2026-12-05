@@ -65,9 +65,11 @@ test("consulta de fora espera a tx", async () => {
   assert.deepEqual(rows.map((r) => r.v), ["fora"]);
 });
 
-test("repasse legado funciona", () => {
+test("repasse legado removido", () => {
   const db = novoDb();
-  assert.equal(db.prepare("SELECT 1 AS x").get().x, 1);
+  assert.equal(db.prepare, undefined);
+  assert.equal(db.exec, undefined);
+  assert.ok(db.raw);
 });
 
 const comTimeout = async (p, ms = 2000) => {

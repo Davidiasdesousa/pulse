@@ -499,47 +499,47 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
     const dir = path.dirname(dbPath);
     fs.mkdirSync(dir, { recursive: true });
   }
-  const db = new DatabaseSync(dbPath);
+  const raw = new DatabaseSync(dbPath);
   if (!isMemory) {
-    db.exec("PRAGMA journal_mode = WAL;");
+    raw.exec("PRAGMA journal_mode = WAL;");
   }
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA_SQL);
+  raw.exec("PRAGMA foreign_keys = ON;");
+  raw.exec("PRAGMA busy_timeout = 5000;");
+  raw.exec(SCHEMA_SQL);
   // Paciente pode escolher pagar tudo na clínica (dinheiro, cartão ou Pix) em vez do sinal.
-  ensureColumn(db, "clinics", "pay_at_clinic", "INTEGER NOT NULL DEFAULT 1");
-  ensureColumn(db, "clinical_notes", "cid_code", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "clinical_notes", "cid_label", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "clinical_notes", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "clinical_notes", "sigtap_label", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "clinical_notes", "prescription_json", "TEXT NOT NULL DEFAULT '[]'");
-  ensureColumn(db, "clinical_notes", "body_marks_json", "TEXT NOT NULL DEFAULT '[]'");
-  ensureColumn(db, "clinic_members", "accesses", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "clinic_members", "professional_id", "TEXT DEFAULT NULL");
-  ensureColumn(db, "appointments", "risk", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "appointments", "escuta_json", "TEXT NOT NULL DEFAULT '{}'");
-  ensureColumn(db, "appointments", "started_at", "TEXT DEFAULT NULL");
-  ensureColumn(db, "appointments", "finished_at", "TEXT DEFAULT NULL");
-  ensureColumn(db, "appointments", "desfecho_json", "TEXT NOT NULL DEFAULT '{}'");
-  ensureColumn(db, "clinics", "escuta_inicial", "INTEGER NOT NULL DEFAULT 0");
-  ensureColumn(db, "sessions", "last_seen_at", "TEXT DEFAULT NULL");
-  ensureColumn(db, "wa_contacts", "ai_paused_until", "TEXT DEFAULT NULL");
-  ensureColumn(db, "wa_contacts", "needs_human", "INTEGER NOT NULL DEFAULT 0");
-  ensureColumn(db, "wa_contacts", "ai_error", "TEXT DEFAULT NULL");
-  ensureColumn(db, "wa_contacts", "assigned_user_id", "TEXT DEFAULT NULL");
-  ensureColumn(db, "wa_contacts", "department_id", "TEXT DEFAULT NULL");
-  ensureColumn(db, "wa_contacts", "conv_status", "TEXT NOT NULL DEFAULT 'open'");
-  ensureColumn(db, "wa_contacts", "resolved_at", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "clinics", "pay_at_clinic", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(raw, "clinical_notes", "cid_code", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "clinical_notes", "cid_label", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "clinical_notes", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "clinical_notes", "sigtap_label", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "clinical_notes", "prescription_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(raw, "clinical_notes", "body_marks_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(raw, "clinic_members", "accesses", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "clinic_members", "professional_id", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "appointments", "risk", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "appointments", "escuta_json", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(raw, "appointments", "started_at", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "appointments", "finished_at", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "appointments", "desfecho_json", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(raw, "clinics", "escuta_inicial", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(raw, "sessions", "last_seen_at", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "wa_contacts", "ai_paused_until", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "wa_contacts", "needs_human", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(raw, "wa_contacts", "ai_error", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "wa_contacts", "assigned_user_id", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "wa_contacts", "department_id", "TEXT DEFAULT NULL");
+  ensureColumn(raw, "wa_contacts", "conv_status", "TEXT NOT NULL DEFAULT 'open'");
+  ensureColumn(raw, "wa_contacts", "resolved_at", "TEXT DEFAULT NULL");
   // Serviço ligado ao procedimento da tabela SUS (SIGTAP): código de 10 dígitos e o nome oficial.
-  ensureColumn(db, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, "services", "sigtap_name", "TEXT NOT NULL DEFAULT ''");
-  return db;
+  ensureColumn(raw, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, "services", "sigtap_name", "TEXT NOT NULL DEFAULT ''");
+  return raw;
 }
 
-function ensureColumn(db, tableName, columnName, columnDef) {
-  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+function ensureColumn(raw, tableName, columnName, columnDef) {
+  const cols = raw.prepare(`PRAGMA table_info(${tableName})`).all();
   if (!cols.some((c) => c.name === columnName)) {
-    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
+    raw.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
   }
 }
 

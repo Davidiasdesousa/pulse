@@ -7,8 +7,8 @@ import express from "express";
 import { makeId } from "./db.mjs";
 import { audit } from "./security.mjs";
 
-export function ensureProblemSchema(db) {
-  db.exec(`
+export function ensureProblemSchema(raw) {
+  raw.exec(`
     CREATE TABLE IF NOT EXISTS patient_problems (
       id TEXT PRIMARY KEY,
       clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -102,7 +102,7 @@ async function backfill(db, clinicId, patientId) {
 }
 
 export function createProblemasRouter(db) {
-  ensureProblemSchema(db);
+  ensureProblemSchema(db.raw);
   const router = express.Router();
 
   const whoIs = async (req) => (await db.one("SELECT name FROM users WHERE id = ?", [req.user?.id]))?.name || "Equipe";

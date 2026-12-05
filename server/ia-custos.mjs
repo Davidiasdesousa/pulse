@@ -39,8 +39,8 @@ export const MODELOS_SUGERIDOS = {
   ollama: ["llama3.2"],
 };
 
-export function ensureIaUsageTable(db) {
-  db.exec(`
+export function ensureIaUsageTable(raw) {
+  raw.exec(`
     CREATE TABLE IF NOT EXISTS ai_usage (
       id TEXT PRIMARY KEY,
       clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -55,7 +55,7 @@ export function ensureIaUsageTable(db) {
       created_at TEXT NOT NULL
     )
   `);
-  db.exec("CREATE INDEX IF NOT EXISTS idx_ai_usage_clinic_date ON ai_usage (clinic_id, created_at)");
+  raw.exec("CREATE INDEX IF NOT EXISTS idx_ai_usage_clinic_date ON ai_usage (clinic_id, created_at)");
 }
 
 /** Preço do modelo: o que a clínica corrigiu, senão a tabela padrão. */

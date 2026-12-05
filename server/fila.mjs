@@ -230,15 +230,15 @@ export async function tvChaveDe(db, clinicId) {
   return (await db.one("SELECT tv_token FROM clinics WHERE id = ?", [clinicId])).tv_token;
 }
 
-export function ensureFilaTables(db) {
-  if (!db.prepare("PRAGMA table_info(clinics)").all().some((c) => c.name === "tv_token")) {
-    db.exec("ALTER TABLE clinics ADD COLUMN tv_token TEXT DEFAULT NULL");
+export function ensureFilaTables(raw) {
+  if (!raw.prepare("PRAGMA table_info(clinics)").all().some((c) => c.name === "tv_token")) {
+    raw.exec("ALTER TABLE clinics ADD COLUMN tv_token TEXT DEFAULT NULL");
   }
   // Paciente arquivado (pediu para sair): some das listas, o prontuário fica guardado.
-  if (!db.prepare("PRAGMA table_info(patients)").all().some((c) => c.name === "archived_at")) {
-    db.exec("ALTER TABLE patients ADD COLUMN archived_at TEXT DEFAULT NULL");
+  if (!raw.prepare("PRAGMA table_info(patients)").all().some((c) => c.name === "archived_at")) {
+    raw.exec("ALTER TABLE patients ADD COLUMN archived_at TEXT DEFAULT NULL");
   }
-  db.exec(`
+  raw.exec(`
     CREATE TABLE IF NOT EXISTS recepcao_tarefas (
       id TEXT PRIMARY KEY,
       clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -295,7 +295,7 @@ export function ensureFilaTables(db) {
 }
 
 export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai = null }) {
-  ensureFilaTables(db);
+  ensureFilaTables(db.raw);
   const router = express.Router();
   router.use(requireAuth, activeClinic);
 

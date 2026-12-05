@@ -19,6 +19,7 @@ import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
+import { ensureProblemSchema } from "./problemas.mjs";
 import {
   buildAllowedOrigins,
   createAuditMiddleware,
@@ -55,8 +56,9 @@ export async function createApp({
     await seedDatabase(db, { withDemoUser: isDemoEnabled() });
   }
   await backfillClinicMembers(db);
-  ensurePrimeiroAcessoSchema(db);
-  ensureMidiaSchema(db);
+  ensurePrimeiroAcessoSchema(db.raw);
+  ensureMidiaSchema(db.raw);
+  ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
   await hardenInstallation(db, { log: silent ? {} : console });
   const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log: silent ? {} : console });
   const ai = createAiService(db, wa, { log: silent ? {} : console });

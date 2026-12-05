@@ -13,8 +13,8 @@ import { hasAccess } from "./auth.mjs";
  *   produção do mês (atendimentos marcados "pago por" este contrato).
  */
 
-export function ensureGestaoSchema(db) {
-  db.exec(`
+export function ensureGestaoSchema(raw) {
+  raw.exec(`
     CREATE TABLE IF NOT EXISTS contracts (
       id TEXT PRIMARY KEY,
       clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -47,13 +47,13 @@ export function ensureGestaoSchema(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_contracts_clinic ON contracts(clinic_id, status);
   `);
-  addColumn(db, "transactions", "contract_id", "TEXT DEFAULT NULL");
-  addColumn(db, "appointments", "contract_id", "TEXT DEFAULT NULL");
+  addColumn(raw, "transactions", "contract_id", "TEXT DEFAULT NULL");
+  addColumn(raw, "appointments", "contract_id", "TEXT DEFAULT NULL");
 }
 
-function addColumn(db, table, col, def) {
-  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+function addColumn(raw, table, col, def) {
+  if (!raw.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) {
+    raw.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
   }
 }
 
@@ -490,7 +490,7 @@ async function createInstallments(db, clinic, c) {
 }
 
 export function createGestaoRouter(db) {
-  ensureGestaoSchema(db);
+  ensureGestaoSchema(db.raw);
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));

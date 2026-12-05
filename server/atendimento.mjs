@@ -55,7 +55,7 @@ export function conversationScope(req, alias = "c") {
 }
 
 export function createAtendimentoService(db, wa, { ai = null } = {}) {
-  db.exec(`
+  db.raw.exec(`
     CREATE TABLE IF NOT EXISTS wa_departments (
       id TEXT PRIMARY KEY,
       clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,

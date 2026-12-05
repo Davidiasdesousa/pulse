@@ -25,10 +25,10 @@ function imagemDeVerdade(mime, buf) {
   return false;
 }
 
-export function ensureMidiaSchema(db) {
-  const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
-  if (!cols("clinics").includes("logo_url")) db.exec("ALTER TABLE clinics ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''");
-  if (!cols("users").includes("avatar_url")) db.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+export function ensureMidiaSchema(raw) {
+  const cols = (t) => raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  if (!cols("clinics").includes("logo_url")) raw.exec("ALTER TABLE clinics ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''");
+  if (!cols("users").includes("avatar_url")) raw.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
 }
 
 /** Arquivos em /midia: imagem pura, sem rodar nada. */
@@ -51,7 +51,7 @@ export function createMidiaStatic(midiaDir) {
 }
 
 export function createMidiaRouter(db, { midiaDir }) {
-  ensureMidiaSchema(db);
+  ensureMidiaSchema(db.raw);
   const router = express.Router();
   router.use(express.json({ limit: "8mb" }));
   router.use(createRequireAuth(db));
