@@ -62,3 +62,41 @@ test("API v1: 10 POST /patients simultâneos com o mesmo telefone criam um só p
   const row = await db.one("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ? AND phone = ?", [clinicId, "5511955554444"]);
   assert.equal(row.n, 1);
 });
+
+test("criação e clonagem simultâneas de clínica com o mesmo nome: todas 201, slugs distintos, todas com membro", async () => {
+  // Sessao do dono via /api/auth/setup e uma clinica de origem com profissionais e servicos.
+  process.env.PULSO_SETUP_TOKEN = "token-de-teste";
+  await db.script("DELETE FROM api_keys; DELETE FROM clinic_members; DELETE FROM users;");
+  const res = await fetch(`${base}/api/auth/setup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ setupToken: "token-de-teste", name: "Dono", email: "d@t.com", password: "senha-bem-forte-123" }),
+  });
+  assert.equal(res.status, 201);
+  const cookie = res.headers.get("set-cookie").split(";")[0];
+  const { user } = await res.json();
+  const now = new Date().toISOString();
+  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_a','cli-a','A','geral',?,?)", [now, now]);
+  await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
+  for (let i = 0; i < 3; i++) {
+    await db.run("INSERT INTO professionals (id, clinic_id, name, role, active, created_at) VALUES (?, 'cli_a', ?, 'med', 1, ?)", [`p${i}`, `P${i}`, now]);
+    await db.run("INSERT INTO services (id, clinic_id, name, active, sort_order, created_at, price_cents) VALUES (?, 'cli_a', ?, 1, ?, ?, 10000)", [`s${i}`, `S${i}`, i, now]);
+  }
+  const corrida = async (url, n, extra = {}) => {
+    const rs = await Promise.all(Array.from({ length: n }, () => fetch(`${base}${url}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie, "X-Clinic-Id": "cli_a" },
+      body: JSON.stringify({ name: "Clinica Igual", ...extra }),
+    })));
+    return rs.map((r) => r.status);
+  };
+  const a = await corrida("/api/admin/agency/clinics", 8);
+  const b = await corrida("/api/admin/agency/clinics/clone", 5, { sourceClinicId: "cli_a" });
+  assert.ok(a.every((s) => s === 201), `criacao: ${a}`);
+  assert.ok(b.every((s) => s === 201), `clonagem: ${b}`);
+  const rows = await db.all("SELECT slug FROM clinics WHERE name = 'Clinica Igual'");
+  assert.equal(rows.length, 13);
+  assert.equal(new Set(rows.map((r) => r.slug)).size, 13);
+  const orfas = await db.one("SELECT COUNT(*) AS n FROM clinics c WHERE NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.clinic_id = c.id)");
+  assert.equal(orfas.n, 0);
+});
