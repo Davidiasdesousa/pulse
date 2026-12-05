@@ -732,7 +732,13 @@ export function createGestaoRouter(db) {
         txid,
         description: `Contrato ${c.number}`,
       });
-      await db.run("UPDATE transactions SET pix_txid = ?, pix_payload = ?, method = 'pix' WHERE id = ?", [pix.txid, pix.payload, t.id]);
+      // O QR foi gerado fora da tx; a parcela pode ter sido recebida/cancelada nesse meio tempo (mesmo 409 do pre-check).
+      await db.tx(async (tx) => {
+        const agora = await tx.one("SELECT status FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [t.id, c.id, req.clinic.id]);
+        if (!agora) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
+        if (agora.status !== "pending") throw fail(409, agora.status === "paid" ? "Essa parcela já foi recebida." : "Parcela cancelada.", "NOT_PENDING");
+        await tx.run("UPDATE transactions SET pix_txid = ?, pix_payload = ?, method = 'pix' WHERE id = ?", [pix.txid, pix.payload, t.id]);
+      });
       const patient = c.patient_id ? await db.one("SELECT name, phone FROM patients WHERE id = ? AND clinic_id = ?", [c.patient_id, req.clinic.id]) : null;
       const valor = brl(t.amount_cents);
       const venc = t.due_date ? t.due_date.split("-").reverse().join("/") : "";
