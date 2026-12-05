@@ -37,7 +37,7 @@ O plugin está instalado em `~/.claude/plugins/cache/superpowers-marketplace/sup
 | Momento | O que roda em paralelo | Limite |
 |---|---|---|
 | M1-T6 | 6 grupos de arquivos (G1 a G6) | Arquivos disjuntos. A integração é sequencial |
-| Depois do M2 | Trilha A (M3→M4→M5) ‖ Trilha B (M6→M7) ‖ Trilha C (M9a) | Regras de conflito no BACKLOG (index.mjs, migrações, App.tsx) |
+| Depois do M2 | Trilha A (M3→M4→M5) ‖ Trilha B (M6→M7→M8); infra (M9a→M9b) só depois do M10 | Regras de conflito no BACKLOG (index.mjs, migrações, App.tsx) |
 | Dentro dos marcos | Tarefas marcadas com `‖` no BACKLOG | Até 3 de uma vez (orientação desta sessão: menos de 10 agentes por fluxo) |
 
 Nunca em paralelo: M1-T3/T4/T5 (núcleo compartilhado), a troca para Postgres (M2-T3/T4) e remoções de código (M1-T9, M2-T7).

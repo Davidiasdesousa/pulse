@@ -26,7 +26,7 @@ Para responder, escreva a resposta na coluna **Resposta** e registre a mudança 
 | Q13 | **O DNS do domínio fica no Cloudflare?** | Certificado wildcard por DNS challenge | **Cloudflare** (token de API com permissão de DNS) | M9a-T4 | |
 | Q9 | **Oferecer IA incluída** (chave da plataforma, com limite) ou só com a chave da clínica? | Custo e limite por plano | **Só a chave da clínica**, como hoje | M7-T1 | |
 
-## Precisam de resposta antes do M9 (infra)
+## Precisam de resposta antes do M9 (infra, que agora vem depois do M10)
 
 | # | Pergunta | Por que importa | Padrão assumido | Bloqueia em | Resposta |
 |---|---|---|---|---|---|

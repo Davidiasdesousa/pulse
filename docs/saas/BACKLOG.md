@@ -22,10 +22,13 @@
 ## Mapa dos marcos
 
 ```
-M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─────────────┐
-                ├─► M6 ─► M7 ─┬─► M8 ─────────────┤
-                │             │                    ├─► M10 ─► M11 (go-live) ─► M12 (scale-out)
-                └─► M9a (infra/staging) ─► M9b ────┘
+M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ──┐
+                └─► M6 ─► M7 ─► M8 ───┴─► M10 ─► M9a (infra/staging) ─► M9b (produção) ─► M11 (go-live) ─► M12 (scale-out)
+```
+
+> **Infra por último (decisão do Davi, 05/12/2026):** M9a e M9b só começam depois do M10. Até lá tudo roda e é validado localmente (compose de dev com Postgres e Evolution). As validações que o plano previa "em staging" nos marcos anteriores passam para o M9a/M9b. Os nomes dos marcos não mudaram.
+
+```
 ```
 
 | Marco | Nome | Depende de | Trilha | Portão de revisão |
@@ -38,9 +41,9 @@ M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ───────
 | M5 | WhatsApp gerenciado (Evolution) | M3, M4 | A | conexão real por QR + envio e recebimento e2e |
 | M6 | Contas, cadastro, e-mail e superadmin | M2 | B | `/security-review` + isolamento |
 | M7 | Planos e cobrança (Asaas) | M6 | B | máquina de estados 100% testada + `/security-review` |
-| M8 | Domínios e links públicos por clínica | M6-T3, M9a-T4 | C | TLS on-demand em staging |
-| M9a | Infra base e staging | M2 | C | stack sobe em staging |
-| M9b | Produção: backup, CI/CD, carga | M9a, M3, M4 | C | restauração testada + k6 + deploy sem queda |
+| M8 | Domínios e links públicos por clínica | M6-T3 | B | testes locais (o certificado em staging fica para a M9a-T4) |
+| M9a | Infra base e staging | M10 | C | stack sobe em staging |
+| M9b | Produção: backup, CI/CD, carga | M9a | C | restauração testada + k6 + deploy sem queda |
 | M10 | Segurança e LGPD multi-tenant | M5, M7, M8 | n/a | `/security-review` + isolamento 100% |
 | M11 | Go-live (piloto) | M10, M9b | n/a | checklist go/no-go |
 | M12 | Scale-out (2º servidor) e dívidas | M11 | n/a | por gatilho (ver spec §3 D6) |
@@ -225,30 +228,30 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M7-T8: interface da cobrança.** dep: M7-T2. Faixas (dias de trial, pagamento atrasado, somente leitura), botões desabilitados em somente leitura, site público com "temporariamente indisponível" quando a conta não está ativa, e a página `Cobranca` no superadmin. Cliente `src/lib/api-billing.ts`. Aceite: typecheck + teste manual por status (usar o superadmin para forçar).
 - [ ] **M7-REV:** portão + `/security-review`.
 
-## M8: Domínios e links públicos por clínica (trilha C)
+## M8: Domínios e links públicos por clínica (trilha B, depois do M7)
 
 - [ ] **M8-T1: classificar o host.** `PULSO_ROOT_DOMAIN`, `PULSO_APP_HOST`. Middleware `classifyHost(req) → {kind: 'app'|'clinic'|'custom'|'root', clinic?}`. Aceite: testes por tipo de host, incluindo host desconhecido (404) e slug inexistente (404).
 - [ ] **M8-T2: domínio próprio.** dep: M8-T1. Migração `clinic_domains`. API `POST/DELETE /api/admin/domains` e `POST /api/admin/domains/:domain/verify` (TXT `_pulso.<domínio>` = token). UI no Estúdio do Site. Aceite: testes com resolvedor DNS injetado.
-- [ ] **M8-T3: configuração dinâmica do Traefik (spec D14).** dep: M8-T2. Job `domains.sync` (disparado ao ativar ou remover um domínio, e por um cron a cada 10 min) gera `bioleitura-dominios.yaml` com um router por domínio ativo: `Host(\`dominio\`)`, entrypoint `https`, `tls.certResolver: letsencrypt` e o service da API. A escrita é atômica (arquivo temporário + rename) em `PULSO_TRAEFIK_DYNAMIC_DIR` (volume `/data/coolify/proxy/dynamic` montado só no worker). Interface: `renderTraefikDomains(domains: {domain: string}[], serviceUrl: string): string`. Aceite: teste de snapshot do YAML, teste da escrita atômica e teste em staging (o certificado é emitido para um domínio de teste).
+- [ ] **M8-T3: configuração dinâmica do Traefik (spec D14).** dep: M8-T2. Job `domains.sync` (disparado ao ativar ou remover um domínio, e por um cron a cada 10 min) gera `bioleitura-dominios.yaml` com um router por domínio ativo: `Host(\`dominio\`)`, entrypoint `https`, `tls.certResolver: letsencrypt` e o service da API. A escrita é atômica (arquivo temporário + rename) em `PULSO_TRAEFIK_DYNAMIC_DIR` (volume `/data/coolify/proxy/dynamic` montado só no worker). Interface: `renderTraefikDomains(domains: {domain: string}[], serviceUrl: string): string`. Aceite: teste de snapshot do YAML e teste da escrita atômica. A emissão real do certificado num domínio de teste fica na M9a-T4.
 - [ ] **M8-T4: `publicOriginFor(clinic)`.** dep: M8-T1. Substitui `origemPublica` em todos os links (confirmar, triagem, proposta, Pix, ICS, TV, mensagens de WhatsApp). Ordem: domínio ativo, depois `https://<slug>.<raiz>`. Aceite: `grep -rn "origemPublica" server` resulta em 0, e testes dos links por clínica.
 - [ ] **M8-T5: SPA por host.** dep: M8-T1. A landing descobre a clínica por `GET /api/public/site` (resolvida pelo host). O painel (`/admin`, `/superadmin`) só abre em `app.<raiz>` (em outro host, redireciona). Confirmar, triagem, proposta e TV funcionam no host da clínica. Aceite: testes de rota + teste manual com hosts locais (`*.localhost`).
 - [ ] **M8-T6: site da plataforma.** dep: M8-T5. Página raiz com venda, planos públicos (`plans.public = 1`), link para o cadastro, termos e privacidade da plataforma. O texto é placeholder (DUVIDAS Q2/Q16). Aceite: typecheck + teste manual.
 - [ ] **M8-T7: cookies, CORS e CSRF por host.** dep: M8-T5. Cookie de sessão host-only em `app.<raiz>`, CSRF aceitando só a origem do app, e `/api/public` funcionando na mesma origem em cada host. Aceite: testes de CSRF entre hosts e `/security-review`.
-- [ ] **M8-REV:** portão + certificado de domínio próprio e de subdomínio testados no staging (M9a).
+- [ ] **M8-REV:** portão (testes locais com `*.localhost`). Certificados de domínio próprio e de subdomínio são testados na M9a-T4.
 
-## M9a: Infra base e staging (trilha C, começa depois do M2)
+## M9a: Infra base e staging (depois do M10; infra por último)
 
 > A VPS já tem Coolify (2 vCPU, 8 GB, 100 GB NVMe). Tarefas que mexem na VPS ou no painel do Coolify são **operações fora do repositório**: o agente prepara os arquivos e o runbook, e o Davi (ou o agente, com autorização explícita) aplica.
 
 - [ ] **M9a-T1: conferir a VPS e o Coolify.** Runbook `docs/saas/runbooks/vps-coolify.md`: versão do Coolify, ssh só com chave, ufw (22, 80, 443 e a porta do painel do Coolify restrita), unattended-upgrades e o que mais já roda na VPS (RAM livre real). Aceite: runbook preenchido com a saída de `free -h`, `df -h`, `docker ps` e a versão do Coolify.
 - [ ] **M9a-T2: imagem.** `Dockerfile` multi-stage, usuário não-root e `server/entry.mjs` escolhendo o papel por `PULSO_ROLE=api|worker|migrate`. `HEALTHCHECK` em `/api/ready`. Aceite: `docker build` + `docker run` local nos três papéis.
 - [ ] **M9a-T3: recursos no Coolify.** Projeto "Bio Leitura" com o ambiente `production`, contendo: PostgreSQL 17 (recurso de banco, com parâmetros conforme o orçamento), aplicação `api` (Docker Image do GHCR, healthcheck `/api/ready`, pre-deployment `PULSO_ROLE=migrate`, domínio `app.<raiz>`), aplicação `worker` (mesma imagem, `PULSO_ROLE=worker`, sem domínio, volume `/data/coolify/proxy/dynamic`) e o serviço Evolution API (database `evolution` separado). **Orçamento de RAM** em `docs/saas/orcamento-ram.md`, com limite por container (Coolify ~1 GB, Postgres 1,5 GB, api 512 MB, worker 512 MB, Evolution 2 GB, staging 1,5 GB, folga 1 GB). Aceite: tudo de pé com `/api/ready` respondendo 200.
-- [ ] **M9a-T4: certificados.** Traefik do Coolify com DNS challenge Cloudflare para `*.<raiz>` (wildcard) e HTTP challenge para os domínios próprios (M8-T3). Aceite: certificado emitido em staging para o app, um subdomínio e um domínio de teste.
+- [ ] **M9a-T4: certificados.** Traefik do Coolify com DNS challenge Cloudflare para `*.<raiz>` (wildcard) e HTTP challenge para os domínios próprios (M8-T3). Aceite: certificado emitido em staging para o app, um subdomínio e um domínio de teste (inclui a validação real da configuração dinâmica gerada pela M8-T3).
 - [ ] **M9a-T5: segredos.** Variáveis de ambiente marcadas como secretas no Coolify (`DATABASE_URL`, `PULSO_MASTER_KEY`, Asaas, SMTP, Evolution, S3, Cloudflare). `.env.production.example` sem valores. Aceite: `grep` no repositório sem segredo e o app lendo as variáveis.
 - [ ] **M9a-T6: staging.** Ambiente `staging` no mesmo projeto do Coolify (DUVIDAS Q11), com banco próprio, limites baixos, Asaas sandbox e Evolution compartilhado com prefixo de instância `stg_`. Aceite: staging acessível em `staging.<raiz>`.
 - [ ] **M9a-REV**
 
-## M9b: Produção (trilha C, depois de M3 e M4)
+## M9b: Produção (depois do M9a)
 
 - [ ] **M9b-T1: backups.** Backup agendado do Coolify (pg_dump) **a cada hora** para o object storage (bucket separado do de arquivos), retenção de 30 dias (DUVIDAS Q21), cobrindo os bancos da aplicação e do `evolution`, com versionamento no bucket de arquivos. Aceite: `docs/saas/runbooks/restore.md` com uma restauração real num banco novo e o RTO medido.
 - [ ] **M9b-T2: CI/CD.** GitHub Actions: no push em `main`, testes, build, push para o GHCR (`bioleitura:<sha>`) e chamada ao webhook de deploy do Coolify (staging). Numa tag `v*`, o webhook de produção. O rollback é o redeploy da imagem anterior pelo Coolify (documentado). Aceite: um deploy completo em staging pelo pipeline.
@@ -308,6 +311,7 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-05 · M1-T6.G4 · Decisão (mudança de regra): pagamento com `transactionId` já pago responde 409 `ALREADY_PAID` (antes: 400 `INVALID_AMOUNT` sem valor, ou entrada duplicada com valor). A janela heurística de 10 s proposta foi descartada porque recusava pagamento dividido legítimo · Por quê: o `transactionId` do Pix é chave de idempotência real · Custo se errado: baixo.
 - 2026-12-05 · M1-T6.G6 · Decisão (mudança de ordem): o hook da equipe roda antes do da IA (`setHooks({prioridade})`) e dentro de `db.tx`; a IA passa a responder a mensagem que entregou a conversa ao agente (antes pulava essa e respondia a partir da seguinte). Download de mídia do Baileys com timeout de 45 s e texto de falha já existente · Por quê: com o código assíncrono, a distribuição precisa ser atômica e um download travado parava a sessão inteira · Custo se errado: baixo.
 - 2026-12-05 · M1-T6 · Decisão: toda leitura seguida de escrita dependente nas rotas convertidas (estado de consulta, contrato, pagamento, acessos, galeria, paciente) relê o estado com `tx` dentro da transação; testes de corrida usam `test/helpers/com-latencia.mjs` e passam por mutation check · Por quê: no código síncrono essas sequências eram atômicas; as revisões acharam regressões reais (contrato cancelado reativado, consulta finalizada voltando a em andamento, pacientes duplicados) · Custo se errado: nenhum.
+- 2026-12-05 · planejamento · Decisão: **infra por último** — M9a (Coolify/staging) e M9b (produção) passam para depois do M10, logo antes do go-live (M11); M8 deixa de depender da M9a-T4 e as validações em staging dos marcos anteriores vão para M9a/M9b · Por quê: pedido do Davi · Custo se errado: problemas específicos do ambiente (Traefik, RAM, Coolify) aparecem mais tarde; mitigado pelo compose de dev.
 
 ## Log de execução
 
