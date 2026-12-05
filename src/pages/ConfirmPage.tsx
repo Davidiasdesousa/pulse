@@ -312,7 +312,16 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
         text: res.message || "Horário reagendado e confirmado automaticamente na agenda.",
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 409 && err.code === "ALREADY_CANCELLED") {
+        // A consulta foi cancelada enquanto a pessoa escolhia o horário: recarrega para mostrar o estado real.
+        setReschedOpen(false);
+        setSelectedSlot(null);
+        await loadAppointment();
+        setFeedback({
+          tone: "warn",
+          text: "Esta consulta foi cancelada e não pode mais ser reagendada. Fale com a clínica se quiser marcar de novo.",
+        });
+      } else if (err instanceof ApiError && err.status === 409) {
         setFeedback({
           tone: "warn",
           text: "Outro paciente acabou de reservar este horário. Atualizamos os horários livres abaixo.",
