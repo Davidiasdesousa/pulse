@@ -6,6 +6,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { openDatabase } from "../server/db.mjs";
 import { wrapSqlite } from "../server/data/db.mjs";
+import { comLatencia } from "./helpers/com-latencia.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-auth-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -20,17 +21,6 @@ after(async () => {
   }
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
-
-// Adiciona latencia depois de cada leitura (inclusive nos handles de tx), para forcar a
-// intercalacao de requisicoes que o node:sqlite sincrono esconderia.
-function comLatencia(h) {
-  return {
-    ...h,
-    one: async (s, p) => { const r = await h.one(s, p); await new Promise((ok) => setTimeout(ok, 20)); return r; },
-    all: async (s, p) => { const r = await h.all(s, p); await new Promise((ok) => setTimeout(ok, 20)); return r; },
-    tx: (fn) => h.tx((t) => fn(comLatencia(t))),
-  };
-}
 
 async function subir(name, { lento = false } = {}) {
   const file = path.join(tmpDir, `${name}.sqlite`);
