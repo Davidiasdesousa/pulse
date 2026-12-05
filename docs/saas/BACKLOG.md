@@ -7,7 +7,7 @@
 | Campo | Valor |
 |---|---|
 | Marco atual | **M0, em execução (subagent-driven)** |
-| Próxima tarefa | M0-T2 |
+| Próxima tarefa | M0-T3 |
 | Branch de trabalho | `saas/m0` |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
 | Testes | 43 passam, 4 pulados (DATASUS sem base), 0 falham, depois da M0-T1 |
@@ -71,7 +71,7 @@ M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ───────
 Plano detalhado: [2026-12-05-pulso-saas-m0-m1.md](../superpowers/plans/2026-12-05-pulso-saas-m0-m1.md)
 
 - [x] **M0-T1:** (`530e29a`) triar as 5 falhas da linha de base. DATASUS vira SKIP sem base; o 404 da "Demo por função" é investigado e corrigido. Aceite: `npm test` com `0 falhou`.
-- [ ] **M0-T2:** `node:test` em `test/`, scripts `test:unit`/`test:e2e`/`test` e CI no GitHub Actions. dep: M0-T1. Aceite: CI verde no push.
+- [x] **M0-T2:** (`f4e770b`) `node:test` em `test/`, scripts `test:unit`/`test:e2e`/`test` e CI no GitHub Actions. dep: M0-T1. Aceite: CI verde no push.
 - [ ] **M0-T3:** `scripts/db-calls-report.mjs` + allowlist. dep: M0-T2. Aceite: o relatório lista cerca de 550 chamadas.
 - [ ] **M0-T4:** marca Bio Leitura (spec D21): nome, logo e ícone na UI, no `index.html`, nas páginas públicas e nos textos que chegam ao paciente; o Pulsinho sai. dep: M0-T2. Aceite: `grep -rn "Pulso\b" src index.html public/*.html` mostra só identificadores internos justificados no relatório, e o typecheck e os testes estão verdes.
 - [ ] **M0-REV:** portão do marco.
