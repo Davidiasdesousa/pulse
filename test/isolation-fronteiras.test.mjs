@@ -124,8 +124,8 @@ async function montar(lado) {
   );
   const pendente = `pendente-${lado.toLowerCase()}-${rand}.com.br`;
   await S.db.run(
-    "INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES (?, ?, 'pending', ?, NULL, ?, ?)",
-    [pendente, id, `tokp_${lado}_${rand}`, agora, agora],
+    "INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, http_proof, verified_at, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?, NULL, ?, ?)",
+    [pendente, id, `tokp_${lado}_${rand}`, `prova-${lado}-${m}`, agora, agora],
   );
   C[lado] = { id, conta, slug, dominio, pendente, tv, donoId: dono, hostSub: `${slug}.${RAIZ}:4320`, hostDominio: dominio };
   C[lado].cookie = await S.login(`dono-${lado.toLowerCase()}-${rand}@fronteira.com`);
@@ -539,6 +539,18 @@ test("4c. /midia no host de A so serve a foto de A; a de B da 404 la (e abre no 
   assert.equal((await S.http("GET", foto("B"), { host: C.B.hostSub })).status, 200, "a foto de B abre no host de B");
   // No app (links antigos do painel e do site por slug) a foto publica continua abrindo.
   assert.equal((await S.http("GET", foto("B"), { host: APP })).status, 200);
+});
+
+test("4e. desafio HTTP do dominio proprio (revisao M8): a prova de B so sai no dominio de B, com o token de B", async () => {
+  const desafio = (host, l) => S.http("GET", `/.well-known/pulso/tokp_${l}_${rand}`, { host });
+  const ok = await desafio(C.B.pendente, "B");
+  assert.equal(ok.status, 200, "controle: a prova de B no dominio de B");
+  assert.ok(vaza(ok, "B"));
+  for (const [host, l] of [[C.A.pendente, "B"], [C.B.pendente, "A"], [C.A.hostSub, "B"], [APP, "B"], [C.A.dominio, "B"]]) {
+    const r = await desafio(host, l);
+    assert.equal(r.status, 404, `${host} com o token de ${l}: ${r.status}`);
+    assert.ok(!vaza(r, "B") && !vaza(r, "A"));
+  }
 });
 
 test("4d. host de A: toda rota de API fora de /api/public da 404, mesmo com a sessao e a chave de B", async () => {
