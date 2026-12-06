@@ -494,6 +494,9 @@ CREATE INDEX IF NOT EXISTS idx_recovery_clinic_queue ON recovery_actions(clinic_
 CREATE INDEX IF NOT EXISTS idx_webhooks_clinic ON webhooks(clinic_id);
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_webhook ON webhook_logs(webhook_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+-- Revisao do M3b (menor 7; migracao 20261206T1400 no Postgres): indices da limpeza.
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_created ON webhook_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 `;
 
