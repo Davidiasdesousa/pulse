@@ -250,7 +250,10 @@ test("cancelada ha 90 dias: aviso final antes (D-7), depois o purge em ensaio e 
     fila.map((f) => [f.nome, f.dados.accountId, f.dados.dryRun]),
     [["tenant.purge", velha, true]],
   );
-  assert.equal(await avisarExclusao(A.db, { agora: AGORA, enfileirar, mailer: null, env: {}, log: {} }), 1);
+  // Revisao M10y (menor 3): sem e-mail o aviso nao conta; so com o e-mail enviado.
+  assert.equal(await avisarExclusao(A.db, { agora: AGORA, enfileirar, mailer: null, env: {}, log: {} }), 0);
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 0, "sem o aviso o real espera");
+  assert.equal(await avisarExclusao(A.db, { agora: AGORA, enfileirar, mailer, env: {}, log: {} }), 1);
   assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 1, "agora o real");
   assert.deepEqual(
     fila.map((f) => [f.nome, f.dados.accountId, f.dados.dryRun ?? null, f.dados.origem ?? null]),
@@ -264,7 +267,7 @@ test("cancelada ha 90 dias: aviso final antes (D-7), depois o purge em ensaio e 
   assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 0);
   assert.equal(fila.length, 3, "nao enfileira de novo");
   const marcas = (await A.db.all("SELECT event_id FROM billing_events WHERE account_id = ? AND event_id LIKE 'cron:purge:%' ORDER BY event_id", [velha])).map((m) => m.event_id);
-  assert.equal(marcas.length, 3);
+  assert.equal(marcas.length, 4, "ensaio, exportacao, aviso e real");
   assert.ok(!fila.some((f) => f.dados.accountId === nova));
   // Prazo configuravel; fila que falha nao registra (tenta no dia seguinte).
   const falhou = await agendarPurges(A.db, {

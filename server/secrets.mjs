@@ -147,6 +147,9 @@ export function encryptSecret(plain, { clinicId } = {}) {
 /**
  * Decifra os dois formatos. Com `clinicId`, um v2 de outra clinica nao abre (devolve ""): quem le
  * o segredo da clinica X so aceita o que foi cifrado para X. Valor ilegivel tambem devolve "".
+ * Revisao M10y (menor 1): com `PULSO_SECRETS_V1_RECUSAR=1`, o `enc1:` lido como segredo de clinica
+ * (com `clinicId`) tambem devolve "" (o `enc1` nao prende o valor a clinica). Desligado por padrao
+ * ate o `secrets.reencrypt` rodar em producao; sem `clinicId` (plataforma, recifragem) nao muda.
  * @param {any} value
  * @param {{clinicId?: string}} [opts]
  */
@@ -154,7 +157,10 @@ export function decryptSecret(value, { clinicId } = {}) {
   const v = String(value || "");
   if (!v) return "";
   try {
-    if (v.startsWith(PREFIX)) return decifrar(getKey(), v.slice(PREFIX.length), null);
+    if (v.startsWith(PREFIX)) {
+      if (clinicId != null && process.env.PULSO_SECRETS_V1_RECUSAR === "1") return "";
+      return decifrar(getKey(), v.slice(PREFIX.length), null);
+    }
     const f = formatoDoSegredo(v);
     if (f.formato !== "v2") return "";
     if (clinicId != null && String(clinicId) !== f.clinicId) return "";

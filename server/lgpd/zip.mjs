@@ -2,7 +2,9 @@
 // `node:zlib`, CRC-32 do `zlib.crc32`, nomes em UTF-8 (bit 11). Sem ZIP64: ate 65 535 entradas e
 // 4 GiB no pacote (passou disso, lanca; a exportacao registra a falha). Cada entrada entra inteira
 // na memoria (arquivos da clinica: ate 8 MB cada), e o pacote tambem, porque o storage grava por
-// Buffer (`put`). Decisao registrada no BACKLOG (M10-T3).
+// Buffer (`put`). Decisao registrada no BACKLOG (M10-T3). Revisao M10y (I-3): `maxBytes` e a rede
+// de seguranca do teto da exportacao (PULSO_EXPORT_MAX_BYTES): passou, lanca EXPORT_TOO_LARGE.
+// Streaming com upload multipart fica para a M12.
 //
 // `lerZip` le o que este modulo escreve (e ZIPs comuns sem ZIP64): os testes e a conferencia.
 import zlib from "node:zlib";
@@ -28,10 +30,15 @@ function dataDos(data) {
   };
 }
 
+/** Erro definitivo de tamanho (a fila nao tenta de novo). */
+export function erroGrandeDemais(msg) {
+  return Object.assign(new RangeError(msg), { code: "EXPORT_TOO_LARGE" });
+}
+
 /** Nome seguro dentro do pacote: relativo, com `/`, sem `..` nem segmento vazio. */
 function nomeSeguro(nome) {
   const n = String(nome || "").replace(/\\/g, "/");
-  if (!n || n.startsWith("/") || n.split("/").some((s) => s === "" || s === "." || s === "..") || n.length > 1000) {
+  if (!n || n.startsWith("/") || n.split("/").some((s) => s === "" || s === "." || s === "..") || Buffer.byteLength(n, "utf8") > 1000) {
     throw new TypeError(`nome invalido no zip: ${JSON.stringify(n).slice(0, 80)}`);
   }
   return n;
@@ -39,9 +46,9 @@ function nomeSeguro(nome) {
 
 /**
  * Pacote ZIP em memoria.
- * @param {{ data?: Date }} [opts] data gravada nas entradas
+ * @param {{ data?: Date, maxBytes?: number }} [opts] data gravada nas entradas; teto do pacote
  */
-export function criarZip({ data = new Date() } = {}) {
+export function criarZip({ data = new Date(), maxBytes = Infinity } = {}) {
   /** @type {Buffer[]} */
   const partes = [];
   /** @type {Buffer[]} */
@@ -72,8 +79,10 @@ export function criarZip({ data = new Date() } = {}) {
           dados = d;
         }
       }
-      if (bruto.length > LIMITE_32 || offset + dados.length + 30 + n.length > LIMITE_32) throw new RangeError("zip maior que 4 GiB (sem ZIP64)");
       const nomeBuf = Buffer.from(n, "utf8");
+      const fimDaEntrada = offset + 30 + nomeBuf.length + dados.length;
+      if (bruto.length > LIMITE_32 || fimDaEntrada > LIMITE_32) throw new RangeError("zip maior que 4 GiB (sem ZIP64)");
+      if (fimDaEntrada > maxBytes) throw erroGrandeDemais(`pacote passou do teto de ${maxBytes} bytes`);
       const local = Buffer.alloc(30);
       local.writeUInt32LE(0x04034b50, 0);
       local.writeUInt16LE(20, 4); // versao para extrair (2.0)
@@ -124,6 +133,11 @@ export function criarZip({ data = new Date() } = {}) {
 
     get entradas() {
       return nomes.size;
+    },
+
+    /** Bytes ja escritos (sem o diretorio central). */
+    get bytes() {
+      return offset;
     },
   };
 }

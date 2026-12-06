@@ -48,7 +48,7 @@ export async function enviarAvisoCobranca(db, mailer, aviso, { log = console } =
     } else {
       data = { ...base, link: linkConta };
     }
-    await mailer.sendEmail({ to: conta.email, template: aviso.tipo, data });
+    await mailer.sendEmail({ to: conta.email, template: aviso.tipo, data, accountId: conta.id });
     return true;
   } catch (e) {
     log?.error?.(`[cobranca] aviso ${aviso.tipo} da conta ${aviso.accountId} nao saiu: ${/** @type {any} */ (e)?.message || e}`);

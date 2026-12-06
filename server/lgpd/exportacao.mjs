@@ -9,6 +9,16 @@
 // Quem pede: o dono da conta ("Minha conta"), o superadmin (com motivo, auditado) e o offboarding
 // (aviso final D-7 e, se faltar, o purge; M10-T4). O job `tenant.export` faz o pacote fora de tx;
 // a fila tenta de novo se o storage falhar (pacote pronto nao e refeito).
+//
+// Revisao de seguranca M10y:
+//   I-2  depois do `put`, rele a conta: com o purge comecado, apaga o pacote e marca a falha (nada
+//        de ZIP orfao com dado de paciente depois da exclusao);
+//   I-3  teto PULSO_EXPORT_MAX_BYTES (1 GiB): a estimativa (arquivos do storage + linhas) e o
+//        proprio zip param com EXPORT_TOO_LARGE, falha definitiva (sem retentativa); tabelas lidas
+//        em paginas; uma exportacao por conta por vez na fila (`stately` + singletonKey por conta);
+//   menor 4  chave do storage que nao passa no `assertKey` e pulada (log + manifesto);
+//   menor 6  na trilha da clinica, as linhas do suporte da plataforma saem sem IP, usuario e
+//        navegador (ficam a acao, a data e o motivo).
 import crypto from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import { lockResource } from "../data/locks.mjs";
@@ -16,14 +26,33 @@ import { makeId } from "../db.mjs";
 import { QUEUES } from "../jobs/boss.mjs";
 import { assinar, assinaturaConfere } from "../secrets.mjs";
 import { origemDoApp } from "../security.mjs";
-import { isNotFound, prefixoDaClinica, storageKey } from "../storage/index.mjs";
-import { criarZip } from "./zip.mjs";
+import { assertKey, isNotFound, prefixoDaClinica, storageKey } from "../storage/index.mjs";
+import { criarZip, erroGrandeDemais } from "./zip.mjs";
 
 /** Validade do link do pacote (72 h). */
 export const VALIDADE_LINK_MS = 72 * 3600 * 1000;
 /** Pedido pendente mais novo que isto barra um pedido novo da mesma conta. */
 export const PEDIDO_EM_ANDAMENTO_MS = 60 * 60 * 1000;
 export const ORIGENS = Object.freeze(["owner", "platform", "offboarding"]);
+/**
+ * Tempo maximo de um pacote rodando: o `expireInSeconds` da fila `tenant.export` e a janela em
+ * que um pedido pendente segura o purge real (revisao M10y, I-2/I-3).
+ */
+export const EXPORTACAO_EM_CURSO_MS = 2 * 3600 * 1000;
+/** Teto padrao do pacote (PULSO_EXPORT_MAX_BYTES): o pacote inteiro passa pela memoria do worker. */
+export const EXPORT_MAX_BYTES_PADRAO = 1024 ** 3;
+/** Linhas por pagina na leitura das tabelas. */
+export const LINHAS_POR_PAGINA = 1000;
+export const ERRO_GRANDE_DEMAIS = "EXPORT_TOO_LARGE";
+
+/** Teto do pacote em bytes (env invalida ou vazia: o padrao). */
+export function tetoDaExportacao(env = process.env) {
+  const n = Number(env.PULSO_EXPORT_MAX_BYTES);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : EXPORT_MAX_BYTES_PADRAO;
+}
+
+/** singletonKey do `tenant.export`: uma exportacao da conta por vez (fila `stately`). */
+export const chaveDaFilaExportacao = (accountId) => `tenant.export:${accountId}`;
 
 /**
  * Coluna com segredo nunca sai no pacote: tokens de link do paciente e de webhook, segredos
@@ -86,24 +115,127 @@ function semSegredos(linhas) {
   return linhas.map((l) => Object.fromEntries(Object.entries(l).filter(([k]) => !ehColunaSegredo(k))));
 }
 
+/** Linha da trilha feita pelo suporte da plataforma (sessao de suporte, M6-T9). */
+function ehDoSuporte(l) {
+  if (/^(support|impersonate)\./.test(String(l.action || ""))) return true;
+  try {
+    return Boolean(JSON.parse(l.meta_json || "{}")?.suporte);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Revisao M10y (menor 6): o pacote e da clinica; quem e o operador da plataforma, o IP e o
+ * navegador dele nao saem. Fica a acao, a data, a rota e o motivo do acesso.
+ */
+const LIMPEZA = {
+  audit_log: (l) => {
+    if (!ehDoSuporte(l)) return l;
+    let meta = {};
+    try {
+      meta = JSON.parse(l.meta_json || "{}") || {};
+    } catch {}
+    const sup = /** @type {any} */ (meta).suporte;
+    const limpo = sup ? { ...meta, suporte: { motivo: sup.motivo ?? "" } } : meta;
+    return { ...l, user_id: null, ip: "", user_agent: "", meta_json: JSON.stringify(limpo) };
+  },
+  impersonations: (l) => ({ ...l, admin_user_id: null }),
+};
+
+/** Colunas da chave primaria (ordem da paginacao); sem chave, a primeira coluna. */
+async function ordemDaTabela(db, tabela) {
+  const cols = await db.all(
+    `SELECT a.attname AS c FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+      WHERE i.indrelid = CAST(? AS regclass) AND i.indisprimary ORDER BY array_position(i.indkey::int2[], a.attnum)`,
+    [tabela],
+  );
+  return cols.length ? cols.map((r) => `"${String(r.c).replace(/"/g, '""')}"`).join(", ") : "1";
+}
+
+/** SQL de leitura de uma tabela da clinica (um `?` para a clinica), com ordem estavel. */
+async function sqlDaTabela(db, t) {
+  if (t.sql) return t.sql;
+  return `SELECT * FROM ${t.tabela} WHERE clinic_id = ? ORDER BY ${await ordemDaTabela(db, t.tabela)}`;
+}
+
+/** Chave do storage valida (`assertKey`)? A que nao passa e pulada com log (revisao M10y, menor 4). */
+export function chaveValida(key, log = console) {
+  try {
+    assertKey(key);
+    return true;
+  } catch {
+    log.error?.(`[lgpd] chave invalida no storage ignorada: ${JSON.stringify(String(key)).slice(0, 200)}`);
+    return false;
+  }
+}
+
+/**
+ * Bytes estimados do pacote antes de montar: arquivos do storage (tamanho da lista) + linhas
+ * (tamanho no Postgres, que o deflate do JSON nao passa muito). Barra cedo o pacote grande demais.
+ */
+async function estimarPacote(db, clinicId, objetos) {
+  let linhas = 0;
+  for (const t of TABELAS_DA_CLINICA) {
+    const sql = t.sql || `SELECT * FROM ${t.tabela} WHERE clinic_id = ?`;
+    linhas += Number((await db.one(`SELECT COALESCE(SUM(pg_column_size(x.*)), 0) AS b FROM (${sql}) x`, [clinicId]))?.b || 0);
+  }
+  return { linhas, arquivos: objetos.reduce((s, o) => s + Math.max(0, Number(o.size) || 0), 0) };
+}
+
 /**
  * Monta o pacote de uma clinica (fora de tx; leituras simples, uma por tabela).
  * @param {import("../data/types.mjs").Db} db
  * @param {import("../storage/common.mjs").Storage} storage
- * @param {{ clinicId: string, exportId: string, agora?: Date }} p
+ * @param {{ clinicId: string, exportId: string, agora?: Date, maxBytes?: number, pagina?: number, log?: any }} p
  * @returns {Promise<{ buf: Buffer, resumo: { tabelas: Record<string, number>, arquivos: number, bytesArquivos: number } }>}
  */
-export async function montarPacote(db, storage, { clinicId, exportId, agora = new Date() }) {
+export async function montarPacote(db, storage, { clinicId, exportId, agora = new Date(), maxBytes = Infinity, pagina = LINHAS_POR_PAGINA, log = console }) {
   const clinica = await db.one("SELECT id, name, slug, account_id FROM clinics WHERE id = ?", [clinicId]);
   if (!clinica) throw Object.assign(new Error(`clinica ${clinicId} nao existe`), { code: "CLINIC_NOT_FOUND" });
-  const zip = criarZip({ data: agora });
+
+  // Arquivos do storage da clinica (exames, anexos, site, WhatsApp). Os pacotes anteriores ficam
+  // de fora (seriam uma copia dentro da copia); chave invalida e pulada.
+  const prefixo = prefixoDaClinica(clinicId);
+  /** @type {string[]} */
+  const ignorados = [];
+  const objetos = (await storage.list(prefixo)).filter((o) => {
+    if (!chaveValida(o.key, log) || !String(o.key).startsWith(prefixo)) {
+      ignorados.push(String(o.key).slice(0, 300));
+      return false;
+    }
+    return !o.key.startsWith(`${prefixo}exports/`);
+  });
+  if (Number.isFinite(maxBytes)) {
+    const est = await estimarPacote(db, clinicId, objetos);
+    if (est.linhas + est.arquivos > maxBytes) {
+      throw erroGrandeDemais(`pacote estimado em ${est.linhas + est.arquivos} bytes (arquivos ${est.arquivos}, linhas ${est.linhas}), teto ${maxBytes}`);
+    }
+  }
+
+  const zip = criarZip({ data: agora, maxBytes });
   const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
   /** @type {Record<string, number>} */
   const tabelas = {};
+  const tamPagina = Math.max(1, Math.floor(pagina));
   for (const t of TABELAS_DA_CLINICA) {
-    const linhas = semSegredos(await db.all(t.sql || `SELECT * FROM ${t.tabela} WHERE clinic_id = ? ORDER BY 1`, [clinicId]));
-    tabelas[t.tabela] = linhas.length;
-    await zip.adicionar(`dados/${t.tabela}.json`, json(linhas));
+    // Em paginas (ordem pela chave primaria): o JSON da tabela e montado aos pedacos, igual ao
+    // JSON.stringify(lista, null, 2).
+    const sql = await sqlDaTabela(db, t);
+    const limpar = LIMPEZA[t.tabela] || ((l) => l);
+    /** @type {string[]} */
+    const pedacos = [];
+    let n = 0;
+    for (let offset = 0; ; offset += tamPagina) {
+      const linhas = await db.all(`${sql} LIMIT ${tamPagina} OFFSET ${offset}`, [clinicId]);
+      for (const l of semSegredos(linhas.map(limpar))) {
+        pedacos.push(`${n ? ",\n" : ""}  ${JSON.stringify(l, null, 2).replace(/\n/g, "\n  ")}`);
+        n += 1;
+      }
+      if (linhas.length < tamPagina) break;
+    }
+    tabelas[t.tabela] = n;
+    await zip.adicionar(`dados/${t.tabela}.json`, n ? `[\n${pedacos.join("")}\n]\n` : "[]\n");
   }
   const conta = await db.one(
     "SELECT id, name, status, plan_id, trial_ends_at, grace_until, cancelled_at, created_at, updated_at FROM accounts WHERE id = ?",
@@ -116,10 +248,6 @@ export async function montarPacote(db, storage, { clinicId, exportId, agora = ne
   );
   await zip.adicionar("conta/assinaturas.json", json(assinaturas));
 
-  // Arquivos do storage da clinica (exames, anexos, site, WhatsApp). Os pacotes anteriores ficam
-  // de fora (seriam uma copia dentro da copia).
-  const prefixo = prefixoDaClinica(clinicId);
-  const objetos = (await storage.list(prefixo)).filter((o) => !o.key.startsWith(`${prefixo}exports/`));
   let arquivos = 0;
   let bytesArquivos = 0;
   /** @type {string[]} */
@@ -152,6 +280,7 @@ export async function montarPacote(db, storage, { clinicId, exportId, agora = ne
       clinica: { id: clinica.id, name: clinica.name, slug: clinica.slug },
       ...resumo,
       arquivosQueSumiram: sumiram,
+      arquivosIgnorados: ignorados,
       foraDoPacote: { ...FORA_DA_EXPORTACAO, segredos: "tokens, chaves, senhas e credenciais cifradas nunca saem" },
     }),
   );
@@ -242,7 +371,7 @@ export async function solicitarExportacao(db, jobs, { accountId, origem, solicit
   if (!r.exportacoes) return r;
   if (!jobs) return { ...r, jobId: null };
   try {
-    const jobId = await jobs.enqueue(QUEUES.TENANT_EXPORT, { accountId, exportIds: r.exportacoes.map((e) => e.id) });
+    const jobId = await jobs.enqueue(QUEUES.TENANT_EXPORT, { accountId, exportIds: r.exportacoes.map((e) => e.id) }, { singletonKey: chaveDaFilaExportacao(accountId) });
     return { ...r, jobId };
   } catch (e) {
     const ids = r.exportacoes.map((x) => x.id);
@@ -254,32 +383,52 @@ export async function solicitarExportacao(db, jobs, { accountId, origem, solicit
   }
 }
 
+const contaEmExclusao = async (db, accountId) => {
+  const c = await db.one("SELECT purge_started_at, purged_at FROM accounts WHERE id = ?", [accountId]);
+  return Boolean(c?.purge_started_at || c?.purged_at);
+};
+
 /**
- * Gera um pacote (se ainda nao esta pronto). Erro de storage lanca (a fila tenta de novo).
- * @returns {Promise<'pronto'|'ja_pronto'|'ignorado'>}
+ * Gera um pacote (se ainda nao esta pronto). Erro de storage lanca (a fila tenta de novo); pacote
+ * grande demais falha de vez (EXPORT_TOO_LARGE, sem retentativa).
+ * @returns {Promise<'pronto'|'ja_pronto'|'ignorado'|'grande_demais'>}
  */
-async function gerarUm(db, storage, id, agora, log) {
+async function gerarUm(db, storage, id, { agora, log, maxBytes }) {
   const row = await db.one("SELECT * FROM tenant_exports WHERE id = ?", [id]);
   if (!row) return "ignorado";
   if (row.status === "ready") return "ja_pronto";
   if (row.status === "purged") return "ignorado";
-  const conta = await db.one("SELECT purge_started_at, purged_at FROM accounts WHERE id = ?", [row.account_id]);
-  if (conta?.purge_started_at || conta?.purged_at) {
-    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status <> 'ready'", ["conta em exclusão", id]);
+  if (await contaEmExclusao(db, row.account_id)) {
+    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status IN ('pending', 'failed')", ["conta em exclusão", id]);
     return "ignorado";
   }
   const chave = storageKey(row.clinic_id, "exports", `${row.id}.zip`);
   let pacote;
   try {
-    pacote = await montarPacote(db, storage, { clinicId: row.clinic_id, exportId: row.id, agora });
+    pacote = await montarPacote(db, storage, { clinicId: row.clinic_id, exportId: row.id, agora, maxBytes, log });
     await storage.put(chave, pacote.buf, { contentType: "application/zip" });
   } catch (e) {
-    const msg = String(/** @type {any} */ (e)?.message || e).slice(0, 500);
-    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status <> 'ready'", [msg, id]);
-    // Clinica que nao existe mais (apagada): nao adianta tentar de novo.
-    if (/** @type {any} */ (e)?.code === "CLINIC_NOT_FOUND") return "ignorado";
+    const err = /** @type {any} */ (e);
+    const grande = err?.code === ERRO_GRANDE_DEMAIS;
+    const msg = `${grande ? `${ERRO_GRANDE_DEMAIS}: ` : ""}${String(err?.message || e)}`.slice(0, 500);
+    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status IN ('pending', 'failed')", [msg, id]);
     log.error?.(`[exportacao] ${id} falhou: ${msg}`);
+    if (grande) return "grande_demais";
+    // Clinica que nao existe mais (apagada): nao adianta tentar de novo.
+    if (err?.code === "CLINIC_NOT_FOUND") return "ignorado";
     throw e;
+  }
+  // Revisao M10y (I-2): o purge pode ter comecado enquanto o pacote era montado ou gravado (e ja
+  // ter varrido o storage). Rele a conta depois do `put`: em exclusao, o pacote sai agora.
+  if (await contaEmExclusao(db, row.account_id)) {
+    try {
+      await storage.del(chave);
+    } catch (e) {
+      log.error?.(`[exportacao] pacote ${chave} da conta em exclusao nao saiu do storage: ${/** @type {any} */ (e)?.message || e}`);
+      throw e;
+    }
+    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status IN ('pending', 'failed')", ["conta em exclusão", id]);
+    return "ignorado";
   }
   const expira = new Date(agora.getTime() + VALIDADE_LINK_MS).toISOString();
   await db.run(
@@ -315,6 +464,7 @@ async function avisarDono(db, mailer, ids, log) {
         to: l.owner_email,
         template: "exportacao-pronta",
         data: { nome: l.owner_name || "", clinica: l.clinic_name || "", link: linkDoPacote(origem, l), validade: dataHoraBr(l.expires_at), origem },
+        accountId: l.account_id,
       });
       await db.run("UPDATE tenant_exports SET notified_at = ? WHERE id = ?", [new Date().toISOString(), l.id]);
       n += 1;
@@ -329,10 +479,12 @@ async function avisarDono(db, mailer, ids, log) {
  * Gera os pacotes de uma conta. `exportIds` (pedido pela rota): so esses. Sem eles (cron antigo,
  * offboarding): cria os registros de todas as clinicas com id estavel pelo job.
  * @param {import("../data/types.mjs").Db} db
- * @param {{ storage: any, mailer?: any, log?: any, agora?: Date, jobId?: string|null }} deps
+ * Pega tambem os pedidos pendentes da conta que ficaram sem job (a fila `stately` descarta o
+ * terceiro pedido enquanto um roda e outro espera; revisao M10y, I-3).
+ * @param {{ storage: any, mailer?: any, log?: any, agora?: Date, jobId?: string|null, env?: Record<string, string|undefined> }} deps
  * @param {{ accountId: string, exportIds?: string[], origem?: string, motivo?: string }} data
  */
-export async function exportarConta(db, { storage, mailer = null, log = console, agora = new Date(), jobId = null }, data) {
+export async function exportarConta(db, { storage, mailer = null, log = console, agora = new Date(), jobId = null, env = process.env }, data) {
   const accountId = String(data?.accountId || "");
   if (!accountId) return { ignorado: "sem_conta" };
   let ids = Array.isArray(data.exportIds) ? data.exportIds.map(String) : null;
@@ -344,15 +496,20 @@ export async function exportarConta(db, { storage, mailer = null, log = console,
     });
     ids = criados.map((c) => c.id);
   }
-  // So pacotes desta conta (o payload nunca escolhe outra conta).
-  const meus = ids.length
-    ? (await db.all(`SELECT id FROM tenant_exports WHERE account_id = ? AND id IN (${ids.map(() => "?").join(", ")})`, [accountId, ...ids])).map((r) => r.id)
-    : [];
-  const out = { prontos: 0, jaProntos: 0, ignorados: 0, avisados: 0 };
+  // So pacotes desta conta (o payload nunca escolhe outra conta), mais os pendentes dela.
+  const meus = (
+    await db.all(
+      `SELECT id FROM tenant_exports WHERE account_id = ? AND (status = 'pending'${ids.length ? ` OR id IN (${ids.map(() => "?").join(", ")})` : ""}) ORDER BY created_at, id`,
+      [accountId, ...ids],
+    )
+  ).map((r) => r.id);
+  const maxBytes = tetoDaExportacao(env);
+  const out = { prontos: 0, jaProntos: 0, ignorados: 0, grandesDemais: 0, avisados: 0 };
   for (const id of meus) {
-    const r = await gerarUm(db, storage, id, agora, log);
+    const r = await gerarUm(db, storage, id, { agora, log, maxBytes });
     if (r === "pronto") out.prontos += 1;
     else if (r === "ja_pronto") out.jaProntos += 1;
+    else if (r === "grande_demais") out.grandesDemais += 1;
     else out.ignorados += 1;
   }
   out.avisados = await avisarDono(db, mailer, meus, log);
@@ -364,8 +521,8 @@ export async function exportarConta(db, { storage, mailer = null, log = console,
  * @param {{ db: import("../data/types.mjs").Db, storage: any, mailer?: any, log?: any }} deps
  * @param {{ agora?: () => Date }} [opts]
  */
-export function createTenantExportHandler({ db, storage, mailer = null, log = console }, { agora = () => new Date() } = {}) {
-  return async (data, job) => exportarConta(db, { storage, mailer, log, agora: agora(), jobId: job?.id ? String(job.id) : null }, data || {});
+export function createTenantExportHandler({ db, storage, mailer = null, log = console, env = process.env }, { agora = () => new Date() } = {}) {
+  return async (data, job) => exportarConta(db, { storage, mailer, log, env, agora: agora(), jobId: job?.id ? String(job.id) : null }, data || {});
 }
 
 /** Linha para as telas (sem a chave do storage). `link` so quando pronto e ainda valido. */
@@ -387,7 +544,13 @@ export function formatarExportacao(row, { origem = null, agora = Date.now() } = 
     sizeBytes: row.size_bytes == null ? null : Number(row.size_bytes),
     files: /** @type {any} */ (resumo).arquivos ?? null,
     downloads: Number(row.downloads || 0),
-    error: row.status === "failed" ? "Não foi possível gerar. Peça de novo." : null,
+    errorCode: row.status === "failed" ? (String(row.error || "").startsWith(ERRO_GRANDE_DEMAIS) ? ERRO_GRANDE_DEMAIS : "EXPORT_FAILED") : null,
+    error:
+      row.status !== "failed"
+        ? null
+        : String(row.error || "").startsWith(ERRO_GRANDE_DEMAIS)
+          ? "Exportação grande demais: fale com o suporte."
+          : "Não foi possível gerar. Peça de novo.",
     ...(origem && valido ? { link: linkDoPacote(origem, row) } : {}),
   };
 }
