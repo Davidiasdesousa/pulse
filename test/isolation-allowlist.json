@@ -25,5 +25,21 @@
         "wipe": false
       }
     }
+  },
+  "fronteiras": {
+    "_leia": "Rotas fora de /api/admin e /api/v1 que a test/isolation-fronteiras.test.mjs (M10-T1) nao exercita, com motivo. Toda outra rota de fronteira precisa de uma passada.",
+    "GET /api/health": "liveness: so {ok, time}, sem banco nem dado de clinica; livre do portao por host (healthcheck pelo IP)",
+    "GET /api/ready": "prontidao: so ok/falhou por dependencia (db, fila, storage), sem dado de clinica; livre do portao por host",
+    "POST /api/auth/setup": "primeiro dono da instalacao: exige PULSO_SETUP_TOKEN e so roda sem nenhum usuario; nao recebe id de clinica",
+    "POST /api/auth/signup": "cadastro self-service: cria usuario, conta e clinica novos; nao recebe id de clinica existente (cadastro.test); no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/verify-email": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/verify-email/resend": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/forgot": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/reset": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/login": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/demo-login": "login da clinica demo (desligado sem PULSO_DEMO); entra so na clinica demo",
+    "POST /api/auth/password": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/logout": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "POST /api/auth/logout-all": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)"
   }
 }

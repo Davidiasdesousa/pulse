@@ -64,6 +64,9 @@ export function createMidiaStatic({ storage = createStorage(), midiaDir = null, 
     const m = URL_RE.exec(req.path);
     if (!m) return res.status(404).end();
     if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+    // No host de uma clinica (M10-T1), so as fotos dela: o host de A nao serve arquivo de B.
+    const doHost = req.hostInfo?.clinic;
+    if (doHost && doHost.id !== m[1]) return res.status(404).end();
     let obj = null;
     try {
       obj = await storage.getStream(storageKey(m[1], "site", m[2]));

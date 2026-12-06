@@ -94,11 +94,16 @@ export function createExportacaoPublicaRouter(db, { storage, log = console, agor
     if (!/^exp_[\w-]{1,40}$/.test(id) || !linkConfere(id, ate, ass)) return erro(res, 403, "Link inválido.", "LINK_INVALID");
     if (agora() > Number(ate)) return erro(res, 410, "O link venceu. Peça uma nova exportação em Minha conta.", "LINK_EXPIRED");
     const row = await db.one(
-      "SELECT e.id, e.status, e.storage_key, e.expires_at, e.created_at, c.slug FROM tenant_exports e LEFT JOIN clinics c ON c.id = e.clinic_id WHERE e.id = ?",
+      "SELECT e.id, e.clinic_id, e.status, e.storage_key, e.expires_at, e.created_at, c.slug FROM tenant_exports e LEFT JOIN clinics c ON c.id = e.clinic_id WHERE e.id = ?",
       [id],
     );
-    // O link vale para esta geracao do pacote (a mesma validade gravada).
-    if (!row || Date.parse(row.expires_at) !== Number(ate)) return erro(res, 403, "Link inválido.", "LINK_INVALID");
+    // O link vale para esta geracao do pacote (a mesma validade gravada). No host de uma clinica
+    // (subdominio ou dominio proprio) so sai o pacote dela, como as rotas por token (M10-T1): o
+    // link de outra clinica responde igual a um link invalido. O link do e-mail aponta para o app.
+    const doHost = /** @type {any} */ (req).hostInfo?.clinic;
+    if (!row || Date.parse(row.expires_at) !== Number(ate) || (doHost && doHost.id !== row.clinic_id)) {
+      return erro(res, 403, "Link inválido.", "LINK_INVALID");
+    }
     if (row.status !== "ready" || !row.storage_key) return erro(res, 404, "Esta exportação não está mais disponível.", "EXPORT_NOT_FOUND");
     let obj;
     try {

@@ -69,12 +69,14 @@ async function esperarEmail(email, template, prazoMs = 10_000) {
 async function forgot(email) {
   const antes = (await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n;
   const r = await post("/api/auth/forgot", { email });
-  for (let i = 0; i < 100; i += 1) {
+  // Todo chamador espera um e-mail novo: sem ele, tokenDoEmail devolveria o link anterior.
+  // Ate 10 s (como o esperarEmail), porque com o Postgres compartilhado carregado 2 s nao bastavam.
+  for (let i = 0; i < 500; i += 1) {
     const n = (await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n;
-    if (Number(n) > Number(antes)) break;
+    if (Number(n) > Number(antes)) return r;
     await new Promise((res) => setTimeout(res, 20));
   }
-  return r;
+  assert.fail(`o forgot de ${email} nao gerou e-mail novo em 10 s`);
 }
 
 /** Ultimo link mandado para o e-mail (template) -> token cru do fragmento #t=. */

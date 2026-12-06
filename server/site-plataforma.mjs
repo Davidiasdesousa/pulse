@@ -1,5 +1,5 @@
 // Site da plataforma na raiz (M8-T6, marca Bio Leitura, D21): planos publicos, cadastro e entrar.
-// Textos de venda, termos e privacidade sao placeholder (DUVIDAS Q2/Q16).
+// Textos de venda sao placeholder (DUVIDAS Q2). Termos, DPA e privacidade: /legal/*.html (M10-T7).
 import { lerFeatures, lerLimites } from "./billing/catalogo.mjs";
 import { configDeHosts } from "./hosts.mjs";
 

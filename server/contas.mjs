@@ -31,6 +31,15 @@ export function validarConfigSaas(env = process.env, log = console) {
   if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
     throw new Error("PULSO_SAAS=1 exige PULSO_PUBLIC_URL (ex.: https://app.pulso.com.br)");
   }
+  // Revisao de seguranca M10-T5: em producao o app fica atras do Traefik do Coolify, que nao e
+  // loopback. Sem "trust proxy", req.secure e falso (cookie de sessao sem Secure nem __Host-, sem
+  // HSTS) e req.ip e o do proxy (os limitadores por IP viram um balde so: 30 senhas erradas de
+  // qualquer um travam o login de todos). Fail-closed no boot.
+  if (env.NODE_ENV === "production" && url.protocol === "https:" && !String(env.PULSO_TRUST_PROXY || "").trim()) {
+    throw new Error(
+      "PULSO_SAAS=1 em producao com https exige PULSO_TRUST_PROXY (a rede do proxy reverso, ex.: 10.0.0.0/8 ou o numero de saltos, ex.: 1)",
+    );
+  }
 }
 
 /** Campos de /api/auth/me ligados ao modo SaaS (tela de login e cadastro). */

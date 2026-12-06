@@ -404,10 +404,13 @@ export async function createApp({
     }
     const status = Number(err?.status || err?.statusCode) || 500;
     const isProd = process.env.NODE_ENV === "production";
+    // Revisao ASVS (M10-T5, V7.1/V7.4): o 5xx vai para o log com metodo e caminho (sem corpo nem
+    // query); para o cliente, em producao, so a mensagem generica (nem o codigo do driver do banco).
+    if (status >= 500) log.error?.(`[http] ${req.method} ${req.path} -> ${status}: ${String(err?.stack || err?.message || err).slice(0, 2000)}`);
     if (req.path.startsWith("/api/")) {
       return res.status(status).json({
         error: status >= 500 && isProd ? "Erro interno no servidor." : String(err?.message || "Erro interno."),
-        code: err?.code || "INTERNAL_ERROR",
+        code: status >= 500 && isProd ? "INTERNAL_ERROR" : err?.code || "INTERNAL_ERROR",
       });
     }
     return res.status(status).type("text/plain").send("Erro interno no servidor.");

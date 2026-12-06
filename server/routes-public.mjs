@@ -13,6 +13,7 @@ import { generateAppointmentIcs } from "./ics.mjs";
 import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { createLimitePublico } from "./limite-publico.mjs";
 
 const TZ_OFFSET = "-03:00";
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;
@@ -412,8 +413,19 @@ async function buildPixDetailsForClinic(clinic, amountCents, txid, description) 
   });
 }
 
-async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") {
+/**
+ * Rotas por token do paciente no host de uma clinica (M10-T1): so os tokens dela. No host de outra
+ * clinica o token responde igual a um que nao existe (404). No app (links antigos) vale qualquer um.
+ * @returns {{sql: string, params: string[]}}
+ */
+function soDaClinicaDoHost(req, coluna) {
+  const doHost = req?.hostInfo?.clinic;
+  return doHost ? { sql: ` AND ${coluna} = ?`, params: [doHost.id] } : { sql: "", params: [] };
+}
+
+async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token", req = null) {
   const column = tokenColumn === "triage_token" ? "a.triage_token" : "a.confirm_token";
+  const host = soDaClinicaDoHost(req, "a.clinic_id");
   return await db.one(`
       SELECT
         a.*,
@@ -439,13 +451,15 @@ async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") 
       LEFT JOIN patients p ON p.id = a.patient_id
       JOIN professionals pr ON pr.id = a.professional_id
       LEFT JOIN services s ON s.id = a.service_id
-      WHERE ${column} = ?
+      WHERE ${column} = ?${host.sql}
       LIMIT 1
-    `, [token]);
+    `, [token, ...host.params]);
 }
 
 export function createPublicRouter(db) {
   const router = express.Router();
+  // Limite por IP nas rotas do paciente e teto de agendamentos por clinica (M10-T5, P1).
+  const limite = createLimitePublico(db);
 
   // Lista publica de clinicas (para switcher ou descoberta). No SaaS (PULSO_SAAS=1 ou com
   // PULSO_ROOT_DOMAIN) nao existe: listaria todos os clientes da plataforma (revisao M7b, Minor 7).
@@ -560,12 +574,14 @@ export function createPublicRouter(db) {
   });
 
   // Agendamento direto com sinal Pix + tokens unicos + webhook
-  router.post("/clinic/:slug/book", async (req, res, next) => {
+  router.post("/clinic/:slug/book", limite.escrita, async (req, res, next) => {
     try {
       const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
       if (!clinic) {
         return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
       }
+      // Teto de agendamentos pela internet por clinica e por hora (a vaga volta se nao agendar).
+      if (!(await limite.agendaDaClinica(req, res, clinic.id))) return undefined;
 
       const body = req.body || {};
       const patientInput = body.patient || {};
@@ -883,9 +899,9 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (GET)
-  router.get("/confirm/:token", async (req, res, next) => {
+  router.get("/confirm/:token", limite.leitura, async (req, res, next) => {
     try {
-      const row = await loadAppointmentByToken(db, req.params.token, "confirm_token");
+      const row = await loadAppointmentByToken(db, req.params.token, "confirm_token", req);
       if (!row) {
         return res.status(404).json({
           error: "Link de confirmacao nao encontrado ou expirado.",
@@ -981,8 +997,8 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (POST: confirm | reschedule | cancel | declare_pix)
-  router.post("/confirm/:token", async (req, res) => {
-    const row = await loadAppointmentByToken(db, req.params.token, "confirm_token");
+  router.post("/confirm/:token", limite.escrita, async (req, res) => {
+    const row = await loadAppointmentByToken(db, req.params.token, "confirm_token", req);
     if (!row) {
       return res.status(404).json({
         error: "Link de confirmacao nao encontrado.",
@@ -1175,8 +1191,8 @@ ${noteLine}` : noteLine;
     return `${a}; ${n}`.slice(0, 2000);
   };
 
-  router.get("/triage/:token", async (req, res) => {
-    const row = await loadAppointmentByToken(db, req.params.token, "triage_token");
+  router.get("/triage/:token", limite.leitura, async (req, res) => {
+    const row = await loadAppointmentByToken(db, req.params.token, "triage_token", req);
     if (!row) {
       return res.status(404).json({
         error: "Link de pre-triagem nao encontrado.",
@@ -1226,8 +1242,8 @@ ${noteLine}` : noteLine;
   });
 
   // Pre-triagem digital do paciente (POST)
-  router.post("/triage/:token", async (req, res) => {
-    const row = await loadAppointmentByToken(db, req.params.token, "triage_token");
+  router.post("/triage/:token", limite.escrita, async (req, res) => {
+    const row = await loadAppointmentByToken(db, req.params.token, "triage_token", req);
     if (!row) {
       return res.status(404).json({
         error: "Link de pre-triagem nao encontrado.",
@@ -1324,7 +1340,7 @@ ${noteLine}` : noteLine;
   });
 
   // Proposta de tratamento online (GET)
-  router.get("/proposal/:token", async (req, res, next) => {
+  router.get("/proposal/:token", limite.leitura, async (req, res, next) => {
     try {
       const row = await db.one(`
           SELECT
@@ -1342,9 +1358,9 @@ ${noteLine}` : noteLine;
           JOIN clinics c ON c.id = prp.clinic_id
           JOIN patients p ON p.id = prp.patient_id
           LEFT JOIN professionals prof ON prof.id = prp.professional_id
-          WHERE prp.token = ?
+          WHERE prp.token = ?${soDaClinicaDoHost(req, "prp.clinic_id").sql}
           LIMIT 1
-        `, [req.params.token]);
+        `, [req.params.token, ...soDaClinicaDoHost(req, "prp.clinic_id").params]);
 
       if (!row) {
         return res.status(404).json({ error: "Proposta nao encontrada.", code: "PROPOSAL_NOT_FOUND" });
@@ -1459,7 +1475,7 @@ ${noteLine}` : noteLine;
   });
 
   // Aceite ou duvida na proposta (POST)
-  router.post("/proposal/:token", async (req, res, next) => {
+  router.post("/proposal/:token", limite.escrita, async (req, res, next) => {
     try {
       const row = await db.one(`
           SELECT prp.*, c.name AS clinic_name, c.city AS clinic_city, c.whatsapp AS clinic_whatsapp,
@@ -1469,9 +1485,9 @@ ${noteLine}` : noteLine;
           FROM proposals prp
           JOIN clinics c ON c.id = prp.clinic_id
           JOIN patients p ON p.id = prp.patient_id
-          WHERE prp.token = ?
+          WHERE prp.token = ?${soDaClinicaDoHost(req, "prp.clinic_id").sql}
           LIMIT 1
-        `, [req.params.token]);
+        `, [req.params.token, ...soDaClinicaDoHost(req, "prp.clinic_id").params]);
 
       if (!row) {
         return res.status(404).json({ error: "Proposta nao encontrada.", code: "PROPOSAL_NOT_FOUND" });
@@ -1608,11 +1624,11 @@ ${noteLine}` : noteLine;
   });
 
   // Download de calendario RFC 5545 (.ics)
-  router.get("/appointment/:token/ics", async (req, res) => {
+  router.get("/appointment/:token/ics", limite.leitura, async (req, res) => {
     const token = req.params.token;
     const row =
-      (await loadAppointmentByToken(db, token, "confirm_token")) ||
-      (await loadAppointmentByToken(db, token, "triage_token"));
+      (await loadAppointmentByToken(db, token, "confirm_token", req)) ||
+      (await loadAppointmentByToken(db, token, "triage_token", req));
 
     if (!row) {
       return res.status(404).json({ error: "Consulta nao encontrada.", code: "APPOINTMENT_NOT_FOUND" });
