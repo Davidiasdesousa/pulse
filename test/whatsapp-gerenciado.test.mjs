@@ -499,3 +499,28 @@ test("revisão do M5a, menor 8: reentrega de mídia já gravada não sobe de nov
   await svc.prepararMidiaEvolution(CLI, { ...m, waId: "3EB0NOVAIMG0001" });
   assert.deepEqual(puts, [`clinics/${CLI}/whatsapp/wa_3EB0NOVAIMG0001.jpg`]);
 });
+
+test("revisão da M5b, M-3: a janela do eco conta da tentativa de envio, não da criação", async () => {
+  const contato = await conversaAberta();
+  const velha = new Date(Date.now() - 30 * 60_000).toISOString();
+  // Ficou 30 min na fila e saiu agora (o envio estourou o prazo).
+  await app.db.run(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at, send_attempt_at) VALUES ('wam_m3_fila', ?, ?, 'out', 'Equipe', 'Saiu tarde', '{}', 'uncertain', ?, ?)",
+    [CLI, contato, velha, new Date().toISOString()],
+  );
+  // Sem tentativa registrada e criada há 30 min: fora da janela.
+  await app.db.run(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES ('wam_m3_velha', ?, ?, 'out', 'Equipe', 'Muito antiga', '{}', 'failed', ?)",
+    [CLI, contato, velha],
+  );
+  await postarFixture(ecoDe("Saiu tarde", "3EB0M3TARDE01"));
+  await postarFixture(ecoDe("Muito antiga", "3EB0M3VELHA01"));
+  await drenar();
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m3_fila'")).wa_id, "3EB0M3TARDE01");
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m3_velha'")).wa_id, null);
+  assert.equal((await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0M3VELHA01'")).author, "Celular");
+  // O worker grava a tentativa antes de chamar a Evolution.
+  const m = await msgNaFila(contato, "Com tentativa");
+  await app.wa.processarEnvio(CLI, m.id);
+  assert.ok((await app.db.one("SELECT send_attempt_at FROM wa_messages WHERE id = ?", [m.id])).send_attempt_at);
+});

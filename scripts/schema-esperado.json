@@ -786,6 +786,7 @@
       "hooks_at": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
       "meta_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "send_attempt_at": {"tipo":"text","notnull":false,"def":null},
       "seq": {"tipo":"bigint","notnull":true,"def":"identity"},
       "status": {"tipo":"text","notnull":true,"def":"received"},
       "wa_id": {"tipo":"text","notnull":false,"def":null}

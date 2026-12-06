@@ -847,7 +847,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * existe). Revisao do M5a (I-2): o eco `fromMe` de uma mensagem que o PROPRIO Pulso enviou pode
    * chegar antes de o envio gravar o wa_id. Casa com a saida do mesmo contato e mesmo texto, sem
    * wa_id, dos ultimos minutos (enviando, nao enviada, incerta ou enviada): grava o wa_id nela, sem
-   * duplicar e sem o gancho `onHumanReply` (que tiraria a IA da conversa).
+   * duplicar e sem o gancho `onHumanReply` (que tiraria a IA da conversa). A janela conta da
+   * tentativa de envio (`send_attempt_at`, revisao da M5b M-3), nao da criacao.
    */
   async function recordOutgoingFromPhone(clinicId, { phone, text, waId }) {
     const body = String(text || "").trim();
@@ -864,7 +865,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         const desde = new Date(Date.now() - ECO_JANELA_MS).toISOString();
         const alvo = await tx.one(
           `SELECT id FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND wa_id IS NULL AND body = ?
-             AND status IN ('queued', 'failed', 'uncertain', 'sent') AND author <> 'Celular' AND created_at >= ?
+             AND status IN ('queued', 'failed', 'uncertain', 'sent') AND author <> 'Celular' AND COALESCE(send_attempt_at, created_at) >= ?
            ORDER BY created_at, seq LIMIT 1${forNoKeyUpdate(tx)}`,
           [contact.id, body, desde],
         );
@@ -1070,6 +1071,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const espera = await db.one(`SELECT managed_last_send_at AS ultimo, ${AGORA_MS} AS agora FROM wa_connections WHERE clinic_id = ?`, [clinicId]);
     const falta = Number(espera?.ultimo || 0) + intervaloEnvioMs - Number(espera?.agora || 0);
     if (falta > 0) await sleep(Math.min(falta, intervaloEnvioMs));
+    // Instante da tentativa (M-3): a janela do eco conta daqui. Antes da chamada: o eco nao chega antes.
+    await db.run("UPDATE wa_messages SET send_attempt_at = ? WHERE id = ?", [agoraIso(), messageId]);
     try {
       const body = String(msg.body || "");
       const r = await evolution.sendText(nomeDaInstancia(clinicId), digitsOnly(contact.phone), body, typing ? { delay: Math.min(TYPING_MAX_MS, 500 + body.length * TYPING_MS_PER_CHAR) } : {});
