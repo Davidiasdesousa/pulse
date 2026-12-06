@@ -1127,5 +1127,20 @@
     "fks": [
       "clinic_id -> clinics.id ON DELETE CASCADE"
     ]
+  },
+  "worker_heartbeats": {
+    "colunas": {
+      "host": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "pid": {"tipo":"integer","notnull":true,"def":null},
+      "role": {"tipo":"text","notnull":true,"def":null},
+      "seen_at": {"tipo":"text","notnull":true,"def":null},
+      "started_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null}
+    },
+    "fks": [
+    ]
   }
 }

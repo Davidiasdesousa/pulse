@@ -9,6 +9,7 @@ import { SECRETS_REENCRYPT_KEY, createSecretsReencryptHandler } from "./secrets-
 import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWaSendHandler } from "./wa-send.mjs";
+import { createWaInstanceDelHandler } from "./wa-instance-del.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 import { createTenantExportHandler } from "../../lgpd/exportacao.mjs";
 import { createTenantPurgeHandler } from "../../lgpd/purge.mjs";
@@ -22,7 +23,10 @@ export const CRON_TZ = "America/Sao_Paulo";
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
-  jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
+  const aiReply = createAiReplyHandler(deps);
+  jobs.handle(QUEUES.AI_REPLY, aiReply);
+  // Revisao M11 (filas, I-2): SIGTERM com resposta da IA em andamento manda a conversa para a equipe.
+  jobs.aoParar?.(aiReply.parar);
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
   jobs.handle(QUEUES.WA_SEND, createWaSendHandler(deps));
   const susSync = createSusSyncHandler(deps);
@@ -33,6 +37,8 @@ export function registrarHandlers(jobs, deps) {
   if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
   if (deps.mailer) jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(deps.mailer));
   jobs.handle(QUEUES.SECRETS_REENCRYPT, createSecretsReencryptHandler(deps));
+  // Revisao M11 (filas, menor 5): instancia da Evolution que o purge nao conseguiu apagar.
+  jobs.handle(QUEUES.WA_INSTANCE_DEL, createWaInstanceDelHandler(deps));
   // M10-T3: exportacao total da conta (pacote no storage + link por e-mail).
   if (deps.storage) jobs.handle(QUEUES.TENANT_EXPORT, createTenantExportHandler(/** @type {any} */ (deps)));
   // M10-T4: purge da conta cancelada (ensaio e real); adiar = enfileirar de novo com startAfter.

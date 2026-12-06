@@ -4,9 +4,9 @@ import path from "node:path";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
-import { createStorage, isNotFound, pipeToResponse, storageKey } from "./storage/index.mjs";
+import { chaveDoUsuario, createStorage, isNotFound, pipeToResponse, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate } from "./data/locks.mjs";
-import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
+import { apagarOuAgendar, chaveEmUso, guardarUpload } from "./storage/limpeza.mjs";
 
 /*
  * Fotos públicas da clínica: logo, capa do site, galeria e foto dos profissionais,
@@ -17,6 +17,10 @@ import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
  * `/midia/<clínica>/img_<id>.<ext>` (a URL guardada no banco não mudou). Só entra JPG, PNG ou
  * WEBP de verdade (confere os primeiros bytes), até 5 MB. O prefixo `site/` é o único que o
  * storage entrega sem login.
+ *
+ * Revisão M11 (filas, menor 8): a foto da pessoa (`users.avatar_url`, a mesma em todas as clínicas
+ * dela) fica em `users/<userId>/img_<id>.<ext>`, servida em `/midia/usuarios/<userId>/...`, fora
+ * do prefixo de qualquer clínica: o purge de uma clínica não apaga a foto de quem está em outra.
  */
 
 const TIPOS = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
@@ -32,6 +36,17 @@ function imagemDeVerdade(mime, buf) {
 
 const TIPO_DA_EXT = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 const URL_RE = /^\/([\w-]+)\/(img_[\w-]+\.(jpg|png|webp))$/;
+/** Foto da pessoa (revisão M11, menor 8): `/usuarios/<userId>/img_<id>.<ext>`. */
+const URL_USUARIO_RE = /^\/usuarios\/([\w-]+)\/(img_[\w-]+\.(jpg|png|webp))$/;
+
+/** URL pública de qualquer foto (da clínica ou da pessoa) -> chave no storage; null se não é uma. */
+function chaveDeQualquerUrl(url) {
+  const sem = String(url || "").replace(/^\/midia/, "");
+  const u = URL_USUARIO_RE.exec(sem);
+  if (u) return chaveDoUsuario(u[1], u[2]);
+  const m = URL_RE.exec(sem);
+  return m ? storageKey(m[1], "site", m[2]) : null;
+}
 
 /** URL pública da foto -> chave no storage (só fotos da própria clínica, prefixo `site/`). */
 function chaveDaUrl(url, pasta) {
@@ -47,7 +62,7 @@ function chaveDaUrl(url, pasta) {
  *
  * @param {{ storage?: import("./storage/common.mjs").Storage, midiaDir?: string, log?: any }} [opts]
  */
-export function createMidiaStatic({ storage = createStorage(), midiaDir = null, log = console } = {}) {
+export function createMidiaStatic({ storage = createStorage(), midiaDir = null, log = console, db = null } = {}) {
   const legado = midiaDir
     ? express.static(midiaDir, {
         maxAge: "1d",
@@ -60,7 +75,35 @@ export function createMidiaStatic({ storage = createStorage(), midiaDir = null, 
         },
       })
     : null;
+  /** Foto da pessoa: no host de uma clínica, só a de quem é da equipe dela. */
+  const fotoDaPessoa = async (req, res, u) => {
+    const doHost = req.hostInfo?.clinic;
+    if (doHost) {
+      const membro = db ? await db.one("SELECT 1 AS ok FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [u[1], doHost.id]).catch(() => null) : null;
+      if (!membro) return res.status(404).end();
+    }
+    let obj = null;
+    try {
+      obj = await storage.getStream(chaveDoUsuario(u[1], u[2]));
+    } catch (err) {
+      if (!isNotFound(err)) {
+        log.error?.(`[midia] storage falhou ao ler usuarios/${u[1]}/${u[2]}: ${err?.message || err}`);
+        return res.status(503).end();
+      }
+    }
+    if (!obj) return res.status(404).end();
+    res.setHeader("Content-Type", TIPO_DA_EXT[u[3]]);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    return pipeToResponse(res, obj, { head: req.method === "HEAD" });
+  };
   return async (req, res, next) => {
+    const u = URL_USUARIO_RE.exec(req.path);
+    if (u) {
+      if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+      return fotoDaPessoa(req, res, u);
+    }
     const m = URL_RE.exec(req.path);
     if (!m) return res.status(404).end();
     if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
@@ -150,6 +193,23 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
         const fp = path.resolve(midiaDir, String(url).replace(/^\/midia\//, ""));
         if (fp.startsWith(path.resolve(midiaDir) + path.sep)) await fs.promises.rm(fp, { force: true });
       }
+    } catch (err) {
+      log.error?.(`[midia] não apagou ${url}: ${err?.message || err}`);
+    }
+  };
+
+  /**
+   * Revisão M11 (filas, menor 8): apaga a foto de qualquer prefixo (da pessoa ou de uma clínica,
+   * inclusive de outra clínica que não a ativa) só se nada mais no banco aponta para ela (a foto
+   * da pessoa costuma ser também a do profissional no site). Depois do commit; falha do storage
+   * vira `storage.del` com retentativa.
+   */
+  const apagarSeSemUso = async (url) => {
+    if (!url) return;
+    try {
+      const key = chaveDeQualquerUrl(url);
+      if (!key || (await chaveEmUso(db, key))) return;
+      await apagarOuAgendar(storage, db, key, log);
     } catch (err) {
       log.error?.(`[midia] não apagou ${url}: ${err?.message || err}`);
     }
@@ -264,8 +324,17 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
   router.post("/minha-foto", async (req, res) => {
     const foto = lerFoto(req, res);
     if (!foto) return undefined;
-    const url = await subir(req, res, foto);
-    if (!url) return undefined;
+    // Revisão M11 (filas, menor 8): em `users/<userId>/`, não no prefixo da clínica ativa.
+    const nome = `${makeId("img")}${foto.ext}`;
+    const key = chaveDoUsuario(req.user.id, nome);
+    try {
+      await storage.put(key, foto.buf, { contentType: foto.mime });
+    } catch (err) {
+      log.error?.(`[midia] storage falhou ao gravar ${key}: ${err?.message || err}`);
+      return res.status(503).json({ error: "Não deu para guardar a foto agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" });
+    }
+    await guardarUpload(db, key, log);
+    const url = `/midia/usuarios/${String(req.user.id).replace(/[^\w-]/g, "")}/${nome}`;
     const u = await db.one("SELECT avatar_url FROM users WHERE id = ?", [req.user.id]);
     await db.run("UPDATE users SET avatar_url = ? WHERE id = ?", [url, req.user.id]);
     let antigaDoProf = null;
@@ -274,9 +343,9 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
       if (p && p.avatar_url !== u?.avatar_url) antigaDoProf = p.avatar_url;
       await db.run("UPDATE professionals SET avatar_url = ? WHERE id = ? AND clinic_id = ?", [url, req.professionalId, req.clinic.id]);
     }
-    // As fotos antigas saem depois de o banco apontar para a nova.
-    await apagarAntiga(req, u?.avatar_url);
-    if (antigaDoProf) await apagarAntiga(req, antigaDoProf);
+    // As fotos antigas saem depois de o banco apontar para a nova (se mais nada aponta para elas).
+    await apagarSeSemUso(u?.avatar_url);
+    if (antigaDoProf) await apagarSeSemUso(antigaDoProf);
     await audit(db, req, "me.photo_updated", { meta: { professionalId: req.professionalId || null } });
     return res.status(201).json({ avatarUrl: url });
   });

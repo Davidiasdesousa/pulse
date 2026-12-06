@@ -38,6 +38,8 @@ export const QUEUES = Object.freeze({
   DOMAINS_SYNC: "domains.sync",
   // M10-T2: segredos de clinica do formato antigo (chave mestra) para a chave da clinica (HKDF).
   SECRETS_REENCRYPT: "secrets.reencrypt",
+  // Revisao M11 (filas, menor 5): instancia da Evolution que nao saiu no purge da conta.
+  WA_INSTANCE_DEL: "wa.instance.del",
 });
 
 /**
@@ -100,6 +102,8 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
   // Idempotente (so mexe no que ainda esta no formato antigo): 2 retentativas; o cron diario cobre o resto.
   [QUEUES.SECRETS_REENCRYPT]: { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
+  // Evolution fora: 9 tentativas (1 min, 2 min ... ate 1 h, ~6 h no total). Payload e so o nome.
+  [QUEUES.WA_INSTANCE_DEL]: { retryLimit: 8, retryDelay: 60, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },
 });
 
 /**
@@ -120,6 +124,8 @@ const QUEUE_POLICY = Object.freeze({
   // no maximo uma esperando; o job pega todos os pedidos pendentes da conta. A politica so vale em
   // fila nova (o pg-boss nao troca a politica de fila existente).
   [QUEUES.TENANT_EXPORT]: "stately",
+  // Um job por instancia (singletonKey `wa-instance-del:<nome>`) na fila ou rodando.
+  [QUEUES.WA_INSTANCE_DEL]: "exclusive",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
@@ -137,12 +143,40 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.SUS_SYNC]: 1,
   [QUEUES.HOUSEKEEPING]: 1,
   [QUEUES.STORAGE_DEL]: 2,
-  [QUEUES.WA_SEND]: 4,
+  // Revisao M11 (filas, menor 3): padrao 8, ou PULSO_WA_SEND_CONCURRENCY (ver concorrenciaDaFila).
+  // Cada envio segura o slot pela digitacao que a Evolution espera (ate 4 s); o grupo por
+  // instancia continua garantindo 1 envio por vez por clinica.
+  [QUEUES.WA_SEND]: 8,
   [QUEUES.EMAIL_SEND]: 4,
   [QUEUES.BILLING_DAILY]: 1,
   [QUEUES.DOMAINS_SYNC]: 1,
   [QUEUES.SECRETS_REENCRYPT]: 1,
+  // Revisao M11 (filas, menor 7): duas exportacoes por worker (ou PULSO_EXPORT_CONCURRENCY), para
+  // um pacote de 2 h nao segurar as das outras contas. O pacote passa pela memoria do worker (ate
+  // PULSO_EXPORT_MAX_BYTES cada). O purge segue um por vez.
+  [QUEUES.TENANT_EXPORT]: 2,
 });
+
+/** Fila -> variavel de ambiente que troca a concorrencia por worker (inteiro de 1 a 64). */
+const CONCORRENCIA_ENV = Object.freeze({
+  [QUEUES.WA_SEND]: "PULSO_WA_SEND_CONCURRENCY",
+  [QUEUES.TENANT_EXPORT]: "PULSO_EXPORT_CONCURRENCY",
+});
+
+/**
+ * Jobs em paralelo da fila neste worker: o padrao de QUEUE_CONCURRENCY (1 se nao tiver) ou a
+ * variavel de ambiente da fila, se valida.
+ * @param {string} name
+ * @param {Record<string, string|undefined>} [env]
+ */
+export function concorrenciaDaFila(name, env = process.env) {
+  const padrao = QUEUE_CONCURRENCY[name] || 1;
+  const nome = CONCORRENCIA_ENV[name];
+  const bruto = nome ? String(env[nome] ?? "").trim() : "";
+  if (!bruto) return padrao;
+  const n = Number(bruto);
+  return Number.isInteger(n) && n >= 1 && n <= 64 ? n : padrao;
+}
 
 /**
  * Filas em que um job por grupo (`opts.group.id`) roda por vez, na ordem de envio. `ai.reply`
@@ -304,7 +338,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       conferirFila(name);
       if (!consume) return;
       /** @type {Record<string, any>} */
-      const opcoes = { pollingIntervalSeconds, localConcurrency: QUEUE_CONCURRENCY[name] || 1 };
+      const opcoes = { pollingIntervalSeconds, localConcurrency: concorrenciaDaFila(name) };
       if (QUEUE_GROUP_CONCURRENCY[name]) opcoes.groupConcurrency = QUEUE_GROUP_CONCURRENCY[name];
       const p = boss
         .work(name, opcoes, async (jobs) => {

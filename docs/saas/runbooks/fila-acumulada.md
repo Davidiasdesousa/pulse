@@ -13,14 +13,16 @@ Os comandos SQL e os trechos em Node abaixo foram conferidos num banco de dev mi
 
 ## 2. Diagnóstico
 
-**O worker está vivo?** Cada worker registra uma instância com batimento:
+**O worker está vivo?** Cada processo que consome a fila grava um batimento a cada 30 s em `worker_heartbeats` (revisão M11). O `GET /api/ready` responde `"worker": "ok"` ou `"stale"` (sem batimento há mais de 2 min; a API continua pronta) e o `/superadmin/sistema` mostra cada processo. Pelo banco:
 
 ```sql
+SELECT host, pid, role, started_at, seen_at FROM worker_heartbeats ORDER BY seen_at DESC;
+-- o registro do próprio pg-boss, com o batimento dele:
 SELECT host, pid, application_name, heartbeat_on, stopped_on
   FROM pgboss.instance WHERE stopped_on IS NULL ORDER BY heartbeat_on DESC;
 ```
 
-Sem linha, ou com `heartbeat_on` parado há minutos: o worker caiu ou travou. Veja os logs dele e reinicie (seção 4). O healthcheck da imagem no papel worker só faz `SELECT 1` no Postgres (`scripts/healthcheck.mjs`), então ele não pega um worker vivo que parou de consumir.
+Sem linha, ou com `seen_at` parado há minutos: o worker caiu ou travou. Veja os logs dele e reinicie (seção 4). O healthcheck da imagem no papel worker confere o batimento do próprio container (`scripts/healthcheck.mjs`): o worker com o event loop preso fica `unhealthy`.
 
 **O que está acumulado** (só o que já podia rodar; job com `start_after` no futuro é agendado, não atraso):
 
@@ -75,6 +77,8 @@ SELECT name, cron, timezone, sent_on FROM pgboss.schedule ORDER BY name;
 | Worker fora do ar | sem instância viva; tudo em `created` | reinicie o worker (seção 4) |
 | Postgres lento ou sem conexão | `/api/ready` 503; erros `timeout`/`too many clients` nos logs | veja conexões (`SELECT count(*), state FROM pg_stat_activity GROUP BY 2;`) e o [disco cheio](disco-cheio.md). Limite por processo: `PULSO_PG_POOL_MAX` (padrão 10) |
 | Evolution travada | `wa.send` acumulando ou falhando | [Evolution travado](evolution-travado.md) |
+| Exportações paradas atrás de um pacote grande | `tenant.export` com `created` esperando e `active` no teto por horas | cada worker gera `PULSO_EXPORT_CONCURRENCY` pacotes ao mesmo tempo (padrão 2). Subir o valor custa memória do worker: até `PULSO_EXPORT_MAX_BYTES` (1 GiB) por pacote |
+| Muitas clínicas mandando ao mesmo tempo | `wa.send` com `created` crescendo, a Evolution respondendo normal e `active` sempre no teto | cada worker faz `PULSO_WA_SEND_CONCURRENCY` envios em paralelo (padrão 8; cada um segura o slot pela digitação, até ~4 s). Suba o valor (até 64) e reinicie o worker, ou suba mais um worker. Cada instância continua com um envio por vez |
 | SMTP fora | `email.send` em `retry`/`failed`; `/system` mostra os e-mails com falha | confira `PULSO_SMTP_*`; depois reenvie (seção 5) |
 | Provedor de IA fora ou chave da clínica errada | `ai.reply` com `failed` | não há retentativa (a resposta pode ter saído). A clínica confere a chave na tela de IA |
 | Receptor de webhook da clínica fora | `webhook.deliver` em `retry` e depois `webhook.deliver.dead` | a clínica corrige o endereço; depois reprocesse da fila de falhas (seção 5) |

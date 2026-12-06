@@ -58,6 +58,8 @@ du -sh data/storage/clinics/* | sort -h | tail
     WHERE status = 'ready' AND expires_at::timestamptz < now() ORDER BY size_bytes DESC LIMIT 20;
    ```
 
+7. **Pacotes do DATASUS** (`PULSO_DATASUS_DIR`, padrão `data/datasus`). Cada `sus.sync` que importa um pacote apaga os antigos e deixa só os 2 mais novos (revisão M11). Download parcial (`*.part-*`) com mais de 1 h sai no começo do próximo `sus.sync`. Se a pasta passou de 2 pacotes, a última importação não terminou: veja o job em `/superadmin/sistema`. Fora de uma sincronização em andamento, dá para apagar à mão os `BDSIA*.exe` mais velhos que os 2 últimos.
+
 ## 4. Se o Postgres parou
 
 1. Libere espaço pela seção 3 (itens 1 a 4 não dependem do Postgres).

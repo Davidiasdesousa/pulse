@@ -17,12 +17,59 @@ import {
   syncDatasusPackage,
   validateAntiGlosa,
 } from "./datasus.mjs";
+import { lockResource } from "./data/locks.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
 import { SUS_SYNC_KEY } from "./jobs/handlers/sus-sync.mjs";
 import { assinar, assinaturaConfere } from "./secrets.mjs";
 
 /** Estado do job pg-boss -> estado para a tela. */
 const ESTADO_SYNC = { created: "queued", retry: "queued", active: "running", completed: "done", failed: "failed", cancelled: "failed" };
+
+/**
+ * Revisao M11 (filas, I-1): no SaaS a base SUS e da plataforma. A clinica so pede a mais nova
+ * (`source: auto`) e no maximo um pedido entra na fila a cada 6 h, somando todas as clinicas e o
+ * cron. Quem pede dentro da janela recebe o job que ja existe (na fila, rodando ou terminado).
+ */
+export const SUS_SYNC_JANELA_S = 6 * 3600;
+
+/** Andamento do job do sus.sync para a tela (a falha da importacao termina `completed` com `{ falhou }`). */
+export function estadoDoSync(job) {
+  const falhou = job.state === "completed" && job.output?.falhou === true;
+  return falhou ? "failed" : ESTADO_SYNC[job.state] || job.state;
+}
+
+/**
+ * Pedido de sincronizacao de uma clinica no SaaS: so `auto`, sem `filename` nem `force`, um por
+ * janela de 6 h. A trava consultiva serializa os pedidos simultaneos (o `exclusive` da fila so
+ * barra dois jobs vivos, nao um atras do outro).
+ * @param {import("./data/types.mjs").Db} db
+ * @param {import("./jobs/boss.mjs").Jobs} jobs
+ * @returns {Promise<{ id: string, state: string, output: any, reaproveitado: boolean, proximoEm: string }>}
+ */
+export async function pedirSyncLimitado(db, jobs) {
+  return db.tx(async (tx) => {
+    await lockResource(tx, "sus-sync", "plataforma");
+    const ultimo = await tx.one(
+      `SELECT id::text AS id, state, output, created_on FROM pgboss.job
+        WHERE name = ? AND created_on > now() - (? * interval '1 second') ORDER BY created_on DESC LIMIT 1`,
+      [QUEUES.SUS_SYNC, SUS_SYNC_JANELA_S],
+    );
+    if (ultimo) {
+      const proximoEm = new Date(new Date(ultimo.created_on).getTime() + SUS_SYNC_JANELA_S * 1000).toISOString();
+      return { id: String(ultimo.id), state: ultimo.state, output: ultimo.output ?? null, reaproveitado: true, proximoEm };
+    }
+    // O enqueue usa o pool do pg-boss (mesmo Postgres); a trava so segura os outros pedidos.
+    const id = await jobs.enqueue(QUEUES.SUS_SYNC, { filename: null, source: "auto", force: false }, { singletonKey: SUS_SYNC_KEY });
+    const job = await jobs.getJob(QUEUES.SUS_SYNC, id);
+    return {
+      id,
+      state: job?.state || "created",
+      output: job?.output ?? null,
+      reaproveitado: false,
+      proximoEm: new Date(Date.now() + SUS_SYNC_JANELA_S * 1000).toISOString(),
+    };
+  });
+}
 
 /**
  * Ticket do sus.sync devolvido a clinica: `<id do job>.<assinatura(clinica, id)>`. A fila e uma
@@ -147,6 +194,18 @@ export function createSusAdminRouter(
         : "auto";
       const force = Boolean(body.force);
 
+      if (jobs && process.env.PULSO_SAAS === "1") {
+        // Revisao M11 (filas, I-1): `filename`, `source` e `force` do corpo nao valem no SaaS.
+        const r = await pedirSyncLimitado(db, jobs);
+        return res.status(202).json({
+          ok: true,
+          jobId: ticketDoSync(req.clinic.id, r.id),
+          status: estadoDoSync(r),
+          reused: r.reaproveitado,
+          nextAllowedAt: r.proximoEm,
+        });
+      }
+
       if (jobs) {
         const id = await jobs.enqueue(QUEUES.SUS_SYNC, { filename, source, force }, { singletonKey: SUS_SYNC_KEY });
         return res.status(202).json({ ok: true, jobId: ticketDoSync(req.clinic.id, id), status: "queued" });
@@ -182,8 +241,7 @@ export function createSusAdminRouter(
     const job = id ? await jobs.getJob(QUEUES.SUS_SYNC, id) : null;
     if (!job) return res.status(404).json({ error: "Sincronização não encontrada.", code: "SUS_SYNC_NOT_FOUND" });
     // A falha da sincronização termina o job com { falhou, message } (sem retentativa).
-    const falhou = job.state === "completed" && job.output?.falhou === true;
-    const status = falhou ? "failed" : ESTADO_SYNC[job.state] || job.state;
+    const status = estadoDoSync(job);
     return res.json({
       jobId: String(req.params.jobId),
       status,

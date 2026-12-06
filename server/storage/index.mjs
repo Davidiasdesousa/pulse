@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createLocalStorage } from "./local.mjs";
 import { createS3Storage } from "./s3.mjs";
 
-export { AREAS, NOT_FOUND, StorageNotFoundError, assertKey, assertPrefix, isNotFound, isStorageKey, pipeToResponse, prefixoDaClinica, storageKey } from "./common.mjs";
+export { AREAS, NOT_FOUND, StorageNotFoundError, assertKey, assertPrefix, chaveDoUsuario, isNotFound, isStorageKey, pipeToResponse, prefixoDaClinica, prefixoDoUsuario, storageKey } from "./common.mjs";
 export { createLocalStorage } from "./local.mjs";
 export { createS3Storage } from "./s3.mjs";
 

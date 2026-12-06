@@ -14,6 +14,8 @@ import { montarRotasCobranca } from "../billing/plataforma.mjs";
 import { DIAS_TESTE_REATIVACAO, temAssinaturaViva } from "../billing/estado.mjs";
 import { formatarExportacao } from "../lgpd/exportacao.mjs";
 import { montarRotasExportacaoPlataforma } from "../lgpd/rotas.mjs";
+import { montarRotasSusPlataforma } from "./sus.mjs";
+import { estadoDoWorker, lerBatimentos } from "../jobs/batimento.mjs";
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const POR_PAGINA = 25;
@@ -337,6 +339,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
   montarRotasCobranca(router, db, { soDono, motivoDe, asaas, log });
   // Exportacao total da conta (M10-T3): motivo obrigatorio, link so para o dono da conta.
   montarRotasExportacaoPlataforma(router, db, { soDono, motivoDe, jobs });
+  // Revisao M11 (filas, I-1): sincronizacao do DATASUS forcada pela plataforma.
+  montarRotasSusPlataforma(router, db, { soDono, motivoDe, jobs });
 
   // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
   router.post("/impersonate", async (req, res) => {
@@ -394,6 +398,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
     );
     await ver(req, "view.system");
     return res.json({
+      // Revisao M11 (filas, menor 6): batimento de cada processo do worker (stale sem batimento ha 2 min).
+      worker: await lerWorker(db),
       queues: await lerFilas(db),
       evolution: await lerEvolution(db, { evolution }),
       email: {
@@ -409,6 +415,17 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
 
   router.use((_req, res) => res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" }));
   return router;
+}
+
+/** Estado do worker para o /system (falha de leitura vira `stale` com o motivo). */
+async function lerWorker(db) {
+  try {
+    const instances = await lerBatimentos(db);
+    return { status: await estadoDoWorker(db), lastSeenAt: instances[0]?.lastSeenAt || null, instances };
+  } catch (e) {
+    console.error?.(`[sistema] batimento ilegivel: ${/** @type {any} */ (e)?.message || e}`);
+    return { status: "stale", lastSeenAt: null, instances: [], reason: "batimento indisponível" };
+  }
 }
 
 function formatEvento(r) {

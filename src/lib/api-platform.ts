@@ -150,6 +150,13 @@ export interface AccountDetail {
 }
 
 export interface SystemInfo {
+  /** Revisao M11 (filas, menor 6): batimento do worker (stale sem batimento ha mais de 2 min). */
+  worker?: {
+    status: "ok" | "stale";
+    lastSeenAt: string | null;
+    instances: Array<{ id: string; host: string; pid: number; role: string; startedAt: string; lastSeenAt: string; status: "ok" | "stale" }>;
+    reason?: string;
+  };
   queues: {
     queues: Array<{ name: string; pending: number; active: number; failed: number; dead: number | null }> | null;
     reason?: string;

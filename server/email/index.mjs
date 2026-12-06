@@ -103,7 +103,7 @@ const AGORA_MS = "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
 /** E-mail `pending` mais velho que isto, sem job nem concessao viva: orfao (housekeeping). */
 export const PENDENTE_ORFAO_MS = 10 * 60 * 1000;
 /** Concessao de uma entrega: acima do pior caso do SMTP (15 s + 15 s + 30 s de timeouts). */
-const CONCESSAO_MS = 2 * 60 * 1000;
+export const CONCESSAO_MS = 2 * 60 * 1000;
 
 /**
  * @param {import("../data/types.mjs").Db} db
@@ -128,7 +128,20 @@ export function createMailer(db, { driver = driverFromEnv(), log = console } = {
         RETURNING id, template, to_email, payload_json`,
       [CONCESSAO_MS, id],
     );
-    if (!row) return { enviado: false, motivo: "enviado ou em andamento" };
+    if (!row) {
+      // Revisao M11 (filas, menor 1): no job (`lancar`), a concessao viva de outra tentativa com a
+      // linha ainda nao enviada lanca para a fila tentar de novo depois (as retentativas passam dos
+      // 2 min da concessao). Concluir aqui deixava a linha `failed` sem ninguem para reenviar.
+      if (lancar) {
+        const atual = await db.one("SELECT status FROM email_outbox WHERE id = ?", [id]);
+        if (atual && atual.status !== "sent") {
+          const e = new Error(`email ${id}: outra entrega em andamento (concessao viva); tenta de novo depois`);
+          /** @type {any} */ (e).code = "EMAIL_EM_ANDAMENTO";
+          throw e;
+        }
+      }
+      return { enviado: false, motivo: "enviado ou em andamento" };
+    }
     const now = () => new Date().toISOString();
     try {
       const msg = renderEmail(row.template, JSON.parse(row.payload_json || "{}"));
