@@ -449,7 +449,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null, sentAt = null }, { esperarGanchos = false, refazerGanchos = false } = {}) {
     const body = String(text || "").trim().slice(0, 8000);
     if (!digitsOnly(phone) || !body) return null;
-    const createdAt = instanteDoProvedor(sentAt);
+    const horaProvedor = instanteDoProvedor(sentAt);
     // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
     const gravado = await db.tx(async (tx) => {
       // Travas antes das releituras (D20, Postgres): o telefone do contato e o waId, em ordem canonica.
@@ -460,6 +460,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       if (await isDuplicate(clinicId, waId, tx)) return null;
       const isNew = !(await findContactByPhone(clinicId, phone, tx));
       const contact = await upsertContact(clinicId, { phone, name, jid }, tx);
+      // Revisao do M4 (I1): entrada que chega atrasada depois de uma resposta da clinica fica
+      // depois dela (a conversa volta a "aguardando" e sobe para o topo).
+      const ultimaSaida = await tx.one("SELECT MAX(created_at) AS t FROM wa_messages WHERE contact_id = ? AND direction = 'out'", [contact.id]);
+      const createdAt = horaDaEntrada(horaProvedor, ultimaSaida?.t);
       const message = await insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received", createdAt }, tx);
       const maisNova = !(await temEntradaMaisNova(contact.id, message, tx));
       return { contact, message, isNew, maisNova };
@@ -1039,6 +1043,21 @@ export function parseWebhookMessages(body = {}, agora = Date.now()) {
     out.push(comHora({ phone, name: String(body.pushName || body.senderName || ""), text: String(text), waId: waId ? String(waId) : null }, ts));
   }
   return out;
+}
+
+/**
+ * Hora gravada de uma mensagem recebida (revisao do M4, I1): a do provedor (ISO, de
+ * instanteDoProvedor), nunca no futuro (limite: `agora`), e no minimo 1 ms depois da ultima
+ * saida da clinica para o contato. Sem hora do provedor, agora (com o mesmo piso).
+ *
+ * @param {string|null} horaProvedor
+ * @param {string|null|undefined} ultimaSaida  created_at da ultima mensagem 'out' do contato
+ */
+export function horaDaEntrada(horaProvedor, ultimaSaida, agora = Date.now()) {
+  let ms = horaProvedor ? Math.min(Date.parse(horaProvedor), agora) : agora;
+  const saida = ultimaSaida ? Date.parse(String(ultimaSaida)) : NaN;
+  if (Number.isFinite(saida) && ms <= saida) ms = saida + 1;
+  return new Date(ms).toISOString();
 }
 
 const HORA_PASSADO_MAX_MS = 24 * 60 * 60 * 1000;

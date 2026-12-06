@@ -113,3 +113,40 @@ test("instanteDoProvedor: segundos, milissegundos e ISO; fora da janela (24 h at
   assert.equal(parseWebhookMessages(meta, agora)[0].sentAt, "2026-12-06T11:59:55.000Z");
   assert.equal("sentAt" in parseWebhookMessages(meta, agora + 2 * 86_400_000)[0], false);
 });
+
+test("revisão do M4, I1: webhook atrasado depois de uma saída da clínica deixa a conversa aguardando e no topo", async () => {
+  await app.ai.salvarSettings(clinicId, { autoReply: false, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
+  const fone = "5511955550002";
+  const outro = "5511955550003";
+  const t0 = Math.floor(Date.now() / 1000) - 120;
+  const evo = (f, id, texto, ts) => ({ data: { key: { remoteJid: `${f}@s.whatsapp.net`, id }, message: { conversation: texto }, messageTimestamp: ts }, pushName: "Rui" });
+  assert.equal((await postar(evo(fone, "ATR-1", "bom dia", t0))).status, 200);
+  await app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 30_000 });
+  const contato = await app.db.one("SELECT id FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicId, fone]);
+  // A clínica responde agora; outra conversa recebe logo depois.
+  const saida = await app.wa.insertMessage(clinicId, contato.id, { direction: "out", author: "Recepção", body: "Bom dia! Como posso ajudar?", status: "sent" });
+  assert.equal((await postar(evo(outro, "ATR-O", "oi", Math.floor(Date.parse(saida.created_at) / 1000)))).status, 200);
+  await app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 30_000 });
+  // O provedor entrega atrasada uma mensagem com hora de ANTES da resposta da clínica.
+  assert.equal((await postar(evo(fone, "ATR-2", "quero marcar", t0 + 30))).status, 200);
+  await app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 30_000 });
+
+  const atrasada = await app.db.one("SELECT created_at FROM wa_messages WHERE wa_id = 'ATR-2'");
+  assert.equal(atrasada.created_at, new Date(Date.parse(saida.created_at) + 1).toISOString(), "1 ms depois da saída");
+  const ultima = await app.db.one("SELECT direction FROM wa_messages WHERE contact_id = ? ORDER BY created_at DESC, seq DESC LIMIT 1", [contato.id]);
+  assert.equal(ultima.direction, "in", "a vez é da clínica (aguardando)");
+  const c = await app.db.one("SELECT last_preview, last_message_at FROM wa_contacts WHERE id = ?", [contato.id]);
+  assert.equal(c.last_preview, "quero marcar");
+  const lista = await app.db.all("SELECT phone FROM wa_contacts WHERE clinic_id = ? AND phone IN (?, ?) ORDER BY COALESCE(last_message_at, created_at) DESC", [clinicId, fone, outro]);
+  assert.deepEqual(lista.map((x) => x.phone), [fone, outro], "a conversa sobe para o topo");
+});
+
+test("horaDaEntrada: hora do provedor, nunca no futuro, no mínimo 1 ms depois da última saída", async () => {
+  const { horaDaEntrada } = await import("../server/whatsapp.mjs");
+  const agora = Date.parse("2026-12-06T12:00:00.000Z");
+  assert.equal(horaDaEntrada("2026-12-06T11:59:00.000Z", null, agora), "2026-12-06T11:59:00.000Z");
+  assert.equal(horaDaEntrada("2026-12-06T12:04:00.000Z", null, agora), "2026-12-06T12:00:00.000Z", "futuro vira agora");
+  assert.equal(horaDaEntrada(null, null, agora), "2026-12-06T12:00:00.000Z");
+  assert.equal(horaDaEntrada("2026-12-06T11:59:00.000Z", "2026-12-06T11:59:30.000Z", agora), "2026-12-06T11:59:30.001Z");
+  assert.equal(horaDaEntrada("2026-12-06T11:59:50.000Z", "2026-12-06T11:59:30.000Z", agora), "2026-12-06T11:59:50.000Z");
+});
