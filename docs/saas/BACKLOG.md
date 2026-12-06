@@ -140,7 +140,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [ ] **M2-T7: remover o SQLite do banco principal.** dep: M2-T5, M2-T6.
   Remover `openDatabase`, `getDb`, `ensureColumn`, todas as `ensure*` do banco principal e `wrapSqlite`, se nada mais usar. `datasus.mjs` continua com `node:sqlite`. `npm start` exige `DATABASE_URL`, e `server/index.mjs` roda `migrate` no boot **só** em dev (`NODE_ENV !== 'production'`). Atualizar `Dockerfile`, `README` e `docs/ARQUITETURA-E-API.md`.
   Aceite: `grep -rn "DatabaseSync" server` encontra só `datasus.mjs`, e os testes estão verdes.
-- [ ] **M2-T8: medição de desempenho local.** dep: M2-T7.
+- [x] **M2-T8: medição de desempenho local.** dep: M2-T7.
   Arquivos: `scripts/perf-smoke.mjs` (popular 3 meses e medir p50/p95 de 15 rotas principais, 200 chamadas cada).
   Aceite: tabela de resultados registrada em `docs/saas/perf-m2.md`, com os N+1 acima de 200 ms virando tarefas novas no M12.
 - [ ] **M2-REV:** portão do marco.
@@ -284,10 +284,12 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 
 - [ ] **M12-T1:** segundo servidor. Postgres gerenciado ou numa VPS dedicada, Evolution numa VPS própria e `sus.sqlite` distribuído pelo object storage (o worker publica e cada nó baixa).
 - [ ] **M12-T2:** endurecer os tipos no Postgres (timestamptz, boolean, jsonb), coluna a coluna, em expand/contract.
-- [ ] **M12-T3:** N+1 listados na M2-T8.
+- [ ] **M12-T3:** N+1 listados na M2-T8: ver M12-T7 e M12-T8 (medição em `docs/saas/perf-m2.md`).
 - [ ] **M12-T4:** decisão sobre RLS (se a M10-T6 adiou).
 - [ ] **M12-T5:** PITR com WAL-G (RPO de minutos) no lugar do pg_dump horário.
 - [ ] **M12-T6:** chave de idempotência gerada pela tela no pagamento manual da fila (UUID ao abrir o formulário, cabeçalho, coluna UNIQUE), para que clique duplo não gere duas entradas (DUVIDAS Q30). Hoje o botão fica desabilitado durante o envio; o Pix já é idempotente pelo `transactionId`.
+- [ ] **M12-T7:** lista e busca de pacientes (`GET /api/admin/patients`, p95 228 ms com c1 e 573 ms com c10 na M2-T8). Causa: 8 subconsultas correlacionadas por paciente, com Seq Scan em `appointments` e `transactions` por falta de índice em `patient_id`, e sem paginação (filtra em JS). Correção: índices `appointments(patient_id, ...)` e `transactions(patient_id)`, agregados por `JOIN`/`LATERAL`, busca e paginação no SQL. Aceite: p95 < 50 ms (c1) e < 150 ms (c10) no volume de `perf:smoke`.
+- [ ] **M12-T8:** `GET /api/admin/overview` (CRM/funil, p95 207 ms com c10 na M2-T8). `EXPLAIN ANALYZE` das consultas internas depois da M12-T7; se ainda passar de 200 ms, agregar no SQL ou cachear por poucos segundos. Remedir contratos (base demo sem contratos) e a API v1 de pacientes (156 ms com c10) em ambiente quieto.
 
 ---
 
