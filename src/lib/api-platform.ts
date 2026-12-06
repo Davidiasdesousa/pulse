@@ -1,4 +1,5 @@
 /* Cliente do superadmin (/api/platform, M6-T6..T9). Sessão do painel normal + código TOTP. */
+import type { Exportacao } from "./api-exportacao";
 import { ApiError, type AuthUser } from "./api";
 
 async function chamar<T>(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -143,6 +144,9 @@ export interface AccountDetail {
   }>;
   events: AuditEvent[];
   supportAccess: SupportAccess[];
+  /** M10-T3/T4: exportações da conta (sem link) e o andamento da exclusão. */
+  exports?: Exportacao[];
+  purge?: { startedAt: string | null; purgedAt: string | null; cancelledAt: string | null };
 }
 
 export interface SystemInfo {

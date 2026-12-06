@@ -1,9 +1,11 @@
-/* "Minha conta" (M6-T10): assinatura, clínicas da conta e histórico de acesso do suporte. */
+/* "Minha conta" (M6-T10): assinatura, clínicas da conta, exportação total (M10-T3) e histórico de
+   acesso do suporte. */
 import React, { useEffect, useState } from "react";
 import { Headset, ShieldCheck } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { carregarMinhaConta, type MinhaConta as Dados } from "../lib/api-conta";
 import { AssinaturaConta } from "../components/AssinaturaConta";
+import { ExportacaoConta } from "../components/ExportacaoConta";
 import "../styles/superadmin.css";
 
 const STATUS: Record<Dados["account"]["status"], string> = {
@@ -122,6 +124,8 @@ export const MinhaConta: React.FC = () => {
           </ul>
         </section>
       </div>
+
+      <ExportacaoConta />
 
       <section className="panel" aria-labelledby="mc-suporte">
         <h2 id="mc-suporte" className="panel-title">
