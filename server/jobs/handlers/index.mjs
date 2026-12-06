@@ -2,6 +2,7 @@
 // fábrica `(deps) => async (data, job) => ...`; lançar erro = falha (retentativa pela política).
 import { QUEUES } from "../boss.mjs";
 import { createAiReplyHandler } from "./ai-reply.mjs";
+import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 
 /**
@@ -11,4 +12,5 @@ import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
   jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
+  jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
 }

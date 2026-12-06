@@ -33,6 +33,16 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.WA_INBOUND]: { retryLimit: 2, retryDelay: 2, retryBackoff: true, expireInSeconds: 300, deleteAfterSeconds: 86_400 },
 });
 
+/**
+ * Jobs em paralelo por fila em cada worker. `wa.inbound` fica em 1 para gravar as mensagens na
+ * ordem de chegada (com um worker); IA e webhooks esperam rede (LLM, receptor), então vão em 4.
+ */
+export const QUEUE_CONCURRENCY = Object.freeze({
+  [QUEUES.WEBHOOK_DELIVER]: 4,
+  [QUEUES.AI_REPLY]: 4,
+  [QUEUES.WA_INBOUND]: 1,
+});
+
 /** Campos de política que valem por job (o resto é opção de envio). */
 const CAMPOS_POLITICA = ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "deleteAfterSeconds"];
 
@@ -227,7 +237,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       conferirFila(name);
       if (!consume) return;
       const p = boss
-        .work(name, { pollingIntervalSeconds, localConcurrency: 1 }, async (jobs) => {
+        .work(name, { pollingIntervalSeconds, localConcurrency: QUEUE_CONCURRENCY[name] || 1 }, async (jobs) => {
           for (const job of jobs) await fn(job.data, job);
         })
         .then((id) => {

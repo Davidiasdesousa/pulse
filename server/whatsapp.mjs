@@ -841,72 +841,22 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return null;
   }
 
-  /** Le o payload de qualquer provedor e grava as mensagens recebidas. Devolve quantas entraram. */
-  async function ingestWebhook(clinicId, body = {}) {
+  /**
+   * Grava as mensagens ja normalizadas (ver parseWebhookMessages), na ordem. Usado pelo worker da
+   * fila `wa.inbound` (M3-T4). Devolve quantas entraram (repetidas nao contam).
+   */
+  async function processInbound(clinicId, messages = [], { esperarGanchos = true } = {}) {
     let count = 0;
-    const take = (r) => {
+    for (const m of messages) {
+      const r = await handleInbound(clinicId, m, { esperarGanchos });
       if (r && !r.duplicate) count += 1;
-    };
-
-    // 1) Meta Cloud API
-    if (Array.isArray(body.entry)) {
-      for (const entry of body.entry) {
-        for (const change of entry.changes || []) {
-          const val = change.value || {};
-          for (const msg of val.messages || []) {
-            const from = digitsOnly(msg.from);
-            const text = msg.text?.body || msg.button?.text || msg.interactive?.button_reply?.title || "";
-            if (!from || !text) continue;
-            const name = (val.contacts || []).find((c) => digitsOnly(c.wa_id) === from)?.profile?.name || from;
-            take(await handleInbound(clinicId, { phone: from, name, text, waId: msg.id }));
-          }
-        }
-      }
-      return count;
-    }
-
-    // 2) WAHA
-    if (typeof body.event === "string" && body.payload && typeof body.payload === "object") {
-      const p = body.payload;
-      const jid = String(p.from || "");
-      const direct = jid.endsWith("@c.us") || jid.endsWith("@s.whatsapp.net");
-      if (body.event === "message" && !p.fromMe && direct && p.body) {
-        take(
-          await handleInbound(clinicId, {
-            phone: jid.split("@")[0],
-            name: p._data?.notifyName || p._data?.pushName || "",
-            text: String(p.body),
-            waId: p.id,
-          }),
-        );
-      }
-      return count;
-    }
-
-    // 3) Evolution / Z-API / UAZAPI
-    const phone = digitsOnly(body.phone || body.from || body.data?.key?.remoteJid || "");
-    const text =
-      body.text?.message ||
-      body.message?.conversation ||
-      body.data?.message?.conversation ||
-      body.data?.message?.extendedTextMessage?.text ||
-      (typeof body.body === "string" ? body.body : "") ||
-      "";
-    const chat = String(body.data?.key?.remoteJid || body.message?.chatid || body.chatId || body.phone || body.from || "");
-    const fromMe = Boolean(body.fromMe || body.data?.key?.fromMe || body.message?.fromMe);
-    const notChat =
-      Boolean(body.isGroup || body.message?.isGroup) || /@g\.us$|@broadcast$|@newsletter$|-group$/i.test(chat);
-    if (!fromMe && !notChat && phone && text) {
-      take(
-        await handleInbound(clinicId, {
-          phone,
-          name: body.pushName || body.senderName || "",
-          text: String(text),
-          waId: body.data?.key?.id || body.messageId || body.id || null,
-        }),
-      );
     }
     return count;
+  }
+
+  /** Le o payload de qualquer provedor e grava as mensagens recebidas, inline. Devolve quantas entraram. */
+  async function ingestWebhook(clinicId, body = {}) {
+    return await processInbound(clinicId, parseWebhookMessages(body), { esperarGanchos: false });
   }
 
   return {
@@ -928,6 +878,74 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     mediaFilePath,
     checkWebhookAuth,
     verifyMetaChallenge,
+    parseWebhookMessages,
+    processInbound,
     ingestWebhook,
   };
+}
+
+/**
+ * Le o payload de qualquer provedor (API oficial da Meta, WAHA, Evolution/Z-API/UAZAPI) e devolve
+ * as mensagens de paciente, normalizadas e na ordem: `{ phone, name, text, waId }`. Sem banco:
+ * a rota do webhook valida, chama isto e enfileira (M3-T4). Grupo, broadcast, mensagem enviada
+ * pelo proprio numero e evento sem texto ficam de fora.
+ *
+ * @returns {Array<{ phone: string, name: string, text: string, waId: string|null }>}
+ */
+export function parseWebhookMessages(body = {}) {
+  /** @type {Array<{ phone: string, name: string, text: string, waId: string|null }>} */
+  const out = [];
+  if (!body || typeof body !== "object") return out;
+
+  // 1) Meta Cloud API
+  if (Array.isArray(body.entry)) {
+    for (const entry of body.entry) {
+      for (const change of entry?.changes || []) {
+        const val = change?.value || {};
+        for (const msg of val.messages || []) {
+          const from = digitsOnly(msg?.from);
+          const text = msg?.text?.body || msg?.button?.text || msg?.interactive?.button_reply?.title || "";
+          if (!from || !text) continue;
+          const name = (val.contacts || []).find((c) => digitsOnly(c?.wa_id) === from)?.profile?.name || from;
+          out.push({ phone: from, name: String(name), text: String(text), waId: msg.id ? String(msg.id) : null });
+        }
+      }
+    }
+    return out;
+  }
+
+  // 2) WAHA
+  if (typeof body.event === "string" && body.payload && typeof body.payload === "object") {
+    const p = body.payload;
+    const jid = String(p.from || "");
+    const direct = jid.endsWith("@c.us") || jid.endsWith("@s.whatsapp.net");
+    if (body.event === "message" && !p.fromMe && direct && p.body) {
+      out.push({
+        phone: jid.split("@")[0],
+        name: String(p._data?.notifyName || p._data?.pushName || ""),
+        text: String(p.body),
+        waId: p.id ? String(p.id) : null,
+      });
+    }
+    return out;
+  }
+
+  // 3) Evolution / Z-API / UAZAPI
+  const phone = digitsOnly(body.phone || body.from || body.data?.key?.remoteJid || "");
+  const text =
+    body.text?.message ||
+    body.message?.conversation ||
+    body.data?.message?.conversation ||
+    body.data?.message?.extendedTextMessage?.text ||
+    (typeof body.body === "string" ? body.body : "") ||
+    "";
+  const chat = String(body.data?.key?.remoteJid || body.message?.chatid || body.chatId || body.phone || body.from || "");
+  const fromMe = Boolean(body.fromMe || body.data?.key?.fromMe || body.message?.fromMe);
+  const notChat =
+    Boolean(body.isGroup || body.message?.isGroup) || /@g\.us$|@broadcast$|@newsletter$|-group$/i.test(chat);
+  if (!fromMe && !notChat && phone && text) {
+    const waId = body.data?.key?.id || body.messageId || body.id || null;
+    out.push({ phone, name: String(body.pushName || body.senderName || ""), text: String(text), waId: waId ? String(waId) : null });
+  }
+  return out;
 }

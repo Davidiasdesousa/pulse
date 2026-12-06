@@ -262,6 +262,10 @@ const BASE = `http://127.0.0.1:${port}`;
 async function httpJson(url, opts = {}) {
   const res = await fetch(BASE + url, opts);
   const text = await res.text();
+  // Webhook do WhatsApp so enfileira (M3-T4): espera o worker gravar, distribuir e a IA responder.
+  if (opts.method === "POST" && url.startsWith("/api/public/whatsapp/") && res.ok) {
+    await jobs.drain({ queues: ["wa.inbound", "ai.reply"], timeoutMs: 20_000 });
+  }
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch {}
   return { status: res.status, headers: res.headers, json, text };
@@ -883,7 +887,7 @@ try {
     const sig = "sha256=" + crypto.createHmac("sha256", "app-secret-xyz").update(metaBody).digest("hex");
     const metaOk = await httpJson(hook, { method: "POST", headers: { ...J, "X-Hub-Signature-256": sig }, body: metaBody });
     assert.equal(metaOk.status, 200, JSON.stringify(metaOk.json));
-    assert.equal(metaOk.json.received, 1);
+    assert.equal(metaOk.json.queued, 1);
     const metaForged = await httpJson(hook, {
       method: "POST",
       headers: { ...J, "X-Hub-Signature-256": "sha256=" + "0".repeat(64) },
@@ -897,19 +901,21 @@ try {
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "551188124401@s.whatsapp.net", id: "EVO1" }, message: { conversation: "Pode ser quinta?" } } }),
     });
-    assert.equal(evo.json.received, 1);
+    assert.equal(evo.json.queued, 1);
     const dup = await httpJson(`${hook}?token=${waToken}`, {
       method: "POST",
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "551188124401@s.whatsapp.net", id: "EVO1" }, message: { conversation: "Pode ser quinta?" } } }),
     });
-    assert.equal(dup.json.received, 0, "Reentrega nao duplica");
+    assert.equal(dup.json.queued, 1, "A rota nao le o banco: a reentrega tambem entra na fila");
+    const evo1 = await db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND wa_id = 'EVO1'", [clinicA.id]);
+    assert.equal(Number(evo1.n), 1, "Reentrega nao duplica (o worker ignora o waId repetido)");
     const group = await httpJson(`${hook}?token=${waToken}`, {
       method: "POST",
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "120363@g.us", id: "G1" }, message: { conversation: "grupo" } } }),
     });
-    assert.equal(group.json.received, 0, "Grupo nao vira conversa");
+    assert.equal(group.json.queued, 0, "Grupo nao vira conversa (nem entra na fila)");
 
     const list = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: ownerCookie } });
     const conv = list.json.conversations.filter((c) => c.phone.endsWith("88124401"));

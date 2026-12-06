@@ -5,6 +5,8 @@ import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { parseWebhookMessages } from "./whatsapp.mjs";
+import { QUEUES } from "./jobs/boss.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
   const status = Number(err?.status) || 500;
@@ -723,7 +725,16 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 }
 
 /** /api/public/whatsapp/:clinicId/webhook — entrada da API oficial e dos gateways. */
-export function createWhatsAppWebhookRouter(db, wa) {
+/**
+ * Webhook do WhatsApp (Meta e gateways). M3-T4: valida o token/assinatura, normaliza o payload
+ * (sem banco) e enfileira um `wa.inbound` com as mensagens; responde 200 na hora e o worker grava,
+ * distribui e chama a IA. Sem fila (`jobs` nulo), grava inline como antes.
+ *
+ * @param {import("./data/db.mjs").Db} db
+ * @param {any} wa
+ * @param {{ jobs?: import("./jobs/boss.mjs").Jobs|null }} [opts]
+ */
+export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
   const router = express.Router();
 
   router.get("/:clinicId/webhook", async (req, res) => {
@@ -739,8 +750,14 @@ export function createWhatsAppWebhookRouter(db, wa) {
       return res.status(401).json({ error: "Webhook sem token válido. Use a URL mostrada em Conexões." });
     }
     try {
-      const received = await wa.ingestWebhook(clinicId, req.body || {});
-      return res.json({ ok: true, received });
+      if (!jobs) {
+        const received = await wa.ingestWebhook(clinicId, req.body || {});
+        return res.json({ ok: true, received });
+      }
+      const messages = parseWebhookMessages(req.body || {});
+      // Evento sem mensagem de paciente (status, presenca, grupo): nem entra na fila.
+      if (messages.length) await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, messages });
+      return res.json({ ok: true, queued: messages.length });
     } catch (err) {
       return res.status(500).json({ error: "Erro ao processar webhook." });
     }
