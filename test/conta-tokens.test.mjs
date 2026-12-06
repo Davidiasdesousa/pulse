@@ -307,6 +307,24 @@ test("forgot: o limite e por e-mail + IP (outro IP ainda consegue pedir)", async
   assert.equal(await n(), 6, "o limite de um IP nao bloqueia o dono da conta em outro");
 });
 
+test("forgot: teto global de 10 por hora por e-mail, somando todos os IPs", async () => {
+  const email = "teto-forgot@exemplo.com";
+  await cadastrar(email);
+  const n = async () => Number((await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n);
+  // 14 IPs diferentes, um pedido cada: o limite por e-mail+IP nunca estoura, o global sim.
+  for (let i = 0; i < 14; i += 1) {
+    const r = await fetch(`${base}/api/auth/forgot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": `198.51.100.${10 + i}` },
+      body: JSON.stringify({ email }),
+    });
+    assert.equal(r.status, 200, "a resposta e sempre a mesma");
+  }
+  for (let i = 0; i < 250 && (await n()) < 10; i += 1) await new Promise((res) => setTimeout(res, 20));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await n(), 10);
+});
+
 test("e-mail do dono nao confirmado: sem chave de API nem cadastro de pessoa (403 EMAIL_NOT_VERIFIED) ate confirmar", async () => {
   const email = "nao-confirmado@exemplo.com";
   const { user, cookie } = await cadastrar(email);

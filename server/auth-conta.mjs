@@ -134,6 +134,8 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
   const signupLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: envInt("PULSO_SIGNUP_MAX_POR_IP", 10) });
   const forgotIpLimiter = createRateLimiter({ maxAttempts: 10 });
   const forgotEmailLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: 5 });
+  // Teto global por e-mail (revisao M6b): somando todos os IPs, no maximo 10 links por hora.
+  const forgotEmailGlobalLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: envInt("PULSO_FORGOT_MAX_POR_EMAIL", 10) });
   const tokenIpLimiter = createRateLimiter({ maxAttempts: 30 });
   const resendLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: 5 });
 
@@ -284,6 +286,9 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     // Por e-mail + IP: ninguem esgota o limite de outra pessoa; estourado, nao faz nada.
     const emailGate = forgotEmailLimiter.take(`forgot:${email}:${ip}`);
     if (!emailGate.allowed) return;
+    // ...e o teto global do e-mail: muitos IPs juntos tambem nao enchem a caixa de ninguem.
+    const globalGate = forgotEmailGlobalLimiter.take(`forgot-global:${email}`);
+    if (!globalGate.allowed) return;
     setImmediate(() => {
       mandarRedefinicao(req, email).catch((e) => log.error?.(`[auth] forgot falhou: ${e?.message || e}`));
     });
