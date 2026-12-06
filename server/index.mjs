@@ -20,6 +20,9 @@ import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
+// [trilha A] fila de jobs (M3)
+import { createJobs, vincularJobs } from "./jobs/boss.mjs";
+import { registrarHandlers } from "./jobs/handlers/index.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -78,6 +81,11 @@ export async function createApp({
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
+  // [trilha A] papel do processo (spec §4.2) e fila de jobs. `all`: API e worker no mesmo
+  // processo; `api`: só enfileira; `worker`: consome. `jobs`: fila pronta (quem passa, fecha).
+  role = "all",
+  jobs: providedJobs = null,
+  jobsOptions = {},
 } = {}) {
   const log = silent ? {} : console;
   const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
@@ -98,6 +106,26 @@ export async function createApp({
     const caminho = dbPath || process.env.PULSO_DB_PATH;
     db = caminho ? wrapSqlite(openDatabase(caminho)) : getDb();
   }
+  // [trilha A] fila: pg-boss quando o app abriu o Postgres pela URL; senao, fila no processo.
+  let jobs = providedJobs;
+  if (!jobs) {
+    try {
+      jobs = await createJobs({ databaseUrl: url || null, consume: role !== "api", log, ...jobsOptions });
+    } catch (e) {
+      if (!providedDb) await db.close().catch(() => {});
+      throw e;
+    }
+    if (jobs.driver === "pgboss") {
+      // Quem so fecha o db (testes, scripts) tambem encerra a fila, senao o processo nao sai.
+      const fecharDb = db.close;
+      const filaDoApp = jobs;
+      db.close = async () => {
+        await filaDoApp.stop().catch(() => {});
+        await fecharDb.call(db);
+      };
+    }
+  }
+  vincularJobs(db, jobs);
   const sqlite = db.dialect === "sqlite"; // M2-T7: remover ramo sqlite (DDL de boot)
   if (autoSeed) {
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
@@ -111,8 +139,9 @@ export async function createApp({
   }
   await hardenInstallation(db, { log });
   const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
-  const ai = createAiService(db, wa, { log });
+  const ai = createAiService(db, wa, { log, jobs });
   const team = createAtendimentoService(db, wa, { ai });
+  registrarHandlers(jobs, { db, wa, ai, log }); // [trilha A]
 
   const app = express();
   app.disable("x-powered-by");
@@ -265,16 +294,38 @@ export async function createApp({
     return res.status(status).type("text/plain").send("Erro interno no servidor.");
   });
 
-  return { app, db, wa, ai, team };
+  return { app, db, wa, ai, team, jobs };
+}
+
+/**
+ * [trilha A] Sobe a API (papel `all` ou `api`) e escuta na porta. SIGTERM/SIGINT fecham o
+ * servidor, a fila (esperando os jobs em andamento) e o banco.
+ */
+export async function startServer({ role = "all", port = Number(process.env.PORT || 4320), host = process.env.HOST || "127.0.0.1" } = {}) {
+  const { app, wa, db } = await createApp({ role });
+  const server = app.listen(port, host, () => {
+    console.log(`Pulso (${role}) rodando em http://${host}:${port}`);
+    wa.resumeSavedSessions().catch(() => {});
+  });
+  let encerrando = false;
+  const encerrar = async (sinal) => {
+    if (encerrando) return;
+    encerrando = true;
+    console.log(`[api] ${sinal}: encerrando`);
+    await new Promise((ok) => {
+      server.close(() => ok(undefined));
+      server.closeIdleConnections();
+    });
+    try { await wa.shutdown(); } catch {}
+    await db.close().catch(() => {});
+    process.exit(0);
+  };
+  process.once("SIGTERM", () => void encerrar("SIGTERM"));
+  process.once("SIGINT", () => void encerrar("SIGINT"));
+  return server;
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
-  const port = Number(process.env.PORT || 4320);
-  const host = process.env.HOST || "127.0.0.1";
-  const { app, wa } = await createApp();
-  app.listen(port, host, () => {
-    console.log(`Pulso rodando em http://${host}:${port}`);
-    wa.resumeSavedSessions().catch(() => {});
-  });
+  await startServer({ role: "all" });
 }
