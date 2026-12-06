@@ -202,6 +202,18 @@ test("boot SaaS: Turnstile com segredo e sem chave do site falha; sem SMTP avisa
   validarConfigSaas({}, log); // fora do SaaS nada e exigido
 });
 
+test("boot SaaS em producao com https exige PULSO_TRUST_PROXY (M10-T5: atras do Traefik, sem ele o cookie sai sem Secure e todo IP e o do proxy)", async () => {
+  const { validarConfigSaas } = await import("../server/contas.mjs");
+  const log = { error: () => {} };
+  const prod = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test", PULSO_SMTP_HOST: "smtp.x", NODE_ENV: "production" };
+  assert.throws(() => validarConfigSaas(prod, log), /PULSO_TRUST_PROXY/);
+  assert.throws(() => validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: "  " }, log), /PULSO_TRUST_PROXY/);
+  validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: "10.0.0.0/8" }, log);
+  // Fora de producao (dev, testes) ou com http (dev local), nao exige.
+  validarConfigSaas({ ...prod, NODE_ENV: "development" }, log);
+  validarConfigSaas({ ...prod, PULSO_PUBLIC_URL: "http://app.localhost:4320" }, log);
+});
+
 test("fora do modo SaaS o cadastro nao existe (404)", async () => {
   delete process.env.PULSO_SAAS;
   try {
