@@ -16,6 +16,7 @@ import { audit } from "./security.mjs";
 import { bloqueioEmailNaoVerificado } from "./contas.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
+import { assertLimit } from "./billing/limites.mjs";
 
 export const RISKS = ["", "azul", "verde", "amarelo", "vermelho"];
 const RISK_ORDER = { vermelho: 0, amarelo: 1, verde: 2, azul: 3, "": 4 };
@@ -818,6 +819,9 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         const buf = Buffer.from(String(f.dataBase64), "base64");
         if (!buf.length || buf.length > MAX_FILE_BYTES) return { status: 400, body: { error: "Arquivo vazio ou maior que 8 MB.", code: "INVALID_FILE" } };
         if (!fileLooksRight(f.mime, buf)) return { status: 400, body: { error: "O arquivo não é o que diz ser.", code: "INVALID_FILE" } };
+        // Limite de armazenamento (M7-T3): o resultado do exame ainda nao guarda o tamanho (so os
+        // anexos somam), mas o envio nao passa do que falta na cota.
+        await assertLimit(tx, req.clinic.account_id, "storage_mb", { bytes: buf.length });
         const dir = path.join(examesDir, req.clinic.id.replace(/[^\w-]/g, ""));
         fs.mkdirSync(dir, { recursive: true });
         const fp = path.join(dir, `${e.id}${ext}`);
@@ -886,14 +890,23 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!fileLooksRight(f.mime, buf)) return res.status(400).json({ error: "O arquivo não é o que diz ser.", code: "INVALID_FILE" });
     const id = makeId("anx");
     const dir = path.join(anexosRoot, req.clinic.id.replace(/[^\w-]/g, ""));
-    fs.mkdirSync(dir, { recursive: true });
     const fp = path.join(dir, `${id}${ext}`);
-    fs.writeFileSync(fp, buf);
     const name = cleanText(String(f.name || "").replace(/[\u0000-\u001f\\/]/g, ""), 120) || `anexo${ext}`;
-    await db.run(`
-      INSERT INTO anexos (id, clinic_id, patient_id, appointment_id, title, file_name, file_path, file_mime, size_bytes, created_by_user, created_by, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso()]);
+    // Limite de armazenamento (M7-T3) e gravacao na mesma tx: dois envios no fim da cota nao passam juntos.
+    await db
+      .tx(async (tx) => {
+        await assertLimit(tx, req.clinic.account_id, "storage_mb", { bytes: buf.length });
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(fp, buf);
+        await tx.run(`
+          INSERT INTO anexos (id, clinic_id, patient_id, appointment_id, title, file_name, file_path, file_mime, size_bytes, created_by_user, created_by, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso()]);
+      })
+      .catch((e) => {
+        fs.rmSync(fp, { force: true }); // tx desfeita: o arquivo nao fica orfao
+        throw e;
+      });
     await audit(db, req, "patient.file_attached", { meta: { patientId: patient.id, anexoId: id } });
     const row = await db.one("SELECT * FROM anexos WHERE id = ?", [id]);
     return res.status(201).json({ anexo: { ...formatAnexo(row), mine: true } });
@@ -985,6 +998,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       return { id: prof.id, created: false };
     }
     if (!wanted && keepId) return { id: keepId, created: false };
+    await assertLimit(h, req.clinic.account_id, "professionals"); // M7-T3
     const id = makeId("prof");
     await h.run(`
       INSERT INTO professionals (id, clinic_id, name, role, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
@@ -1128,6 +1142,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         professionalId = lig.id;
         professionalCreated = lig.created;
       }
+      // Limite de pessoas do plano (M7-T3): quem ja e de outra clinica da conta nao conta de novo.
+      await assertLimit(tx, req.clinic.account_id, "members", { userId: user?.id || null });
       // Conta que já existe (trabalha em outra clínica): só entra nesta, a senha continua a dela.
       if (!user) {
         const id = makeId("usr");

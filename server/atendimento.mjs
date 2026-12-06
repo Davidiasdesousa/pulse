@@ -14,6 +14,7 @@ import { parseAccesses } from "./auth.mjs";
 import crypto from "node:crypto";
 import { hashPassword } from "./db.mjs";
 import { addClinicMember } from "./auth.mjs";
+import { assertLimit } from "./billing/limites.mjs";
 
 export const TEAM_DEFAULTS = {
   autoAssign: "off", // off | balanced
@@ -230,6 +231,9 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
       } else if (await memberRole(clinicId, user.id, tx)) {
         throw fail(409, "Essa pessoa já faz parte da equipe.", "ALREADY_MEMBER");
       }
+      // Limite de pessoas do plano (M7-T3): quem ja e de outra clinica da conta nao conta de novo.
+      const conta = await tx.one("SELECT account_id FROM clinics WHERE id = ?", [clinicId]);
+      await assertLimit(tx, conta?.account_id, "members", { userId: user.id });
       await addClinicMember(tx, user.id, clinicId, role);
       return user;
     });

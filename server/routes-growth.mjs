@@ -2020,7 +2020,10 @@ export function createGrowthAdminRouter(db) {
         ? JSON.stringify(sanitizeOpeningHours(body.schedule, safeJsonParse(clinic.opening_hours_json, DEFAULT_OPENING_HOURS)))
         : "{}";
 
-    await db.run(`
+    // Limite de profissionais do plano (M7-T3) e cadastro na mesma tx.
+    await db.tx(async (tx) => {
+    if (body.active !== false) await assertLimit(tx, clinic.account_id, "professionals");
+    await tx.run(`
       INSERT INTO professionals (
         id, clinic_id, name, role, registry, bio, avatar_url, room_name,
         commission_pct, slot_interval_min, schedule_json, active, created_at
@@ -2038,6 +2041,7 @@ export function createGrowthAdminRouter(db) {
       scheduleJson,
       body.active === false ? 0 : 1,
       nowIso]);
+    });
 
     const created = await db.one("SELECT * FROM professionals WHERE id = ? LIMIT 1", [id]);
     return res.status(201).json({ professional: formatProfessionalRow(created) });
@@ -2051,6 +2055,8 @@ export function createGrowthAdminRouter(db) {
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
     const body = req.body || {};
+    // Reativar conta no limite de profissionais do plano (M7-T3).
+    if (body.active != null && body.active && !Number(existing.active)) await assertLimit(tx, clinic.account_id, "professionals");
     let scheduleJson = existing.schedule_json;
     if (body.schedule !== undefined) {
       scheduleJson =
@@ -2252,6 +2258,8 @@ export function createGrowthAdminRouter(db) {
         return;
       }
       const accountId = conta.accountId;
+      // O clone copia os profissionais ativos do modelo: todos contam no limite (M7-T3).
+      await assertLimit(tx, accountId, "professionals", { adicionar: sourceProfessionals.length });
       const slug = await ensureUniqueSlug(tx, body.slug || name);
       await tx.run(`
         INSERT INTO clinics (
@@ -2483,7 +2491,9 @@ export function createGrowthAdminRouter(db) {
       await addClinicMember(tx, req.user.id, newClinicId, "owner");
       });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || "Erro ao clonar clínica demonstrativa." });
+      // Limite do plano (403 LIMIT_REACHED) e direitos indisponiveis (503) saem com o proprio status.
+      const st = Number(err?.status) || 500;
+      return res.status(st).json({ error: err?.message || "Erro ao clonar clínica demonstrativa.", ...(err?.code ? { code: err.code } : {}) });
     }
     if (negado) return res.status(negado[0]).json(negado[1]);
     // Cópia de uma clínica pronta: já nasce configurada, sem o assistente de primeiro acesso.

@@ -9,6 +9,7 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId } from "./db.mjs";
+import { assertLimit } from "./billing/limites.mjs";
 import { DEMO_EMAIL } from "./security.mjs";
 
 /** Colunas novas. Clínicas que já existiam antes do assistente ficam como "já feito". */
@@ -104,7 +105,10 @@ export function createPrimeiroAcessoRouter(db) {
       const membro = await tx.one("SELECT * FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [req.user.id, req.clinic.id]);
       if (!membro) return null;
       let id = membro.professional_id;
-      if (id && (await tx.one("SELECT 1 FROM professionals WHERE id = ? AND clinic_id = ?", [id, req.clinic.id]))) {
+      const atual = id ? await tx.one("SELECT active FROM professionals WHERE id = ? AND clinic_id = ?", [id, req.clinic.id]) : null;
+      // Novo ou reativado conta no limite de profissionais do plano (M7-T3).
+      if (!atual || !Number(atual.active)) await assertLimit(tx, req.clinic.account_id, "professionals");
+      if (atual) {
         await tx.run("UPDATE professionals SET role = ?, registry = ?, active = 1 WHERE id = ?", [funcao, registro, id]);
       } else {
         id = makeId("prof");

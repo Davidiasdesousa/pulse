@@ -67,15 +67,11 @@ export async function criarConta(tx, { name, ownerUserId = null, status = "trial
 }
 
 /**
- * Ponto de checagem de limite do plano (`clinics`, `professionals`, `members`,
- * `whatsapp_numbers`, `storage_mb`). No-op ate a M7-T3, que troca o corpo pela regra real
- * (lanca erro com status 402/403 e code `LIMIT_REACHED`). Chame dentro da tx da criacao.
- * @param {import("./data/db.mjs").Db} _db
- * @param {string} _accountId
- * @param {'clinics'|'professionals'|'members'|'whatsapp_numbers'|'storage_mb'} _limite
- * @returns {Promise<void>}
+ * Limite do plano (`clinics`, `professionals`, `members`, `whatsapp_numbers`, `storage_mb`):
+ * regra real na M7-T3 (server/billing/limites.mjs). Chame dentro da tx da criacao; lanca 403
+ * `LIMIT_REACHED`. Assinatura `(db, accountId, key, opts?)`.
  */
-export async function assertLimit(_db, _accountId, _limite) {}
+export { assertLimit } from "./billing/limites.mjs";
 
 /**
  * Conta em que o usuario cria clinicas pelo Modo Agencia: a pedida (`accountId`) ou a da
