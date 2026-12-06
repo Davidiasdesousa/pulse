@@ -71,6 +71,23 @@ test("getEntitlements por status: o que e somente leitura", async () => {
   }
 });
 
+test("revisao M7a: no SaaS, trial sem trial_ends_at e overdue sem grace_until contam como vencidos", async () => {
+  const casos = [
+    ["status = 'trial', trial_ends_at = NULL", "trial_expired"],
+    ["status = 'trial', trial_ends_at = 'lixo'", "trial_expired"],
+    ["status = 'overdue', grace_until = NULL", "grace_expired"],
+  ];
+  for (const [set, motivo] of casos) {
+    await resetConta();
+    await conta(set);
+    const saasEnv = await getEntitlements(A.db, "acc_dir", { env: { PULSO_SAAS: "1" } });
+    assert.deepEqual([saasEnv.readOnly, saasEnv.readOnlyReason], [true, motivo], set);
+    const fora = await getEntitlements(A.db, "acc_dir", { env: {} });
+    assert.equal(fora.readOnly, false, `${set} fora do SaaS`);
+  }
+  await resetConta();
+});
+
 test("getEntitlements falha (para quem chama negar) em conta inexistente, plano sumido e JSON quebrado", async () => {
   await resetConta();
   await assert.rejects(getEntitlements(A.db, "acc_nao_existe", { env: {} }));

@@ -80,7 +80,13 @@ export async function getEntitlements(db, accountId, { agora = new Date(), env =
   }
 
   const t = agora.getTime();
-  const venceu = (iso) => Boolean(iso) && new Date(iso).getTime() <= t;
+  // Sem a data (ou com data ilegivel), no SaaS conta como vencido (fail-closed, revisao M7a);
+  // fora do SaaS segue o comportamento antigo (sem data = sem prazo).
+  const venceu = (iso) => {
+    if (!iso) return saas(env);
+    const ms = new Date(iso).getTime();
+    return Number.isNaN(ms) ? saas(env) : ms <= t;
+  };
   let readOnlyReason = null;
   if (STATUS_SO_LEITURA.has(conta.status)) readOnlyReason = conta.status;
   else if (conta.status === "trial" && venceu(conta.trial_ends_at)) readOnlyReason = "trial_expired";
