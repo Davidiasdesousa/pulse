@@ -2524,7 +2524,10 @@ export function createAdminRouter(db) {
       `, [clinic.id, pat.id]))
       .map(formatClinicalNote);
 
-    const proposals = (await db.all(`
+    // Suporte (revisao M7a, I3): sem propostas (o token abre o aceite publico) e sem lancamentos.
+    // O redator do suporte tambem esvazia as chaves; aqui nem se consulta.
+    const semFinanceiro = Boolean(req.impersonation);
+    const proposals = semFinanceiro ? [] : (await db.all(`
         SELECT pr.*, p.name AS patient_name, p.phone AS patient_phone, prof.name AS professional_name
         FROM proposals pr
         JOIN patients p ON p.id = pr.patient_id
@@ -2534,7 +2537,7 @@ export function createAdminRouter(db) {
       `, [clinic.id, pat.id]))
       .map((r) => formatProposal(r, baseOrigin));
 
-    const transactions = (await db.all(`
+    const transactions = semFinanceiro ? [] : (await db.all(`
         SELECT * FROM transactions
         WHERE clinic_id = ? AND patient_id = ?
         ORDER BY due_date DESC, created_at DESC

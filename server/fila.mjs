@@ -89,7 +89,24 @@ const SUPPORT_KEYS = new Set([
   "whatsappMessage",
   "whatsappConfirmUrl",
   "whatsappUrl",
+  // Revisao M7a (I3): a ficha nao traz propostas (token/link publico de aceite) nem lancamentos
+  // financeiros; o risco da triagem e a nota do historico de etapas saem vazios.
+  "proposals",
+  "transactions",
+  "risk",
+  "note",
 ]);
+
+/** Suporte: o titulo da consulta (texto livre, as vezes com o motivo clinico) sai vazio. */
+function redactSupportAppointments(value, depth = 0) {
+  if (depth > 6 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const v of value) redactSupportAppointments(v, depth + 1);
+    return;
+  }
+  if ("startsAt" in value && "title" in value) value.title = "";
+  for (const v of Object.values(value)) redactSupportAppointments(v, depth + 1);
+}
 
 function redactDeep(value, depth = 0, keys = CLINICAL_KEYS) {
   if (depth > 6 || value === null || typeof value !== "object") return value;
@@ -119,6 +136,7 @@ export function createClinicalRedactor() {
     res.json = (body) => {
       if (req.clinicAccesses && !hasClinicalAccess(req) && body && typeof body === "object") {
         redactDeep(body, 0, req.impersonation ? SUPPORT_KEYS : CLINICAL_KEYS);
+        if (req.impersonation) redactSupportAppointments(body);
         if (body.patient && typeof body.patient === "object") {
           body.patient.notes = "";
           body.redacted = true;

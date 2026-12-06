@@ -8,7 +8,11 @@ import { subirApp } from "./helpers/plataforma.mjs";
 
 let A, dono, cookieSuporte, impId;
 const agora = () => new Date().toISOString();
-const SEGREDOS = ["tenho HIV", "nota-secreta", "alergia-secreta", "queixa-secreta", "nota-agenda", "resultado-secreto", "trg_sonda", "cnf_sonda"];
+const SEGREDOS = [
+  "tenho HIV", "nota-secreta", "alergia-secreta", "queixa-secreta", "nota-agenda", "resultado-secreto", "trg_sonda", "cnf_sonda",
+  // Revisao M7a (I3): proposta (token do aceite publico), lancamento, historico de etapas, titulo e risco da consulta.
+  "prp_tok_sonda", "proposta-secreta", "lancamento-secreto", "historico-secreto", "titulo-secreto", "risco-secreto",
+];
 const MOTIVO = "cliente pediu ajuda com a agenda";
 
 // O que o suporte pode ler (GET). Tudo o mais responde 403.
@@ -28,15 +32,25 @@ before(async () => {
   await A.criarClinicaComDono("cli_c", dona, { accountId: "acc_c" });
   await A.db.run("INSERT INTO professionals (id, clinic_id, name, role, created_at) VALUES ('prof_c','cli_c','Dr C','Clinico',?)", [agora()]);
   await A.db.run(
-    `INSERT INTO patients (id, clinic_id, name, phone, notes, allergies, created_at, updated_at)
-     VALUES ('pac_c','cli_c','Paciente C','11999990000','nota-secreta','alergia-secreta',?,?)`,
-    [agora(), agora()],
+    `INSERT INTO patients (id, clinic_id, name, phone, notes, allergies, stage_history_json, created_at, updated_at)
+     VALUES ('pac_c','cli_c','Paciente C','11999990000','nota-secreta','alergia-secreta',?,?,?)`,
+    [JSON.stringify([{ from: null, stage: "lead_site", at: agora(), note: "historico-secreto" }]), agora(), agora()],
   );
   const hoje = agora().slice(0, 10);
   await A.db.run(
-    `INSERT INTO appointments (id, clinic_id, patient_id, professional_id, starts_at, ends_at, chief_complaint, triage_token, confirm_token, notes, created_at, updated_at)
-     VALUES ('apt_c','cli_c','pac_c','prof_c', ?, ?, 'queixa-secreta', 'trg_sonda', 'cnf_sonda', 'nota-agenda', ?, ?)`,
+    `INSERT INTO appointments (id, clinic_id, patient_id, professional_id, starts_at, ends_at, title, risk, chief_complaint, triage_token, confirm_token, notes, created_at, updated_at)
+     VALUES ('apt_c','cli_c','pac_c','prof_c', ?, ?, 'titulo-secreto', 'risco-secreto', 'queixa-secreta', 'trg_sonda', 'cnf_sonda', 'nota-agenda', ?, ?)`,
     [`${hoje}T13:00:00.000Z`, `${hoje}T13:30:00.000Z`, agora(), agora()],
+  );
+  await A.db.run(
+    `INSERT INTO proposals (id, clinic_id, patient_id, token, title, items_json, total_cents, final_cents, status, created_at, updated_at)
+     VALUES ('prp_c','cli_c','pac_c','prp_tok_sonda','proposta-secreta','[{"name":"Consulta","qty":1,"unit_cents":10000}]',10000,10000,'sent',?,?)`,
+    [agora(), agora()],
+  );
+  await A.db.run(
+    `INSERT INTO transactions (id, clinic_id, patient_id, description, amount_cents, due_date, created_at)
+     VALUES ('trx_c','cli_c','pac_c','lancamento-secreto',10000,?,?)`,
+    [hoje, agora()],
   );
   await A.db.run("INSERT INTO wa_contacts (id, clinic_id, phone, name, created_at) VALUES ('wac_c','cli_c','5511999990000','Paciente C',?)", [agora()]);
   await A.db.run(
@@ -149,6 +163,19 @@ test("agenda do suporte sai sem triageToken/triageUrl, notas e queixa; a triagem
   assert.ok(!JSON.stringify(tri.json).includes("queixa-secreta"), "a queixa nao sai pelo token");
   assert.equal(tri.json.appointment.chiefComplaint, "");
   assert.equal(tri.json.patient.chiefComplaint, "");
+});
+
+test("revisao M7a I3: a ficha do suporte nao traz propostas nem lancamentos; a da dona traz", async () => {
+  const r = await A.http("GET", "/api/admin/patients/pac_c", { cookie: cookieSuporte });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.json.proposals, r.json.transactions], [[], []]);
+  assert.equal(r.json.appointments[0].title, "");
+  assert.equal(r.json.appointments[0].risk, "");
+  assert.equal(r.json.patient.stageHistory[0].note, "");
+  const dona = await A.login("dona@leitura.com");
+  const daDona = await A.http("GET", "/api/admin/patients/pac_c", { cookie: dona });
+  assert.equal(daDona.json.proposals[0].token, "prp_tok_sonda");
+  assert.equal(daDona.json.transactions[0].description, "lancamento-secreto");
 });
 
 test("toda requisicao do suporte vai para a trilha da clinica, leitura inclusive, com admin, motivo e acesso", async () => {
