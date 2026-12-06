@@ -83,3 +83,20 @@ export async function contaDoDono(db, { userId, accountId = null, clinicAccountI
   }
   return { account };
 }
+
+/**
+ * Regra de produto (revisao do M6a): no SaaS, enquanto o e-mail do dono da conta nao for
+ * confirmado, a conta nao cria chave de API nem cadastra/convida pessoas. Devolve o erro
+ * `[403, corpo]` ou null.
+ * @param {import("./data/db.mjs").Db} db
+ * @param {{account_id?: string|null}} clinic
+ */
+export async function bloqueioEmailNaoVerificado(db, clinic) {
+  if (!isSaasMode() || !clinic?.account_id) return null;
+  const dono = await db.one(
+    "SELECT u.email_verified_at FROM accounts a JOIN users u ON u.id = a.owner_user_id WHERE a.id = ?",
+    [clinic.account_id],
+  );
+  if (!dono || dono.email_verified_at) return null;
+  return [403, { error: "Confirme o e-mail do dono da conta para criar chaves de API e cadastrar pessoas.", code: "EMAIL_NOT_VERIFIED" }];
+}

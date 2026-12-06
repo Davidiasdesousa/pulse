@@ -13,6 +13,7 @@ import path from "node:path";
 import { hasAccess, hasClinicalAccess, parseAccesses, ACCESSES } from "./auth.mjs";
 import { hashPassword, makeId, normalizePhoneDigits, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
+import { bloqueioEmailNaoVerificado } from "./contas.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 
@@ -1069,6 +1070,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   // Cadastrar funcionário: nome, e-mail, senha inicial e equipes.
   router.post("/acessos", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão cadastra funcionários.");
+    const bloqueio = await bloqueioEmailNaoVerificado(db, req.clinic);
+    if (bloqueio) return res.status(bloqueio[0]).json(bloqueio[1]);
     const name = String(req.body?.name || "").trim().slice(0, 120);
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
     const password = req.body?.password;

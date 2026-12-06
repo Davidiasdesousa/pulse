@@ -12,7 +12,7 @@ import {
 } from "./auth.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
 import { lockResource } from "./data/locks.mjs";
-import { assertLimit, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
+import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import {
   hashSecret,
   makeId,
@@ -2592,6 +2592,8 @@ export function createGrowthAdminRouter(db) {
 
   router.post("/api-keys", async (req, res) => {
     const clinic = req.clinic;
+    const bloqueio = await bloqueioEmailNaoVerificado(db, clinic);
+    if (bloqueio) return res.status(bloqueio[0]).json(bloqueio[1]);
     const body = req.body || {};
     const name = String(body.name || "").trim().slice(0, 100);
     if (!name) {

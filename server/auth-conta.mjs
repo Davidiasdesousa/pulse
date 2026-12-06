@@ -294,6 +294,18 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       const r = await consumirToken(tx, req.body?.token, "reset_password");
       if ("code" in r) return r;
       const nowIso = new Date().toISOString();
+      // Conta nao verificada (regra da revisao do M6a): quem tinha a senha antes pode ter
+      // deixado chaves de API; elas caem junto com a senha antiga.
+      const antes = await tx.one("SELECT email_verified_at FROM users WHERE id = ?", [r.userId]);
+      if (antes && !antes.email_verified_at) {
+        const rev = await tx.run(
+          `UPDATE api_keys SET active = 0
+            WHERE active = 1 AND created_at <= ?
+              AND clinic_id IN (SELECT c.id FROM clinics c JOIN accounts a ON a.id = c.account_id WHERE a.owner_user_id = ?)`,
+          [nowIso, r.userId],
+        );
+        r.chavesRevogadas = rev.changes;
+      }
       // Quem abriu o link provou ser dono da caixa: o e-mail fica verificado tambem.
       await tx.run("UPDATE users SET password_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", [passwordHash, nowIso, r.userId]);
       // A redefinicao derruba todas as sessoes abertas (a nova e criada logo abaixo).
@@ -303,7 +315,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     if ("code" in out) return res.status(400).json({ error: ERRO_TOKEN[out.code], code: out.code });
     tokenIpLimiter.release(`reset:${ip}`, gate.token);
     const user = await db.one("SELECT id, active FROM users WHERE id = ?", [out.userId]);
-    await audit(db, req, "auth.password_reset", { userId: out.userId, status: 200 });
+    await audit(db, req, "auth.password_reset", { userId: out.userId, status: 200, meta: { chavesRevogadas: out.chavesRevogadas || 0 } });
     if (!user?.active) return res.json({ ok: true, authenticated: false });
     const { rawToken } = await createSession(db, out.userId, req, { lembrar: false });
     setSessionCookie(req, res, rawToken);

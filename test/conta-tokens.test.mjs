@@ -304,3 +304,35 @@ test("forgot: o limite e por e-mail + IP (outro IP ainda consegue pedir)", async
   for (let i = 0; i < 50 && (await n()) < 6; i += 1) await new Promise((res) => setTimeout(res, 20));
   assert.equal(await n(), 6, "o limite de um IP nao bloqueia o dono da conta em outro");
 });
+
+test("e-mail do dono nao confirmado: sem chave de API nem cadastro de pessoa (403 EMAIL_NOT_VERIFIED) ate confirmar", async () => {
+  const email = "nao-confirmado@exemplo.com";
+  const { user, cookie } = await cadastrar(email);
+  const chave = () => post("/api/admin/api-keys", { name: "Integração" }, cookie);
+  const pessoa = () => post("/api/admin/acessos", { name: "Bia", email: "bia-nc@exemplo.com", password: "senha-bem-forte-123", accesses: ["recepcao"] }, cookie);
+  const equipe = () => post("/api/admin/whatsapp/team/members", { name: "Caio", email: "caio-nc@exemplo.com", password: "senha-bem-forte-123" }, cookie);
+  for (const f of [chave, pessoa, equipe]) {
+    const r = await f();
+    assert.equal(r.status, 403);
+    assert.equal((await r.json()).code, "EMAIL_NOT_VERIFIED");
+  }
+  const token = await tokenDoEmail(email, "verificar-email");
+  assert.equal((await post("/api/auth/verify-email", { token })).status, 200);
+  assert.equal((await chave()).status, 201);
+  assert.equal((await pessoa()).status, 201);
+  assert.equal(await db.one("SELECT 1 AS x FROM users WHERE id = ? AND email_verified_at IS NULL", [user.id]), undefined);
+});
+
+test("redefinir a senha de conta nao verificada revoga as chaves de API criadas antes", async () => {
+  const email = "revoga@exemplo.com";
+  const { user } = await cadastrar(email);
+  const clinica = await db.one("SELECT id FROM clinics WHERE id = (SELECT default_clinic_id FROM users WHERE id = ?)", [user.id]);
+  await db.run(
+    "INSERT INTO api_keys (id, clinic_id, name, key_prefix, key_hash, scopes_json, active, created_at) VALUES ('key_rev', ?, 'velha', 'pls_live_x', 'h_rev', '[]', 1, ?)",
+    [clinica.id, new Date(Date.now() - 60_000).toISOString()],
+  );
+  await forgot(email);
+  const token = await tokenDoEmail(email, "redefinir-senha");
+  assert.equal((await post("/api/auth/reset", { token, password: "senha-nova-123456" })).status, 200);
+  assert.equal((await db.one("SELECT active FROM api_keys WHERE id = 'key_rev'")).active, 0);
+});

@@ -5,6 +5,7 @@ import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { bloqueioEmailNaoVerificado } from "./contas.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
   const status = Number(err?.status) || 500;
@@ -142,6 +143,8 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 
   router.post("/team/members", async (req, res) => {
     if (!(await requireManager(req, res))) return;
+    const bloqueio = await bloqueioEmailNaoVerificado(db, req.clinic);
+    if (bloqueio) return res.status(bloqueio[0]).json(bloqueio[1]);
     try {
       const role = req.body?.role === "admin" ? "admin" : "atendente";
       // Mesma regra da tela de equipe: só o dono dá (ou tira) acesso de gestão.
