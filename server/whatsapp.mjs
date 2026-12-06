@@ -19,11 +19,15 @@ import { isProduction } from "./security.mjs";
 import { createStorage, isNotFound, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
+import { evolutionDoAmbiente, isEvolutionError, nomeDaInstancia } from "./wa/evolution-client.mjs";
+import { MANAGED, QR_VALIDADE_MS, hashDoToken, motivoDaQueda, novoToken, provedoresPermitidos, tokenConfere } from "./wa/evolution-managed.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data", "whatsapp");
 
 export const WA_PROVIDERS = {
+  // M5-T2: Evolution da plataforma; a clinica so le o QR (nenhum campo).
+  evolution_managed: { label: "WhatsApp por QR Code", official: false, banRisk: true, fields: [], managed: true },
   baileys: { label: "QR Code (WhatsApp Web)", official: false, banRisk: true, fields: [] },
   meta: {
     label: "API oficial da Meta",
@@ -142,8 +146,18 @@ async function gatewayFetch(url, init) {
  * `storage`: midia recebida do WhatsApp (M4-T4), na chave `clinics/<clinica>/whatsapp/wa_<id>.<ext>`.
  * `dataDir`: sessoes do Baileys (saem no M5) e leitura da midia gravada em disco antes do M4.
  */
-export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage() } = {}) {
+/**
+ * `evolution`: cliente da Evolution da plataforma (M5, provedor evolution_managed); padrao pelo
+ * ambiente (PULSO_EVOLUTION_URL/PULSO_EVOLUTION_API_KEY), null = sem WhatsApp gerenciado.
+ * `env`: de onde saem PULSO_SAAS e PULSO_WA_PROVIDERS (provedores que a clinica ve).
+ */
+export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage(), evolution = evolutionDoAmbiente(), env = process.env } = {}) {
   const sessions = new Map(); // clinicId -> estado do Baileys
+  /** Provedores que a clinica ve e pode ativar (M5-T2). */
+  const permitidos = () => provedoresPermitidos(Object.keys(WA_PROVIDERS), { env, temEvolution: Boolean(evolution) });
+  const conferirPermitido = (provider) => {
+    if (!permitidos().has(provider)) throw Object.assign(new Error("Esta forma de conexão não está disponível."), { status: 400, code: "PROVIDER_UNAVAILABLE" });
+  };
   let baileysLib = null;
   const hooks = { onInbound: [], onHumanReply: [] };
 
@@ -197,9 +211,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function getConnection(clinicId) {
     let row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     if (!row) {
+      // Provedor inicial: o QR do Baileys onde ele existe; no SaaS (M5), o WhatsApp gerenciado.
+      const ok = permitidos();
+      const inicial = ok.has("baileys") ? "baileys" : ok.has(MANAGED) ? MANAGED : [...ok][0] || "baileys";
       await db.run(
-        "INSERT INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, 'baileys', '', ?, ?) ON CONFLICT DO NOTHING",
-        [clinicId, "pwh_" + crypto.randomBytes(20).toString("hex"), new Date().toISOString()],
+        "INSERT INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, ?, '', ?, ?) ON CONFLICT DO NOTHING",
+        [clinicId, inicial, "pwh_" + crypto.randomBytes(20).toString("hex"), new Date().toISOString()],
       );
       row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     }
@@ -216,7 +233,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const conn = await getConnection(clinicId);
     const all = decryptJson(conn.config_enc, {});
     const providers = {};
+    const ok = permitidos();
     for (const [id, def] of Object.entries(WA_PROVIDERS)) {
+      if (!ok.has(id)) continue;
       const cfg = all[id] || {};
       providers[id] = {
         id,
@@ -233,12 +252,13 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         })),
       };
     }
-    return { activeProvider: conn.provider, providers };
+    return { activeProvider: conn.provider, providers, managedAvailable: ok.has(MANAGED) };
   }
 
   async function saveConfig(clinicId, provider, input = {}) {
     const def = WA_PROVIDERS[provider];
     if (!def) throw Object.assign(new Error("Provedor de WhatsApp desconhecido."), { status: 400 });
+    conferirPermitido(provider);
     // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.
     await db.tx(async (tx) => {
     await getConnection(clinicId);
@@ -284,6 +304,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
 
   async function setActiveProvider(clinicId, provider) {
     if (!WA_PROVIDERS[provider]) throw Object.assign(new Error("Provedor desconhecido."), { status: 400 });
+    conferirPermitido(provider);
     await getConnection(clinicId);
     await db.run("UPDATE wa_connections SET provider = ?, updated_at = ? WHERE clinic_id = ?", [
       provider,
@@ -325,6 +346,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     if (provider === "baileys") {
       return { provider, label: def.label, official: false, banRisk: true, ...baileysState(clinicId) };
     }
+    if (provider === MANAGED) return statusGerenciado(conn);
     const cfg = await getProviderConfig(clinicId, provider);
     const configured = def.fields.filter((f) => f.required).every((f) => Boolean(cfg[f.key]));
     return {
@@ -338,6 +360,185 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       lastError: configured ? null : "Preencha as credenciais e salve.",
       hasSavedSession: false,
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // WhatsApp gerenciado: Evolution da plataforma (M5-T2/T3)
+  // -------------------------------------------------------------------------
+
+  const agoraIso = () => new Date().toISOString();
+  const lerJson = (v) => {
+    try {
+      return v ? JSON.parse(v) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Status para a tela a partir de wa_connections.managed_* (o webhook e o /qr mantem). */
+  function statusGerenciado(conn) {
+    const def = WA_PROVIDERS[MANAGED];
+    const st = conn.managed_state || null;
+    const qrFresco = conn.managed_qr && conn.managed_qr_at && Date.now() - Date.parse(conn.managed_qr_at) < QR_VALIDADE_MS ? conn.managed_qr : null;
+    const status = st === "open" ? "connected" : qrFresco ? "qr" : st === "connecting" ? "connecting" : "disconnected";
+    return {
+      provider: MANAGED,
+      label: def.label,
+      official: false,
+      banRisk: true,
+      status,
+      qrDataUrl: status === "qr" ? qrFresco : null,
+      connectedUser: st === "open" ? lerJson(conn.managed_user) || { id: "", name: "WhatsApp conectado" } : null,
+      lastError: st === "open" ? null : conn.managed_error || (evolution ? null : "WhatsApp gerenciado não configurado na plataforma."),
+      hasSavedSession: st === "open",
+      updatedAt: conn.managed_state_at || null,
+    };
+  }
+
+  const semEvolution = () => Object.assign(new Error("O WhatsApp por QR Code não está disponível agora. Fale com o suporte."), { status: 503, code: "WA_MANAGED_UNAVAILABLE" });
+  const falhaEvolution = (err) => {
+    log.error?.(`[whatsapp] evolution: ${err?.message || err}`);
+    return Object.assign(new Error("Não foi possível falar com o WhatsApp agora. Tente de novo em instantes."), { status: 502, code: "WA_MANAGED_ERROR" });
+  };
+
+  async function gravarQr(clinicId, qrBase64) {
+    if (!qrBase64) return;
+    await db.run(
+      "UPDATE wa_connections SET managed_qr = ?, managed_qr_at = ?, managed_state = 'connecting', managed_state_at = ? WHERE clinic_id = ? AND COALESCE(managed_state, '') <> 'open'",
+      [qrBase64, agoraIso(), agoraIso(), clinicId],
+    );
+  }
+
+  async function gravarEstado(clinicId, state, { user = null, erro = null } = {}) {
+    const t = agoraIso();
+    if (state === "open") {
+      await db.run(
+        "UPDATE wa_connections SET managed_state = 'open', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, managed_user = COALESCE(?, managed_user) WHERE clinic_id = ?",
+        [t, user ? JSON.stringify(user) : null, clinicId],
+      );
+    } else if (state === "close") {
+      await db.run("UPDATE wa_connections SET managed_state = 'close', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_user = NULL, managed_error = ? WHERE clinic_id = ?", [t, erro, clinicId]);
+    } else {
+      await db.run("UPDATE wa_connections SET managed_state = 'connecting', managed_state_at = ?, managed_error = NULL WHERE clinic_id = ?", [t, clinicId]);
+    }
+  }
+
+  /**
+   * Conectar (M5-T2): token novo (o banco guarda so o hash), instancia `pulso_<clinica>` com o
+   * webhook do Pulso (ou so o webhook novo, se a instancia ja existe) e o primeiro QR.
+   * `webhookBase`: origem que a Evolution alcanca (PULSO_EVOLUTION_WEBHOOK_BASE, PULSO_PUBLIC_URL...).
+   */
+  async function connectManaged(clinicId, { webhookBase }) {
+    if (!evolution) throw semEvolution();
+    conferirPermitido(MANAGED);
+    await getConnection(clinicId);
+    const token = novoToken();
+    // Hash antes de falar com a Evolution: o primeiro evento da instancia ja confere.
+    await db.run(
+      "UPDATE wa_connections SET provider = ?, managed_token_hash = ?, managed_state = 'connecting', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, updated_at = ? WHERE clinic_id = ?",
+      [MANAGED, hashDoToken(token), agoraIso(), agoraIso(), clinicId],
+    );
+    const nome = nomeDaInstancia(clinicId);
+    const url = `${String(webhookBase || "").replace(/\/+$/, "")}/api/public/whatsapp/${encodeURIComponent(clinicId)}/webhook?token=${token}`;
+    try {
+      let qr = null;
+      try {
+        qr = (await evolution.createInstance(nome, url)).qrBase64;
+      } catch (err) {
+        if (!isEvolutionError(err, "EVOLUTION_CONFLICT")) throw err;
+        // Instancia ja existe (reconectar): troca o webhook (token novo) e pede o QR.
+        await evolution.setWebhook(nome, url);
+        const r = await evolution.connect(nome);
+        if (r.state === "open") await gravarEstado(clinicId, "open");
+        qr = r.qrBase64;
+      }
+      await gravarQr(clinicId, qr);
+    } catch (err) {
+      await db.run("UPDATE wa_connections SET managed_state = 'close', managed_error = ? WHERE clinic_id = ?", ["Não foi possível falar com o WhatsApp agora.", clinicId]);
+      throw falhaEvolution(err);
+    }
+    return statusGerenciado(await getConnection(clinicId));
+  }
+
+  /**
+   * QR e status para o polling da tela (GET /qr, a cada 3 s). Le do banco (o webhook mantem);
+   * se nao ha QR fresco e nao esta aberta, pergunta a Evolution (fora de tx) e grava.
+   */
+  async function qrManaged(clinicId) {
+    let conn = await getConnection(clinicId);
+    if (conn.provider !== MANAGED) return await getStatus(clinicId);
+    const fresco = conn.managed_qr_at && Date.now() - Date.parse(conn.managed_qr_at) < QR_VALIDADE_MS / 2;
+    if (evolution && conn.managed_token_hash && conn.managed_state !== "open" && conn.managed_state !== "close" && !fresco) {
+      const nome = nomeDaInstancia(clinicId);
+      try {
+        const st = await evolution.state(nome);
+        if (st === "open") await gravarEstado(clinicId, "open");
+        else {
+          const r = await evolution.connect(nome);
+          if (r.state === "open") await gravarEstado(clinicId, "open");
+          else await gravarQr(clinicId, r.qrBase64);
+        }
+      } catch (err) {
+        if (isEvolutionError(err, "EVOLUTION_NOT_FOUND")) await gravarEstado(clinicId, "close", { erro: "A conexão não existe mais. Clique em Conectar." });
+        else log.error?.(`[whatsapp] evolution qr: ${err?.message || err}`);
+      }
+      conn = await getConnection(clinicId);
+    }
+    return statusGerenciado(conn);
+  }
+
+  /** Desconectar: logout na Evolution (`wipe`: apaga a instancia e o token). */
+  async function disconnectManaged(clinicId, { wipe = false } = {}) {
+    if (evolution) {
+      const nome = nomeDaInstancia(clinicId);
+      try {
+        await evolution.logout(nome);
+      } catch (err) {
+        // Instancia que nao existe ou ja desconectada: nada a desfazer.
+        if (!isEvolutionError(err, "EVOLUTION_NOT_FOUND") && !isEvolutionError(err, "EVOLUTION_HTTP")) throw falhaEvolution(err);
+      }
+      if (wipe) await evolution.remove(nome).catch((err) => log.error?.(`[whatsapp] evolution remove: ${err?.message || err}`));
+    }
+    await gravarEstado(clinicId, "close");
+    if (wipe) await db.run("UPDATE wa_connections SET managed_token_hash = NULL WHERE clinic_id = ?", [clinicId]);
+    return statusGerenciado(await getConnection(clinicId));
+  }
+
+  /** CONNECTION_UPDATE / QRCODE_UPDATED (pelo job wa.inbound, na ordem de chegada). */
+  async function aplicarEventoEvolution(clinicId, ev) {
+    if (ev?.tipo === "qr") return await gravarQr(clinicId, ev.base64);
+    if (ev?.tipo === "conexao") return await gravarEstado(clinicId, ev.state, { user: ev.user, erro: ev.state === "close" ? motivoDaQueda(ev.statusReason) : null });
+    return undefined;
+  }
+
+  /**
+   * Midia em base64 do MESSAGES_UPSERT (webhook com base64) -> storage, antes de enfileirar (o
+   * payload do job fica pequeno). Devolve a mensagem sem o base64, com meta.media, como a do
+   * Baileys. Storage fora: a mensagem entra sem midia, com o aviso (nao se perde).
+   */
+  async function prepararMidiaEvolution(clinicId, m) {
+    const { midia, ts, ...resto } = m;
+    const sentAt = instanteDoProvedor(ts);
+    const msg = { ...resto, ...(sentAt ? { sentAt } : {}) };
+    if (!midia) return msg;
+    const legenda = midia.caption || "";
+    const rotulo = midia.kind === "audio" ? "🎤 Áudio" : midia.kind === "image" ? legenda || "📷 Imagem" : legenda || `📄 ${midia.fileName || "Documento"}`;
+    if (!midia.base64) return { ...msg, text: `📎 ${midia.kind === "audio" ? "Áudio" : midia.kind === "image" ? "Imagem" : "Documento"} recebido (veja no celular)` };
+    const buf = Buffer.from(midia.base64, "base64");
+    if (!buf.length || buf.length > MAX_MEDIA_BYTES) return { ...msg, text: `📎 ${midia.fileName || "Arquivo"}: grande demais, veja no celular` };
+    const ext = MEDIA_EXT[midia.mimetype] || "bin";
+    const idArquivo = String(m.waId || crypto.randomBytes(8).toString("hex")).replace(/[^\w-]/g, "").slice(0, 80) || crypto.randomBytes(8).toString("hex");
+    const file = `wa_${idArquivo}.${ext}`;
+    const key = storageKey(clinicId, "whatsapp", file);
+    try {
+      await storage.put(key, buf, { contentType: MEDIA_EXT[midia.mimetype] ? midia.mimetype : "application/octet-stream" });
+    } catch (err) {
+      log.error?.(`[whatsapp] storage falhou ao gravar ${key}: ${err?.message || err}`);
+      return { ...msg, text: "📎 Mídia recebida (não foi possível guardar)" };
+    }
+    await guardarUpload(db, key, log);
+    const media = { kind: midia.kind, file, mimetype: midia.mimetype, ...(midia.kind === "image" ? { caption: legenda } : {}), ...(midia.kind === "document" ? { fileName: midia.fileName || "" } : {}) };
+    return { ...msg, text: rotulo, meta: { media } };
   }
 
   // -------------------------------------------------------------------------
@@ -520,6 +721,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const cfg = await getProviderConfig(clinicId, provider);
 
     try {
+      if (provider === MANAGED) {
+        if (!evolution) return { sent: false, reason: "WhatsApp gerenciado não configurado na plataforma." };
+        const r = await evolution.sendText(nomeDaInstancia(clinicId), digits, text, typing ? { delay: Math.min(TYPING_MAX_MS, 500 + text.length * TYPING_MS_PER_CHAR) } : {});
+        return { sent: true, waId: r.waId };
+      }
       if (provider === "baileys") {
         const s = sessions.get(clinicId);
         if (!s?.sock || s.status !== "connected") {
@@ -903,6 +1109,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function checkWebhookAuth(clinicId, req) {
     const conn = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     if (!conn) return { ok: false };
+    // Instancia gerenciada (M5): token da clinica conferido pelo hash, em tempo constante.
+    const tokenRecebido = String(req.query?.token || req.headers["x-pulso-token"] || "");
+    if (conn.managed_token_hash && tokenRecebido && tokenConfere(tokenRecebido, conn.managed_token_hash)) return { ok: true, conn, managed: true };
     const meta = await getProviderConfig(clinicId, "meta");
     const sig = String(req.headers["x-hub-signature-256"] || "");
     if (meta.appSecret && sig && req.rawBody) {
@@ -930,6 +1139,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function processInbound(clinicId, messages = [], { esperarGanchos = true, refazerGanchos = false } = {}) {
     let count = 0;
     for (const m of messages) {
+      // Resposta que a equipe mandou pelo celular (Evolution, fromMe): entra como saida.
+      if (m?.doCelular) {
+        await recordOutgoingFromPhone(clinicId, { phone: m.phone, text: m.text, waId: m.waId });
+        continue;
+      }
       const r = await handleInbound(clinicId, m, { esperarGanchos, refazerGanchos });
       if (r && !r.duplicate) count += 1;
     }
@@ -961,6 +1175,13 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     readIncomingMedia, // exposto para o teste da midia no storage (M4-T4)
     checkWebhookAuth,
     verifyMetaChallenge,
+    // M5: WhatsApp gerenciado (Evolution da plataforma)
+    provedoresPermitidos: permitidos,
+    connectManaged,
+    qrManaged,
+    disconnectManaged,
+    aplicarEventoEvolution,
+    prepararMidiaEvolution,
     parseWebhookMessages,
     processInbound,
     ingestWebhook,

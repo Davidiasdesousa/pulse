@@ -35,6 +35,8 @@ import { hashPassword } from "../server/db.mjs";
 import { storageKey } from "../server/storage/index.mjs";
 import { closeSusDatabase } from "../server/datasus.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
+import { criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8"));
@@ -271,6 +273,8 @@ const CORPO_POR_ROTA = {
   "POST /api/admin/whatsapp/conversations/:id/ai": { paused: true },
   "POST /api/admin/anexos": { file: { name: "laudo.pdf", mime: "application/pdf", dataBase64: () => PDF("anexo de teste").toString("base64") } },
   "POST /api/admin/sus/sync": { source: "local" },
+  // M5-T2: WhatsApp gerenciado contra a Evolution falsa (sem rede; nao le id).
+  "POST /api/admin/whatsapp/connect": { provider: "evolution_managed" },
   "POST /api/admin/exames/:id/chegou": { file: { name: "resultado.pdf", mime: "application/pdf", dataBase64: () => PDF("resultado de teste").toString("base64") } },
 };
 /** Recurso do caminho nas escritas de A, quando o padrao nao serve (ex.: so rascunho aceita PUT). */
@@ -613,10 +617,15 @@ const resultado = {
   camposPorRota: new Map(), // rota -> campos de id que a passada 5 mandou
 };
 
+/** Evolution falsa (M5): o POST /whatsapp/connect do gerenciado chega ao handler sem rede. */
+let evolucaoFalsa;
+
 before(async () => {
   await carregarHelpers();
   db = await dbDeTeste();
-  const created = await createApp({ db, autoSeed: false, silent: true, whatsappDir, examesDir, midiaDir, storageDir, datasusDir, susDbPath });
+  evolucaoFalsa = await criarEvolutionFalsa();
+  const evolution = createEvolutionClient({ baseUrl: evolucaoFalsa.url, apiKey: evolucaoFalsa.apiKey });
+  const created = await createApp({ db, autoSeed: false, silent: true, whatsappDir, examesDir, midiaDir, storageDir, datasusDir, susDbPath, evolution });
   db = created.db;
   app = created.app;
   storage = created.storage;
@@ -676,6 +685,7 @@ before(async () => {
 });
 
 after(async () => {
+  await evolucaoFalsa?.fechar();
   if (server) await new Promise((r) => server.close(r));
   try {
     await db.close();

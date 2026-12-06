@@ -1,0 +1,193 @@
+// M5-T2..T4: WhatsApp gerenciado (provedor evolution_managed) contra a Evolution falsa
+// (test/helpers/evolution-falso.mjs): conectar cria a instância pulso_<clínica> com o webhook e o
+// token da clínica (o banco guarda só o hash), QR pelo polling, eventos do webhook pela fila,
+// desconectar, provedores por ambiente; entrada normalizada; envio pela fila wa.send.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.mjs";
+import { QUEUES } from "../server/jobs/boss.mjs";
+import { createWhatsAppService } from "../server/whatsapp.mjs";
+import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
+import { createLocalStorage } from "../server/storage/index.mjs";
+import { QR_FALSO, criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-gerenciado-"));
+process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
+process.env.PULSO_SETUP_TOKEN = "token-de-teste";
+// M5-T4: intervalo entre envios da mesma instância encurtado para o teste.
+process.env.PULSO_WA_SEND_INTERVAL_MS = "250";
+
+const CLI = "cli_ger";
+const INSTANCIA = `pulso_${CLI}`;
+let banco;
+let evo;
+let app;
+let server;
+let base;
+let cookie;
+
+before(async () => {
+  evo = await criarEvolutionFalsa();
+  banco = await criarBancoDeTeste();
+  app = await createApp({
+    databaseUrl: banco.url,
+    autoSeed: false,
+    silent: true,
+    whatsappDir: tmpDir,
+    storageDir: path.join(tmpDir, "storage"),
+    evolution: createEvolutionClient({ baseUrl: evo.url, apiKey: evo.apiKey }),
+    jobsOptions: { pollingIntervalSeconds: 0.5 },
+  });
+  server = app.app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  // A Evolution chama o webhook neste endereço.
+  process.env.PULSO_EVOLUTION_WEBHOOK_BASE = base;
+  const res = await fetch(`${base}/api/auth/setup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ setupToken: "token-de-teste", name: "Dona", email: "dona@teste.com", password: "senha-bem-forte-123" }),
+  });
+  assert.equal(res.status, 201);
+  cookie = res.headers.get("set-cookie").split(";")[0];
+  const { user } = await res.json();
+  const now = new Date().toISOString();
+  await app.db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, 'Clinica Gerenciada', 'geral', ?, ?)", [CLI, CLI, now, now]);
+  await app.db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [user.id, CLI, now]);
+});
+
+after(async () => {
+  delete process.env.PULSO_EVOLUTION_WEBHOOK_BASE;
+  if (server) await new Promise((r) => server.close(r));
+  try { await app?.db.close(); } catch {}
+  await evo?.fechar();
+  await banco?.apagar().catch(() => {});
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const api = (rota, metodo = "GET", corpo) =>
+  fetch(`${base}/api/admin/whatsapp${rota}`, {
+    method: metodo,
+    headers: { "Content-Type": "application/json", Cookie: cookie, "X-Clinic-Id": CLI },
+    ...(corpo ? { body: JSON.stringify(corpo) } : {}),
+  });
+const conexao = () => app.db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [CLI]);
+const tokenDoWebhook = () => new URL(evo.instancias.get(INSTANCIA).webhook).searchParams.get("token");
+const sha = (t) => crypto.createHash("sha256").update(t).digest("hex");
+const drenar = () => app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 30_000 });
+
+test("M5-T2: conectar cria pulso_<clínica> com o webhook e o token da clínica; o banco guarda só o hash", async () => {
+  const r = await api("/connect", "POST", { provider: "evolution_managed" });
+  assert.equal(r.status, 200);
+  const st = await r.json();
+  assert.equal(st.provider, "evolution_managed");
+  assert.equal(st.status, "qr");
+  assert.equal(st.qrDataUrl, QR_FALSO);
+  const i = evo.instancias.get(INSTANCIA);
+  assert.ok(i, "instância criada na Evolution");
+  const url = new URL(i.webhook);
+  assert.equal(`${url.origin}${url.pathname}`, `${base}/api/public/whatsapp/${CLI}/webhook`);
+  const token = url.searchParams.get("token");
+  assert.match(token, /^pevo_[\w-]{32}$/);
+  const c = await conexao();
+  assert.equal(c.provider, "evolution_managed");
+  assert.equal(c.managed_token_hash, sha(token));
+  assert.ok(!JSON.stringify(c).includes(token), "o token em si não fica no banco");
+  assert.deepEqual(evo.chamadas.find((x) => x.path === "/instance/create").body.webhook.events, ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"]);
+});
+
+test("M5-T2/T3: QR pelo polling; QRCODE_UPDATED e CONNECTION_UPDATE pelo webhook mudam o status", async () => {
+  const qr1 = await (await api("/qr")).json();
+  assert.equal(qr1.status, "qr");
+  // Evento real da v2 (test/fixtures/evolution/qrcode-updated.json) com o QR novo.
+  const novo = "data:image/png;base64,QRNOVO";
+  assert.equal((await evo.emitir(INSTANCIA, "qrcode.updated", { qrcode: { instance: INSTANCIA, pairingCode: null, code: "2@x", base64: novo } })).status, 200);
+  await drenar();
+  assert.equal((await (await api("/qr")).json()).qrDataUrl, novo);
+  // A pessoa leu o QR: connection.update open.
+  evo.abrir(INSTANCIA);
+  await evo.emitir(INSTANCIA, "connection.update", { instance: INSTANCIA, wuid: "5511977776666@s.whatsapp.net", profileName: "Clínica", state: "open", statusReason: 200 });
+  await drenar();
+  const aberto = await (await api("/qr")).json();
+  assert.equal(aberto.status, "connected");
+  assert.equal(aberto.qrDataUrl, null);
+  assert.deepEqual(aberto.connectedUser, { id: "5511977776666@s.whatsapp.net", name: "Clínica" });
+  assert.equal((await (await api("/status")).json()).status, "connected");
+  // QR atrasado depois de aberta não volta a tela para o QR.
+  await evo.emitir(INSTANCIA, "qrcode.updated", { qrcode: { instance: INSTANCIA, base64: "data:image/png;base64,VELHO" } });
+  await drenar();
+  assert.equal((await (await api("/qr")).json()).status, "connected");
+});
+
+test("M5-T2: sem webhook (Evolution não alcança o Pulso), o /qr pergunta à Evolution", async () => {
+  await app.db.run("UPDATE wa_connections SET managed_state = 'connecting', managed_qr = NULL, managed_qr_at = NULL WHERE clinic_id = ?", [CLI]);
+  evo.instancias.get(INSTANCIA).state = "connecting";
+  const r = await (await api("/qr")).json();
+  assert.equal(r.status, "qr");
+  assert.equal(r.qrDataUrl, QR_FALSO);
+  evo.abrir(INSTANCIA);
+  await app.db.run("UPDATE wa_connections SET managed_qr_at = ? WHERE clinic_id = ?", [new Date(Date.now() - 60_000).toISOString(), CLI]);
+  assert.equal((await (await api("/qr")).json()).status, "connected");
+});
+
+test("M5-T2: webhook só com o token da clínica; token velho para de valer ao reconectar; outra instância é ignorada", async () => {
+  const hook = `${base}/api/public/whatsapp/${CLI}/webhook`;
+  const ev = { event: "connection.update", instance: INSTANCIA, data: { instance: INSTANCIA, state: "close", statusReason: 401 } };
+  const postar = (q, corpo = ev) => fetch(`${hook}${q}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+  assert.equal((await postar("")).status, 401);
+  assert.equal((await postar("?token=pevo_errado")).status, 401);
+  const velho = tokenDoWebhook();
+  // Reconectar: a instância já existe, só troca o webhook (token novo).
+  const r = await api("/connect", "POST", {});
+  assert.equal(r.status, 200);
+  assert.equal(evo.chamadas.filter((x) => x.path === `/webhook/set/${INSTANCIA}`).length, 1);
+  const novo = tokenDoWebhook();
+  assert.notEqual(novo, velho);
+  assert.equal((await postar(`?token=${velho}`)).status, 401, "token velho não vale mais");
+  // Evento de outra instância com o token desta clínica: ignorado.
+  const outra = await postar(`?token=${novo}`, { ...ev, instance: "pulso_outra" });
+  assert.deepEqual(await outra.json(), { ok: true, queued: 0 });
+  assert.deepEqual(await (await postar(`?token=${novo}`)).json(), { ok: true, queued: 1 });
+  await drenar();
+  const st = await (await api("/qr")).json();
+  assert.equal(st.status, "disconnected");
+  assert.match(st.lastError, /desconectada no celular/);
+});
+
+test("M5-T2: desconectar faz logout na Evolution; com wipe apaga a instância e o token", async () => {
+  await api("/connect", "POST", {});
+  evo.abrir(INSTANCIA);
+  const r = await api("/disconnect", "POST", { wipe: false });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "disconnected");
+  assert.equal(evo.instancias.get(INSTANCIA).state, "close");
+  const w = await api("/disconnect", "POST", { wipe: true });
+  assert.equal(w.status, 200);
+  assert.equal(evo.instancias.has(INSTANCIA), false);
+  assert.equal((await conexao()).managed_token_hash, null);
+  // Conectar de novo cria outra instância.
+  assert.equal((await api("/connect", "POST", {})).status, 200);
+  assert.ok(evo.instancias.has(INSTANCIA));
+});
+
+test("M5-T2: provedores por ambiente (PULSO_SAAS=1: evolution_managed e meta; sem Evolution, o gerenciado some)", async () => {
+  const storage = createLocalStorage({ dir: path.join(tmpDir, "s2") });
+  const cliente = createEvolutionClient({ baseUrl: evo.url, apiKey: evo.apiKey });
+  const saas = createWhatsAppService(app.db, { log: {}, storage, evolution: cliente, env: { PULSO_SAAS: "1" } });
+  const cfg = await saas.getPublicConfig(CLI);
+  assert.deepEqual(Object.keys(cfg.providers).sort(), ["evolution_managed", "meta"]);
+  assert.deepEqual(cfg.providers.evolution_managed.fields, [], "a clínica não preenche nada");
+  await assert.rejects(saas.setActiveProvider(CLI, "baileys"), (e) => e.status === 400 && e.code === "PROVIDER_UNAVAILABLE");
+  const lista = createWhatsAppService(app.db, { log: {}, storage, evolution: cliente, env: { PULSO_WA_PROVIDERS: "evolution_managed" } });
+  assert.deepEqual(Object.keys((await lista.getPublicConfig(CLI)).providers), ["evolution_managed"]);
+  const semEvo = createWhatsAppService(app.db, { log: {}, storage, evolution: null, env: {} });
+  const cfg2 = await semEvo.getPublicConfig(CLI);
+  assert.ok(!("evolution_managed" in cfg2.providers));
+  assert.ok("baileys" in cfg2.providers);
+  await assert.rejects(semEvo.connectManaged(CLI, { webhookBase: base }), (e) => e.status === 503);
+});

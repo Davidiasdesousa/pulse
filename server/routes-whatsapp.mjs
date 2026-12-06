@@ -7,6 +7,9 @@ import { audit, origemDoPainel } from "./security.mjs";
 import { MEDIA_FILE_RE, parseWebhookMessages } from "./whatsapp.mjs";
 import { pipeToResponse } from "./storage/index.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
+import { assertLimit } from "./billing/limits-stub.mjs"; // [trilha A] M5-T2: trocar pelo da trilha B (M7-T3) na integração
+import { MANAGED, parseEvolutionEvent, tokenConfere } from "./wa/evolution-managed.mjs";
+import { nomeDaInstancia } from "./wa/evolution-client.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
   const status = Number(err?.status) || 500;
@@ -75,6 +78,8 @@ function formatMessage(m) {
 }
 
 const baseOrigin = (req) => origemDoPainel(req);
+/** Origem que a Evolution usa para chamar o webhook (M5): env explicita, ou a do painel. */
+const webhookBase = (req) => String(process.env.PULSO_EVOLUTION_WEBHOOK_BASE || "").trim() || baseOrigin(req);
 
 /** /api/admin/whatsapp — Conversas e Conexoes da clinica ativa. */
 const CONTACT_SELECT = `
@@ -323,20 +328,62 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     }
   });
 
+  /**
+   * Conectar. M5-T2: com o WhatsApp gerenciado (Evolution da plataforma) cria a instancia
+   * `pulso_<clinica>` com o webhook e o token da clinica e devolve o primeiro QR; a tela acompanha
+   * por GET /qr. Vai para o gerenciado quando pedido (`provider`), quando ja e o ativo ou quando o
+   * QR do Baileys nao esta disponivel (SaaS). Senao, o Baileys de antes.
+   */
   router.post("/connect", async (req, res) => {
     if (!(await requireManager(req, res))) return;
-    await wa.setActiveProvider(req.clinic.id, "baileys");
-    await wa.connect(req.clinic.id);
-    await audit(db, req, "whatsapp.connect");
-    res.json(await wa.getStatus(req.clinic.id));
+    try {
+      const pedido = String(req.body?.provider || "");
+      const permitidos = wa.provedoresPermitidos();
+      const ativo = (await wa.getConnection(req.clinic.id)).provider;
+      const gerenciado = pedido ? pedido === MANAGED : ativo === MANAGED || (!permitidos.has("baileys") && permitidos.has(MANAGED));
+      if (gerenciado) {
+        // Limite de números do plano (M7-T3, trilha B): antes de criar a instância.
+        await assertLimit(req.clinic.account_id ?? null, "whatsapp_numbers");
+        const out = await wa.connectManaged(req.clinic.id, { webhookBase: webhookBase(req) });
+        await audit(db, req, "whatsapp.connect", { meta: { provider: MANAGED } });
+        return res.json(out);
+      }
+      if (!permitidos.has("baileys")) return res.status(400).json({ error: "Esta forma de conexão não está disponível.", code: "PROVIDER_UNAVAILABLE" });
+      await wa.setActiveProvider(req.clinic.id, "baileys");
+      await wa.connect(req.clinic.id);
+      await audit(db, req, "whatsapp.connect");
+      return res.json(await wa.getStatus(req.clinic.id));
+    } catch (err) {
+      return sendError(res, err, "Não foi possível conectar.");
+    }
+  });
+
+  // M5-T2: QR e status do WhatsApp gerenciado (a tela consulta a cada 3 s). Só a gestão: o QR
+  // liga o número da clínica a um celular.
+  router.get("/qr", async (req, res) => {
+    if (!(await requireManager(req, res))) return;
+    try {
+      return res.json(await wa.qrManaged(req.clinic.id));
+    } catch (err) {
+      return sendError(res, err);
+    }
   });
 
   router.post("/disconnect", async (req, res) => {
     if (!(await requireManager(req, res))) return;
     const wipe = Boolean(req.body?.wipe);
-    await wa.disconnect(req.clinic.id, { wipe });
-    await audit(db, req, "whatsapp.disconnect", { meta: { wipe } });
-    res.json(await wa.getStatus(req.clinic.id));
+    try {
+      if ((await wa.getConnection(req.clinic.id)).provider === MANAGED) {
+        const out = await wa.disconnectManaged(req.clinic.id, { wipe });
+        await audit(db, req, "whatsapp.disconnect", { meta: { wipe, provider: MANAGED } });
+        return res.json(out);
+      }
+      await wa.disconnect(req.clinic.id, { wipe });
+      await audit(db, req, "whatsapp.disconnect", { meta: { wipe } });
+      return res.json(await wa.getStatus(req.clinic.id));
+    } catch (err) {
+      return sendError(res, err, "Não foi possível desconectar.");
+    }
   });
 
   router.post("/webhook-token/rotate", async (req, res) => {
@@ -759,30 +806,59 @@ export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
     return res.status(200).type("text/plain").send(challenge);
   });
 
+  // Um job por contato, no grupo do contato: a ordem vale por conversa e uma conversa lenta
+  // nao segura as outras. O grupo usa os 8 ultimos digitos, como a busca do contato.
+  async function enfileirarPorContato(clinicId, messages) {
+    const porContato = new Map();
+    for (const m of messages) {
+      const fone = String(m.phone || "").replace(/\D/g, "").slice(-8);
+      if (!porContato.has(fone)) porContato.set(fone, []);
+      porContato.get(fone).push(m);
+    }
+    for (const [fone, lista] of porContato) {
+      await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, messages: lista }, { group: { id: `${clinicId}:${fone}` } });
+    }
+  }
+
+  /**
+   * Evento da instancia gerenciada (M5-T3): MESSAGES_UPSERT vira mensagens (midia em base64 vai
+   * para o storage aqui, fora de tx, e o job leva so a chave); CONNECTION_UPDATE e QRCODE_UPDATED
+   * vao para wa_connections pelo mesmo job `wa.inbound`, no grupo da conexao (na ordem).
+   */
+  async function webhookGerenciado(clinicId, body, res) {
+    const ev = parseEvolutionEvent(body);
+    // Evento de outra instancia com o token desta clinica: ignora (nao mistura clinicas).
+    if (!ev || (body.instance && body.instance !== nomeDaInstancia(clinicId))) return res.json({ ok: true, queued: 0 });
+    if (ev.tipo === "mensagens") {
+      const messages = [];
+      for (const m of ev.messages) messages.push(await wa.prepararMidiaEvolution(clinicId, m));
+      if (!jobs) return res.json({ ok: true, received: await wa.processInbound(clinicId, messages, { esperarGanchos: false }) });
+      await enfileirarPorContato(clinicId, messages);
+      return res.json({ ok: true, queued: messages.length });
+    }
+    if (!jobs) {
+      await wa.aplicarEventoEvolution(clinicId, ev);
+      return res.json({ ok: true, received: 1 });
+    }
+    await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, evento: ev }, { group: { id: `${clinicId}:conexao` } });
+    return res.json({ ok: true, queued: 1 });
+  }
+
   router.post("/:clinicId/webhook", async (req, res) => {
     const clinicId = String(req.params.clinicId || "");
-    const { ok } = await wa.checkWebhookAuth(clinicId, req);
-    if (!ok) {
+    const auth = await wa.checkWebhookAuth(clinicId, req);
+    if (!auth.ok) {
       return res.status(401).json({ error: "Webhook sem token válido. Use a URL mostrada em Conexões." });
     }
     try {
+      if (auth.managed && typeof req.body?.event === "string") return await webhookGerenciado(clinicId, req.body, res);
       if (!jobs) {
         const received = await wa.ingestWebhook(clinicId, req.body || {});
         return res.json({ ok: true, received });
       }
-      const messages = parseWebhookMessages(req.body || {});
       // Evento sem mensagem de paciente (status, presenca, grupo): nem entra na fila.
-      // Um job por contato, no grupo do contato: a ordem vale por conversa e uma conversa lenta
-      // nao segura as outras. O grupo usa os 8 ultimos digitos, como a busca do contato.
-      const porContato = new Map();
-      for (const m of messages) {
-        const fone = String(m.phone || "").replace(/\D/g, "").slice(-8);
-        if (!porContato.has(fone)) porContato.set(fone, []);
-        porContato.get(fone).push(m);
-      }
-      for (const [fone, lista] of porContato) {
-        await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, messages: lista }, { group: { id: `${clinicId}:${fone}` } });
-      }
+      const messages = parseWebhookMessages(req.body || {});
+      await enfileirarPorContato(clinicId, messages);
       return res.json({ ok: true, queued: messages.length });
     } catch (err) {
       return res.status(500).json({ error: "Erro ao processar webhook." });
@@ -790,4 +866,30 @@ export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
   });
 
   return router;
+}
+
+/**
+ * Corpo grande so para a instancia gerenciada (M5-T3): a Evolution manda a midia em base64 no
+ * webhook (ate 25 MB de arquivo). Antes do parser global (2 MB), e so depois de conferir o token
+ * da clinica (hash, tempo constante): sem token valido, o limite continua o de sempre.
+ *
+ * @param {import("./data/types.mjs").Db} db
+ */
+export function createWhatsAppWebhookBodyParser(db) {
+  const grande = express.json({
+    limit: "40mb",
+    verify: (req, _res, buf) => {
+      /** @type {any} */ (req).rawBody = buf;
+    },
+  });
+  return async (req, res, next) => {
+    const m = /^\/([^/]+)\/webhook$/.exec(req.path);
+    const token = String(req.query?.token || "");
+    if (req.method !== "POST" || !m || !token) return next();
+    try {
+      const conn = await db.one("SELECT managed_token_hash FROM wa_connections WHERE clinic_id = ?", [decodeURIComponent(m[1])]);
+      if (conn?.managed_token_hash && tokenConfere(token, conn.managed_token_hash)) return grande(req, res, next);
+    } catch {}
+    return next();
+  };
 }

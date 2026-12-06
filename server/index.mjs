@@ -14,7 +14,7 @@ import { createAdminRouter } from "./routes-admin.mjs";
 import { createGrowthAdminRouter, createPublicApiV1Router } from "./routes-growth.mjs";
 import { createPublicRouter } from "./routes-public.mjs";
 import { createSusAdminRouter } from "./routes-sus.mjs";
-import { createWhatsAppAdminRouter, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
+import { createWhatsAppAdminRouter, createWhatsAppWebhookBodyParser, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
 import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
@@ -95,6 +95,8 @@ export async function createApp({
   // servem para ler (e apagar) arquivo antigo que ficou em disco antes do M4.
   storage: providedStorage = null,
   storageDir = undefined,
+  // [trilha A] cliente da Evolution da plataforma (M5); padrao pelo ambiente (PULSO_EVOLUTION_URL).
+  evolution = undefined,
 } = {}) {
   const log = silent ? {} : console;
   if (dbPath !== undefined) {
@@ -154,7 +156,7 @@ export async function createApp({
     }
     await backfillClinicMembers(db);
     await hardenInstallation(db, { log });
-    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage }); // [trilha A] midia no storage (M4)
+    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage, ...(evolution !== undefined ? { evolution } : {}) }); // [trilha A] midia no storage (M4), Evolution (M5)
     ai = createAiService(db, wa, { log, jobs });
     team = createAtendimentoService(db, wa, { ai });
     registrarHandlers(jobs, { db, wa, ai, storage, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
@@ -188,6 +190,9 @@ export async function createApp({
   app.use("/api/admin/exames", express.json({ limit: "12mb" }));
   app.use("/api/admin/anexos", express.json({ limit: "12mb" }));
   app.use("/api/admin/midia", express.json({ limit: "8mb" }));
+
+  // [trilha A] M5-T3: webhook da instancia gerenciada (midia em base64) com corpo maior, so com token valido.
+  app.use("/api/public/whatsapp", createWhatsAppWebhookBodyParser(db));
 
   // So JSON: sem parser de formulario, um <form> de outro site nao consegue postar na API.
   app.use(

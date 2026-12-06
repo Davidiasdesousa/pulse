@@ -1,8 +1,6 @@
 {
   "_leia": "Allowlist da suite de isolamento (test/isolation.test.mjs, M2-T6). Toda entrada precisa de motivo. foraDaCobertura: rota cujo handler a suite nao chama (so a passada 1, negada no middleware). validacaoAntesDeLer: rota que, com ids de B no caminho, responde 400 por validacao antes de ler dado. parametrosGlobais: parametro de caminho que nao e dado de clinica (valor usado na chamada). semCorpoCruzado: rota fora da passada 5 por efeito externo; roda uma vez com o corpo indicado, que para na validacao do handler.",
-  "foraDaCobertura": {
-    "POST /api/admin/whatsapp/connect": "abre a sessao do WhatsApp (Baileys, rede) sem validar nada antes; nao le id. So a passada 1 (403 no middleware)"
-  },
+  "foraDaCobertura": {},
   "validacaoAntesDeLer": {},
   "parametrosGlobais": {
     "codigo": {

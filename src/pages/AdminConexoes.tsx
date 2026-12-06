@@ -27,15 +27,19 @@ import {
   type WaStatus,
 } from "../lib/api";
 import { navigate } from "../lib/router";
+import { PROVEDOR_GERENCIADO, whatsappGerenciado } from "../lib/whatsapp-gerenciado";
 import { AiAssistantPanel } from "../components/AiAssistantPanel";
 import { AcessosPanel } from "../components/AcessosPanel";
 import { TeamPanel } from "../components/TeamPanel";
 import "../styles/whatsapp.css";
 import "../styles/configuracoes.css";
 
-const PROVIDER_ORDER: WaProviderId[] = ["baileys", "meta", "evolution", "zapi", "uazapi", "waha"];
+// M5-T2: "evolution_managed" (WhatsApp gerenciado pela plataforma) vem primeiro quando existe.
+type ProvedorId = WaProviderId | typeof PROVEDOR_GERENCIADO;
+const PROVIDER_ORDER: ProvedorId[] = [PROVEDOR_GERENCIADO, "baileys", "meta", "evolution", "zapi", "uazapi", "waha"];
 
-const PROVIDER_HINT: Record<WaProviderId, string> = {
+const PROVIDER_HINT: Record<ProvedorId, string> = {
+  evolution_managed: "Lê o QR com o celular da clínica. A conexão fica no servidor do sistema: nada para instalar ou configurar.",
   baileys: "Lê o QR com o celular da clínica, como no WhatsApp Web. Grátis, mas não é oficial.",
   meta: "Número verificado na Meta. O jeito certo para volume alto e para não correr risco de bloqueio.",
   evolution: "Servidor Evolution API que você já tem rodando.",
@@ -94,11 +98,13 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
   const clinicId = context.clinic?.id;
   const [status, setStatus] = useState<WaStatus | null>(null);
   const [config, setConfig] = useState<WaConfig | null>(null);
-  const [selected, setSelected] = useState<WaProviderId>("baileys");
+  const [selected, setSelected] = useState<ProvedorId>("baileys");
   const [form, setForm] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const pollRef = useRef<number | null>(null);
+  // Provedores que o servidor liberou para esta clínica (o gerenciado não está no tipo de api.ts).
+  const provedores = (config?.providers ?? {}) as Partial<Record<ProvedorId, WaConfig["providers"][WaProviderId]>>;
   const [aberto, setAberto] = useState<Set<BlocoId>>(() => new Set(fromHash() ? [fromHash()!] : []));
   const toggle = useCallback((id: BlocoId, open: boolean) => {
     setAberto((prev) => {
@@ -120,7 +126,10 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
       const [st, cfg] = await Promise.all([api.whatsapp.status(), api.whatsapp.getConfig()]);
       setStatus(st);
       setConfig(cfg);
-      setSelected(cfg.activeProvider);
+      // Provedor ativo que não está liberado (ex.: Baileys no SaaS): mostra o primeiro liberado.
+      const liberados = cfg.providers as Partial<Record<ProvedorId, unknown>>;
+      const ativo = cfg.activeProvider as ProvedorId;
+      setSelected(liberados[ativo] ? ativo : PROVIDER_ORDER.find((id) => liberados[id]) ?? ativo);
     } catch (err) {
       flash("err", err instanceof ApiError ? err.message : "Não foi possível carregar as conexões.");
     }
@@ -130,15 +139,16 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
     void load();
   }, [load, clinicId]);
 
-  // Enquanto o QR estiver na tela, acompanha o status a cada 2 s.
+  // Enquanto o QR estiver na tela, acompanha o status (Baileys a cada 2 s; gerenciado a cada 3 s pelo /qr).
   useEffect(() => {
-    const waiting = status?.provider === "baileys" && (status.status === "qr" || status.status === "connecting");
+    const gerenciado = (status?.provider as string) === PROVEDOR_GERENCIADO;
+    const waiting = (status?.provider === "baileys" || gerenciado) && (status?.status === "qr" || status?.status === "connecting");
     if (!waiting) return;
     pollRef.current = window.setInterval(async () => {
       try {
-        setStatus(await api.whatsapp.status());
+        setStatus((gerenciado ? await whatsappGerenciado.qr() : await api.whatsapp.status()) as WaStatus);
       } catch {}
-    }, 2000);
+    }, gerenciado ? 3000 : 2000);
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
     };
@@ -146,7 +156,7 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
 
   // Ao trocar de provedor, preenche o formulario com o que ja esta salvo (segredos ficam em branco).
   useEffect(() => {
-    const info = config?.providers[selected];
+    const info = provedores[selected];
     if (!info) return;
     setForm(Object.fromEntries(info.fields.map((f) => [f.key, f.value])));
   }, [selected, config]);
@@ -170,6 +180,22 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
     if (st) setStatus(st);
   }
 
+  async function handleConnectGerenciado() {
+    const st = await run(() => whatsappGerenciado.conectar());
+    if (st) {
+      setStatus(st as WaStatus);
+      await load();
+    }
+  }
+
+  async function handleDisconnectGerenciado(wipe: boolean) {
+    const st = await run(
+      () => whatsappGerenciado.desconectar(wipe),
+      wipe ? "Conexão apagada. Para voltar, leia um QR novo." : "WhatsApp desconectado.",
+    );
+    if (st) setStatus(st as WaStatus);
+  }
+
   async function handleDisconnect(wipe: boolean) {
     const st = await run(
       () => api.whatsapp.disconnect(wipe),
@@ -180,7 +206,7 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    const cfg = await run(() => api.whatsapp.saveConfig(selected, form), "Conexão salva e ativada.");
+    const cfg = await run(() => api.whatsapp.saveConfig(selected as WaProviderId, form), "Conexão salva e ativada.");
     if (cfg) {
       await load();
     }
@@ -201,9 +227,11 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
     }
   }
 
-  const info = config?.providers[selected];
-  const isActive = config?.activeProvider === selected;
+  const info = provedores[selected];
+  const isActive = (config?.activeProvider as string) === selected;
   const connected = status?.status === "connected";
+  const statusGerenciado = (status?.provider as string) === PROVEDOR_GERENCIADO ? status : null;
+  const comCampos = selected !== "baileys" && selected !== PROVEDOR_GERENCIADO;
 
   // Link direto (#whatsapp, #equipe…): abre o bloco e rola até ele, também quando o link muda com a página aberta.
   useEffect(() => {
@@ -300,7 +328,7 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
 
       <div className="wa-providers" role="radiogroup" aria-label="Forma de conexão">
         {PROVIDER_ORDER.map((id) => {
-          const p = config?.providers[id];
+          const p = provedores[id];
           if (!p) return null;
           return (
             <button
@@ -313,7 +341,7 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
             >
               <span className="wa-provider-top">
                 <strong>{p.label}</strong>
-                {config?.activeProvider === id && <CheckCircle2 size={16} aria-label="Em uso" />}
+                {(config?.activeProvider as string) === id && <CheckCircle2 size={16} aria-label="Em uso" />}
               </span>
               <span className="wa-provider-desc">{PROVIDER_HINT[id]}</span>
               <span className={`wa-provider-tag ${p.official ? "ok" : "warn"}`}>
@@ -369,7 +397,52 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
         </div>
       )}
 
-      {info && selected !== "baileys" && (
+      {info && selected === PROVEDOR_GERENCIADO && (
+        <div className="panel wa-config">
+          <div className="wa-risk">
+            <AlertTriangle size={18} />
+            <p>
+              A conexão por QR não tem aval da Meta. Use num número da clínica, para conversa normal com pacientes.
+              Disparo em massa pode bloquear o número.
+            </p>
+          </div>
+
+          {statusGerenciado?.status === "qr" && statusGerenciado.qrDataUrl ? (
+            <div className="wa-qr">
+              <img src={statusGerenciado.qrDataUrl} alt="QR Code para conectar o WhatsApp" width={260} height={260} />
+              <ol>
+                <li>Abra o WhatsApp no celular da clínica.</li>
+                <li>Toque em <strong>Aparelhos conectados</strong> → <strong>Conectar um aparelho</strong>.</li>
+                <li>Aponte a câmera para este QR. Ele se renova sozinho.</li>
+              </ol>
+            </div>
+          ) : statusGerenciado?.status === "connecting" ? (
+            <p className="wa-wait">
+              <Loader2 size={16} className="wa-spin" /> Gerando QR…
+            </p>
+          ) : null}
+
+          <div className="wa-config-actions">
+            {!(statusGerenciado && connected) && (
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleConnectGerenciado()}>
+                <QrCode size={16} /> {statusGerenciado?.status === "qr" ? "Gerar outro QR" : "Conectar com QR"}
+              </button>
+            )}
+            {statusGerenciado && (connected || statusGerenciado.status === "qr" || statusGerenciado.status === "connecting") && (
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void handleDisconnectGerenciado(false)}>
+                <LogOut size={16} /> Desconectar
+              </button>
+            )}
+            {statusGerenciado && connected && (
+              <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void handleDisconnectGerenciado(true)}>
+                <Trash2 size={16} /> Sair do aparelho e apagar conexão
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {info && comCampos && (
         <form className="panel wa-config" onSubmit={handleSave}>
           <div className="wa-fields">
             {info.fields.map((f) => (
@@ -401,7 +474,7 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
         </form>
       )}
 
-      {info && selected !== "baileys" && config?.webhook && (
+      {info && comCampos && config?.webhook && (
         <div className="panel wa-config">
           <p className="panel-title">Receber mensagens (webhook)</p>
           <p className="panel-sub">
