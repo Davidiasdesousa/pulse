@@ -7,7 +7,6 @@ import { audit, origemDoPainel } from "./security.mjs";
 import { MEDIA_FILE_RE, parseWebhookMessages } from "./whatsapp.mjs";
 import { pipeToResponse } from "./storage/index.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
-import { assertLimit } from "./billing/limits-stub.mjs"; // [trilha A] M5-T2: trocar pelo da trilha B (M7-T3) na integração
 import { MANAGED, parseEvolutionEvent, tokenConfere } from "./wa/evolution-managed.mjs";
 import { nomeDaInstancia } from "./wa/evolution-client.mjs";
 
@@ -307,7 +306,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     if (!(await requireManager(req, res))) return;
     try {
       const provider = String(req.body?.provider || "");
-      const out = await wa.saveConfig(req.clinic.id, provider, req.body?.fields || {});
+      const out = await wa.saveConfig(req.clinic.id, provider, req.body?.fields || {}, { accountId: req.clinic.account_id ?? null }); // M5-T6
       await audit(db, req, "whatsapp.config_saved", { meta: { provider } });
       res.json(out);
     } catch (err) {
@@ -342,9 +341,9 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       const ativo = (await wa.getConnection(req.clinic.id)).provider;
       const gerenciado = pedido ? pedido === MANAGED : ativo === MANAGED || (!permitidos.has("baileys") && permitidos.has(MANAGED));
       if (gerenciado) {
-        // Limite de números do plano (M7-T3, trilha B): antes de criar a instância.
-        await assertLimit(req.clinic.account_id ?? null, "whatsapp_numbers");
-        const out = await wa.connectManaged(req.clinic.id, { webhookBase: webhookBase(req) });
+        // Limite de números do plano (M5-T6/M7-T3): dentro do connectManaged, na tx da conexão,
+        // antes de criar a instância.
+        const out = await wa.connectManaged(req.clinic.id, { webhookBase: webhookBase(req), accountId: req.clinic.account_id ?? null });
         await audit(db, req, "whatsapp.connect", { meta: { provider: MANAGED } });
         return res.json(out);
       }
