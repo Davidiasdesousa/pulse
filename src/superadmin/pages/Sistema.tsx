@@ -25,6 +25,16 @@ export const Sistema: React.FC = () => {
         <section className="panel sa-mostrador" aria-labelledby="sa-fila">
           <Workflow size={18} strokeWidth={1.9} aria-hidden="true" />
           <h2 id="sa-fila" className="panel-title">Fila de tarefas</h2>
+          {dados.worker && (
+            <p className="panel-sub">
+              Worker:{" "}
+              <strong className={dados.worker.status === "ok" ? "" : "sa-ruim"}>
+                {dados.worker.status === "ok" ? "batendo" : "parado ou travado"}
+              </strong>
+              {dados.worker.lastSeenAt ? ` · último batimento ${quando(dados.worker.lastSeenAt)}` : " · nenhum batimento registrado"}
+              {dados.worker.instances.length > 1 && ` · ${dados.worker.instances.filter((i) => i.status === "ok").length} de ${dados.worker.instances.length} processos vivos`}
+            </p>
+          )}
           {dados.queues.queues === null ? (
             <p className="panel-sub">Indisponível: {dados.queues.reason}. Confira o Postgres e o worker (pg-boss).</p>
           ) : (

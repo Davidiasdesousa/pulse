@@ -39,6 +39,7 @@ import { createExportacaoPublicaRouter } from "./lgpd/rotas.mjs"; // [M10] expor
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
 import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
+import { estadoDoWorker, iniciarBatimento } from "./jobs/batimento.mjs"; // [M11-REV] batimento do worker
 // [trilha A] arquivos em object storage (M4)
 import { createStorage } from "./storage/index.mjs";
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
@@ -186,6 +187,7 @@ export async function createApp({
     mailer = createMailer(db, { log }); // [trilha B] M6-T2; [integração] smtp pela fila email.send
     registrarHandlers(jobs, { db, wa, ai, storage, mailer, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
     if (role !== "api") {
+      await iniciarBatimento(db, jobs, { role, log }); // [M11-REV] batimento do worker (30 s; /api/ready e /system)
       await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
       // [integração] crons da trilha B na mesma fila: cobrança diária 08:00 (M7-T7) e domínios a
       // cada 10 min (M8-T3). Erro no registro não derruba o boot (como os crons da trilha A).
@@ -293,7 +295,12 @@ export async function createApp({
       }),
     ]);
     const ok = banco === "ok" && fila === "ok" && arquivos === "ok";
-    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila, storage: arquivos }, time: new Date().toISOString() });
+    // [M11-REV] worker parado ou travado (sem batimento ha 2 min): aparece, mas nao derruba a API.
+    const worker = await estadoDoWorker(db).catch((e) => {
+      log.error?.(`[ready] batimento do worker ilegivel: ${String(/** @type {any} */ (e)?.message || e).slice(0, 300)}`);
+      return "stale";
+    });
+    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila, storage: arquivos }, worker, time: new Date().toISOString() });
   });
 
   // Rotas de autenticacao e rotas publicas

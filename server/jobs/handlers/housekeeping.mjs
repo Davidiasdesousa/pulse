@@ -1,6 +1,7 @@
 import { VIEWER_TTL_MS } from "../../atendimento.mjs";
 import { apagarPacotesVencidos } from "../../lgpd/exportacao.mjs";
 import { escalarRespostasInterrompidas } from "./ai-reply.mjs";
+import { BATIMENTO_APAGAR_MS } from "../batimento.mjs";
 
 /** Uma limpeza por vez (fila `exclusive` + esta chave). */
 export const HOUSEKEEPING_KEY = "housekeeping";
@@ -32,6 +33,8 @@ export function createHousekeepingHandler({ db, wa = null, mailer = null, storag
       rate_limits: (await db.run("DELETE FROM rate_limits WHERE expires_at <= ?", [t])).changes,
       conversation_viewers: (await db.run("DELETE FROM conversation_viewers WHERE seen_at < ?", [t - VIEWER_TTL_MS])).changes,
       webhook_logs: (await db.run("DELETE FROM webhook_logs WHERE created_at < ?", [new Date(t - WEBHOOK_LOGS_DIAS * 86_400_000).toISOString()])).changes,
+      // Revisao M11 (filas, menor 6): batimento de processo que ja saiu (mais de 1 dia).
+      worker_heartbeats: (await db.run("DELETE FROM worker_heartbeats WHERE seen_at < ?", [new Date(t - BATIMENTO_APAGAR_MS).toISOString()])).changes,
       envios_presos: (
         await db.run(
           `UPDATE wa_messages m SET status = 'failed', error = ? WHERE m.status = 'queued' AND m.created_at < ?

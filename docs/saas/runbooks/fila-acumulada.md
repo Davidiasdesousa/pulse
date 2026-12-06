@@ -13,14 +13,16 @@ Os comandos SQL e os trechos em Node abaixo foram conferidos num banco de dev mi
 
 ## 2. Diagnóstico
 
-**O worker está vivo?** Cada worker registra uma instância com batimento:
+**O worker está vivo?** Cada processo que consome a fila grava um batimento a cada 30 s em `worker_heartbeats` (revisão M11). O `GET /api/ready` responde `"worker": "ok"` ou `"stale"` (sem batimento há mais de 2 min; a API continua pronta) e o `/superadmin/sistema` mostra cada processo. Pelo banco:
 
 ```sql
+SELECT host, pid, role, started_at, seen_at FROM worker_heartbeats ORDER BY seen_at DESC;
+-- o registro do próprio pg-boss, com o batimento dele:
 SELECT host, pid, application_name, heartbeat_on, stopped_on
   FROM pgboss.instance WHERE stopped_on IS NULL ORDER BY heartbeat_on DESC;
 ```
 
-Sem linha, ou com `heartbeat_on` parado há minutos: o worker caiu ou travou. Veja os logs dele e reinicie (seção 4). O healthcheck da imagem no papel worker só faz `SELECT 1` no Postgres (`scripts/healthcheck.mjs`), então ele não pega um worker vivo que parou de consumir.
+Sem linha, ou com `seen_at` parado há minutos: o worker caiu ou travou. Veja os logs dele e reinicie (seção 4). O healthcheck da imagem no papel worker confere o batimento do próprio container (`scripts/healthcheck.mjs`): o worker com o event loop preso fica `unhealthy`.
 
 **O que está acumulado** (só o que já podia rodar; job com `start_after` no futuro é agendado, não atraso):
 

@@ -2,7 +2,9 @@
 // HEALTHCHECK da imagem, ciente do papel (PULSO_ROLE):
 //   all/api  GET http://127.0.0.1:$PORT/api/ready (prontidao: Postgres, fila e storage; 503 se um
 //            falhar). O /api/health continua leve para quem so quer saber se o processo responde.
-//   worker   sem HTTP: SELECT 1 no Postgres de DATABASE_URL
+//   worker   sem HTTP: o batimento deste container (host) em `worker_heartbeats` no Postgres de
+//            DATABASE_URL, com menos de 2 min (revisao M11, filas, menor 6). Worker travado (event
+//            loop preso, fila parada) deixa de bater e o container fica unhealthy.
 //   migrate  roda e sai; nada a conferir
 // Sai 0 se saudável, 1 se não. Tempo máximo 4 s (o Docker espera 5).
 const role = String(process.env.PULSO_ROLE || "all").trim().toLowerCase();
@@ -21,7 +23,12 @@ async function checar() {
     const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
     try {
       await c.connect();
-      await c.query("SELECT 1");
+      const { hostname } = await import("node:os");
+      const r = await c.query("SELECT MAX(seen_at) AS t FROM worker_heartbeats WHERE host = $1", [hostname()]);
+      const t = Date.parse(String(r.rows[0]?.t || ""));
+      if (!Number.isFinite(t)) throw new Error("sem batimento deste worker");
+      // Mesmo limite do /api/ready (BATIMENTO_VELHO_MS em server/jobs/batimento.mjs).
+      if (Date.now() - t > 2 * 60_000) throw new Error(`batimento velho (${new Date(t).toISOString()})`);
     } finally {
       await c.end().catch(() => {});
     }
