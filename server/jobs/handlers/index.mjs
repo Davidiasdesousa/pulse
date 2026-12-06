@@ -18,7 +18,10 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
   jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
-  jobs.handle(QUEUES.SUS_SYNC, createSusSyncHandler(deps));
+  const susSync = createSusSyncHandler(deps);
+  jobs.handle(QUEUES.SUS_SYNC, susSync);
+  // SIGTERM: a thread da importação termina e o job volta para a fila (revisão do M3b, I2).
+  jobs.aoParar?.(susSync.parar);
   jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
 }
 

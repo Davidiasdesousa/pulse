@@ -161,7 +161,9 @@ export function createSusAdminRouter(
     if (!jobs) return res.status(404).json({ error: "Sincronização sem fila neste servidor.", code: "NOT_FOUND" });
     const job = await jobs.getJob(QUEUES.SUS_SYNC, String(req.params.jobId || ""));
     if (!job) return res.status(404).json({ error: "Sincronização não encontrada.", code: "SUS_SYNC_NOT_FOUND" });
-    const status = ESTADO_SYNC[job.state] || job.state;
+    // A falha da sincronização termina o job com { falhou, message } (sem retentativa).
+    const falhou = job.state === "completed" && job.output?.falhou === true;
+    const status = falhou ? "failed" : ESTADO_SYNC[job.state] || job.state;
     return res.json({
       jobId: job.id,
       status,

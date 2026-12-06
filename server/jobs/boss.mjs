@@ -14,6 +14,8 @@
 //   schedule(name, cron, data?, opts?)                cron (só no processo que consome)
 //   ready()                                           lança se a fila não está de pé (/api/ready)
 //   stop()                                            encerra (espera os jobs em andamento)
+//   aoParar(fn)                                       fn roda no começo do stop() (ex.: interromper
+//                                                     a thread do sus.sync para o job voltar à fila)
 import { PgBoss } from "pg-boss";
 
 export const QUEUES = Object.freeze({
@@ -49,7 +51,9 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.WA_INBOUND]: { retryLimit: 9, retryDelay: 2, retryBackoff: true, retryDelayMax: 300, expireInSeconds: 300, deleteAfterSeconds: 86_400, deadLetter: DEAD_LETTER[QUEUES.WA_INBOUND] },
   // Importar um pacote BDSIA leva minutos. Sem retentativa: quem pediu vê a falha e pede de novo.
   // O resultado fica 7 dias para a tela de acompanhamento (não tem dado pessoal).
-  [QUEUES.SUS_SYNC]: { retryLimit: 0, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
+  // 1 retentativa: só para o job interrompido pelo SIGTERM do worker (a falha da sincronização
+  // termina o job com { falhou } e não retenta).
+  [QUEUES.SUS_SYNC]: { retryLimit: 1, retryDelay: 60, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
   // Limpeza diária: se falhar, a de amanhã apaga o mesmo e mais um dia.
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
 });
@@ -150,6 +154,7 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
  * @property {(name: string, cron: string, data?: object, opts?: { tz?: string }) => Promise<void>} schedule
  * @property {() => Promise<void>} ready
  * @property {() => Promise<void>} stop
+ * @property {(fn: () => any) => void} aoParar
  */
 
 /**
@@ -188,6 +193,8 @@ export async function createJobs({ databaseUrl = null, consume = true, overrides
  * tentativa sobrando volta com o atraso da política.
  */
 export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_OPTIONS[name], ...opts }), log = console } = {}) {
+  /** @type {Array<() => any>} */
+  const paradas = [];
   const handlers = new Map();
   /** @type {Set<{name: string, timer: any, feito: Promise<void>}>} */
   const pendentes = new Set();
@@ -307,7 +314,11 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
     async ready() {
       if (parado) throw new Error("fila parada");
     },
+    aoParar(fn) {
+      paradas.push(fn);
+    },
     async stop() {
+      if (!parado) await rodarParadas(paradas, log);
       parado = true;
       for (const e of pendentes) clearTimeout(e.timer);
       pendentes.clear();
@@ -317,6 +328,8 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
 }
 
 async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSeconds, max, log }) {
+  /** @type {Array<() => any>} */
+  const paradas = [];
   const boss = await createBoss(databaseUrl, { max: max ?? (consume ? 4 : 2), supervise: consume, log });
   /** name -> workerId (só no processo que consome) */
   const workers = new Map();
@@ -438,8 +451,12 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
     },
     // Idempotente: quem chama de novo espera o mesmo encerramento. 8 s de graça, abaixo dos
     // 10 s que o Docker espera entre o SIGTERM e o SIGKILL.
+    aoParar(fn) {
+      paradas.push(fn);
+    },
     stop() {
       parando ??= (async () => {
+        await rodarParadas(paradas, log);
         parado = true;
         await Promise.allSettled(registros);
         await boss.stop({ graceful: true, timeout: 8_000 });
@@ -447,6 +464,17 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       return parando;
     },
   };
+}
+
+/** Ganchos do stop(): erro de um não impede os outros nem o encerramento. */
+async function rodarParadas(paradas, log) {
+  for (const fn of paradas.splice(0)) {
+    try {
+      await fn();
+    } catch (err) {
+      log.error?.(`[jobs] erro ao parar: ${err?.message || err}`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
