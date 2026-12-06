@@ -88,7 +88,7 @@ test("overview: contas por status, testes vencendo em 7 dias, MRR pendente da M7
   const ids = r.json.trialsEndingSoon.map((c) => c.id);
   assert.ok(ids.includes("acc_sol"));
   assert.ok(!ids.includes("acc_lua"), "10 dias: fora da janela");
-  assert.deepEqual(r.json.mrr, { cents: null, reason: "planos chegam na M7" });
+  assert.deepEqual(r.json.mrr, { cents: 0, accounts: 1 }, "acc_mar ativa no essencial (preco 0, Q6)");
   assert.equal((await ultimaAuditoria("view.overview")).admin_user_id, dono.userId);
 });
 

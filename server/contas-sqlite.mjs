@@ -3,6 +3,7 @@
 // Postgres. Diferenca esperada: clinics.account_id fica nulo no SQLite (ADD COLUMN nao aceita
 // NOT NULL sem default); o app sempre grava a conta.
 import crypto from "node:crypto";
+import { PLANOS_SEED } from "./billing/catalogo.mjs";
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS accounts (
@@ -76,6 +77,63 @@ CREATE TABLE IF NOT EXISTS email_outbox (
 CREATE INDEX IF NOT EXISTS idx_email_outbox_status ON email_outbox(status, created_at);
 `;
 
+// 20261206T2100_planos (M7-T1). A FK accounts.plan_id -> plans fica so no Postgres (o SQLite
+// nao acrescenta FK a coluna que ja existe): diferenca esperada do schema-diff.
+const DDL_PLANOS = `
+CREATE TABLE IF NOT EXISTS plans (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  price_cents INTEGER NOT NULL DEFAULT 0,
+  billing_interval TEXT NOT NULL DEFAULT 'month' CHECK (billing_interval IN ('month', 'year')),
+  features_json TEXT NOT NULL DEFAULT '[]',
+  limits_json TEXT NOT NULL DEFAULT '{}',
+  active INTEGER NOT NULL DEFAULT 1,
+  public INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL REFERENCES plans(id),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'overdue', 'cancelled')),
+  asaas_subscription_id TEXT DEFAULT NULL UNIQUE,
+  current_period_end TEXT DEFAULT NULL,
+  cancelled_at TEXT DEFAULT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_account ON subscriptions(account_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_plan ON subscriptions(plan_id, status);
+CREATE TABLE IF NOT EXISTS billing_events (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT 'asaas',
+  event_id TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL,
+  account_id TEXT DEFAULT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  event_at TEXT DEFAULT NULL,
+  received_at TEXT NOT NULL,
+  processed_at TEXT DEFAULT NULL,
+  error TEXT DEFAULT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_billing_events_account ON billing_events(account_id, received_at);
+`;
+
+/** Seed dos planos (mesmos valores da migracao), sem sobrescrever o que o superadmin editou. */
+function seedPlanosSqlite(raw) {
+  const ins = raw.prepare(
+    `INSERT INTO plans (id, code, name, description, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`,
+  );
+  for (const p of PLANOS_SEED) {
+    ins.run(p.id, p.code, p.name, p.description, p.price_cents, p.billing_interval, JSON.stringify(p.features), JSON.stringify(p.limits), p.sort_order);
+  }
+}
+
 /** @param {import("node:sqlite").DatabaseSync} raw */
 export function ensureContasSchemaSqlite(raw) {
   raw.exec(DDL);
@@ -95,6 +153,10 @@ export function ensureContasSchemaSqlite(raw) {
   // 20261206T2003_plataforma_ativacao (revisao M6b)
   if (!colunas("platform_admins").includes("totp_activation_hash")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_activation_hash TEXT DEFAULT NULL");
   if (!colunas("platform_admins").includes("totp_activation_expires_at")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_activation_expires_at TEXT DEFAULT NULL");
+  // 20261206T2100_planos (M7-T1)
+  raw.exec(DDL_PLANOS);
+  seedPlanosSqlite(raw);
+  raw.exec("UPDATE accounts SET plan_id = NULL WHERE plan_id IS NOT NULL AND plan_id NOT IN (SELECT id FROM plans)");
   backfillContasSqlite(raw);
 }
 

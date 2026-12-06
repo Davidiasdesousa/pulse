@@ -1,5 +1,5 @@
 // Pontos unicos de integracao do superadmin com o que ainda nao existe nesta trilha.
-// Na integracao com a trilha A (fila pg-boss, Evolution) e com o M7 (planos), so estes corpos mudam.
+// Na integracao com a trilha A (fila pg-boss, Evolution), so estes corpos mudam.
 
 /**
  * Filas do pg-boss (pendentes e falhas por fila). A fila e da trilha A (server/jobs/boss.mjs):
@@ -19,24 +19,8 @@ export async function lerEvolution() {
   return { instances: null, reason: "Evolution indisponível" };
 }
 
-/**
- * MRR estimado (soma do preco mensal do plano das contas ativas). Sem a tabela `plans` (M7-T1)
- * nao ha preco: devolve null com o motivo. A M7 troca o corpo.
- * @param {import("../data/db.mjs").Db} _db
- * @returns {Promise<{cents: number|null, reason?: string}>}
- */
-export async function estimarMrr(_db) {
-  return { cents: null, reason: "planos chegam na M7" };
-}
-
-/**
- * O plano existe? Sem a tabela `plans` (M7-T1) aceita qualquer id bem formado. A M7 troca o corpo.
- * @param {import("../data/db.mjs").Db} _db
- * @param {string} _planId
- */
-export async function planoExiste(_db, _planId) {
-  return true;
-}
+// MRR e validacao de plano: ligados ao catalogo da M7-T1 (server/billing/planos.mjs).
+export { estimarMrr, planoExiste } from "../billing/planos.mjs";
 
 /** Limites que o superadmin pode sobrescrever (os mesmos do `assertLimit`, M7-T3). */
-export const LIMITES = ["clinics", "professionals", "members", "whatsapp_numbers", "storage_mb"];
+export { LIMITES } from "../billing/catalogo.mjs";

@@ -16,8 +16,8 @@ type Acao = "suspend" | "reactivate" | "extend-trial" | "change-plan" | "overrid
 
 const ACOES: { id: Acao; label: string; ajuda: string }[] = [
   { id: "extend-trial", label: "Estender teste", ajuda: "Soma dias ao fim do teste (de 1 a 90). Tira do somente leitura." },
-  { id: "change-plan", label: "Trocar plano", ajuda: "Id do plano (a lista de planos chega na M7). Vazio tira o plano." },
-  { id: "suspend", label: "Suspender", ajuda: "Bloqueia a conta (o bloqueio de uso entra com os direitos do plano, M7)." },
+  { id: "change-plan", label: "Trocar plano", ajuda: "Plano do catálogo. \"Sem plano\" usa o plano padrão da plataforma." },
+  { id: "suspend", label: "Suspender", ajuda: "A conta fica só leitura: lê e exporta, mas não grava nada." },
   { id: "reactivate", label: "Reativar", ajuda: "Volta para o teste se ele ainda vale; senão, ativa." },
   { id: "overrides", label: "Recursos e limites", ajuda: "Sobrescreve o plano só nesta conta. Limite vazio segue o plano." },
 ];
@@ -181,6 +181,7 @@ const FormAcao: React.FC<{ detalhe: AccountDetail; onFeito: () => void }> = ({ d
   const [motivo, setMotivo] = useState("");
   const [dias, setDias] = useState("7");
   const [plano, setPlano] = useState(detalhe.subscription.planId || "");
+  const planos = useCarregar(() => apiPlatform.plans(), []);
   const [features, setFeatures] = useState(() =>
     Object.entries(detalhe.overrides.features)
       .map(([k, v]) => `${k}=${v ? "sim" : "nao"}`)
@@ -250,7 +251,15 @@ const FormAcao: React.FC<{ detalhe: AccountDetail; onFeito: () => void }> = ({ d
       {acao === "change-plan" && (
         <>
           <label className="field-label" htmlFor="sa-plano">Plano</label>
-          <input id="sa-plano" className="input sa-mono" value={plano} onChange={(e) => setPlano(e.target.value)} placeholder="essencial, profissional, agencia" />
+          <select id="sa-plano" className="input" value={plano} onChange={(e) => setPlano(e.target.value)}>
+            <option value="">Sem plano</option>
+            {(planos.dados?.items || []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.active ? "" : " (desativado)"}
+              </option>
+            ))}
+          </select>
         </>
       )}
       {acao === "overrides" && (

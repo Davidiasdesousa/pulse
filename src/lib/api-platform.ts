@@ -94,7 +94,7 @@ export interface Overview {
   clinics: number;
   users: number;
   trialsEndingSoon: AccountSummary[];
-  mrr: { cents: number | null; reason?: string };
+  mrr: { cents: number | null; accounts?: number; reason?: string };
 }
 
 export interface Paged<T> {
@@ -167,6 +167,77 @@ export const LIMITE_LABEL: Record<(typeof LIMITES)[number], string> = {
   storage_mb: "Armazenamento (MB)",
 };
 
+/** Recursos (spec §5): os módulos do produto. */
+export const FEATURES = [
+  "site",
+  "agenda",
+  "recepcao",
+  "prontuario",
+  "whatsapp",
+  "ia",
+  "crm",
+  "financeiro",
+  "relatorios",
+  "contratos",
+  "sus",
+  "agencia",
+  "api",
+] as const;
+export type Feature = (typeof FEATURES)[number];
+export const FEATURE_LABEL: Record<Feature, string> = {
+  site: "Site da clínica",
+  agenda: "Agenda",
+  recepcao: "Recepção e fila",
+  prontuario: "Prontuário",
+  whatsapp: "WhatsApp",
+  ia: "Assistente de IA",
+  crm: "CRM e recuperação",
+  financeiro: "Financeiro",
+  relatorios: "Relatórios",
+  contratos: "Contratos",
+  sus: "SUS",
+  agencia: "Modo Agência",
+  api: "API e webhooks",
+};
+
+export type Limite = (typeof LIMITES)[number];
+
+export interface Plano {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  priceCents: number;
+  billingInterval: "month" | "year";
+  features: Feature[];
+  limits: Partial<Record<Limite, number>>;
+  active: boolean;
+  public: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  accounts?: number;
+  activeSubscriptions?: number;
+}
+
+export interface PlanoEntrada {
+  code?: string;
+  name?: string;
+  description?: string;
+  priceCents?: number;
+  billingInterval?: "month" | "year";
+  features?: Feature[];
+  limits?: Partial<Record<Limite, number | null>>;
+  active?: boolean;
+  public?: boolean;
+  sortOrder?: number;
+}
+
+/** R$ 1.234,56 a partir de centavos. */
+export function reais(cents: number): string {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
 type AcaoConta = "suspend" | "reactivate" | "extend-trial" | "change-plan";
 
 export const apiPlatform = {
@@ -183,6 +254,13 @@ export const apiPlatform = {
     chamar<{ ok: boolean; account: AccountSummary }>(`/api/platform/accounts/${encodeURIComponent(id)}/${acao}`, { method: "POST", body }),
   overrides: (id: string, body: { reason: string; features: Record<string, boolean>; limits: Record<string, number | null> }) =>
     chamar<{ ok: boolean; account: AccountSummary }>(`/api/platform/accounts/${encodeURIComponent(id)}/overrides`, { method: "PUT", body }),
+  plans: () => chamar<{ items: Plano[] }>("/api/platform/plans"),
+  createPlan: (body: PlanoEntrada & { code: string; name: string; reason: string }) =>
+    chamar<{ ok: boolean; plan: Plano }>("/api/platform/plans", { method: "POST", body }),
+  updatePlan: (id: string, body: PlanoEntrada & { reason: string }) =>
+    chamar<{ ok: boolean; plan: Plano }>(`/api/platform/plans/${encodeURIComponent(id)}`, { method: "PUT", body }),
+  deletePlan: (id: string, reason: string) =>
+    chamar<{ ok: boolean }>(`/api/platform/plans/${encodeURIComponent(id)}`, { method: "DELETE", body: { reason } }),
   audit: (p: { page?: number; action?: string; targetId?: string }) => chamar<Paged<AuditEvent>>(`/api/platform/audit${qs(p)}`),
   system: () => chamar<SystemInfo>("/api/platform/system"),
   impersonate: (clinicId: string, reason: string) =>
@@ -214,6 +292,10 @@ export const ACAO_LABEL: Record<string, string> = {
   "account.extend_trial": "Teste estendido",
   "account.change_plan": "Plano trocado",
   "account.overrides": "Recursos e limites",
+  "plan.create": "Plano criado",
+  "plan.update": "Plano alterado",
+  "plan.delete": "Plano apagado",
+  "view.plans": "Viu os planos",
   "impersonate.start": "Acesso de suporte aberto",
   "impersonate.end": "Acesso de suporte encerrado",
   "mfa.setup": "Autenticador gerado",
