@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { limparRestosDoSync } from "../../datasus.mjs";
 
 /** Uma sincronização por vez entre todas as instâncias (fila `exclusive` + esta chave). */
 export const SUS_SYNC_KEY = "sus.sync";
@@ -23,9 +24,9 @@ export class SusSyncInterrompido extends Error {
  * Falha da própria sincronização (sem pacote, FTP fora) não retenta: o job termina com
  * `{ falhou: true, message }` e a rota de acompanhamento mostra como falha.
  *
- * @param {{ susDbPath?: string, datasusDir?: string, threadUrl?: URL, log?: any }} deps
+ * @param {{ susDbPath?: string, datasusDir?: string, threadUrl?: URL, log?: any, limpar?: (o: any) => string[] }} deps
  */
-export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD_URL, log = console }) {
+export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD_URL, log = console, limpar = limparRestosDoSync }) {
   /** @type {Set<{ worker: Worker, interrompido: boolean }>} */
   const ativas = new Set();
 
@@ -38,6 +39,13 @@ export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD
       ...(susDbPath ? { susDbPath } : {}),
       ...(datasusDir ? { packagesDir: datasusDir } : {}),
     };
+    // Sincronização que caiu no meio (worker morto) deixa extração e download parcial no disco.
+    try {
+      const apagados = limpar(datasusDir ? { packagesDir: datasusDir } : {});
+      if (apagados.length) log.log?.(`[sus.sync] restos de sincronização anterior apagados: ${apagados.length}`);
+    } catch (err) {
+      log.error?.(`[sus.sync] limpeza dos restos falhou: ${err?.message || err}`);
+    }
     /** @type {{ ok: boolean, result?: any, message?: string }} */
     const resposta = await new Promise((resolve, reject) => {
       const t = { worker: new Worker(threadUrl, { workerData: opts }), interrompido: false };

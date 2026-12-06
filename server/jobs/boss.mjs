@@ -58,7 +58,10 @@ export const QUEUE_OPTIONS = Object.freeze({
   // O resultado fica 7 dias para a tela de acompanhamento (não tem dado pessoal).
   // 1 retentativa: só para o job interrompido pelo SIGTERM do worker (a falha da sincronização
   // termina o job com { falhou } e não retenta).
-  [QUEUES.SUS_SYNC]: { retryLimit: 1, retryDelay: 60, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
+  // Heartbeat (revisão do M4, M6): o worker vivo renova a cada 30 s; worker que morreu deixa de
+  // renovar e o job falha em 60 s (vai para a retentativa) em vez de segurar a fila exclusiva
+  // por até 1 h. O expireInSeconds fica como teto da importação.
+  [QUEUES.SUS_SYNC]: { retryLimit: 1, retryDelay: 60, expireInSeconds: 3600, heartbeatSeconds: 60, deleteAfterSeconds: 7 * 86_400 },
   // Limpeza de hora em hora: se falhar, a próxima apaga o mesmo e mais.
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
   // Storage fora do ar: tenta por umas horas (30 s, 1 min ... até 1 h). Payload é só a chave.
@@ -101,7 +104,7 @@ export const QUEUE_GROUP_CONCURRENCY = Object.freeze({
 });
 
 /** Campos de política que valem por job (o resto é opção de envio). */
-const CAMPOS_POLITICA = ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "deleteAfterSeconds", "deadLetter"];
+const CAMPOS_POLITICA = ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "heartbeatSeconds", "deleteAfterSeconds", "deadLetter"];
 
 function conferirFila(name) {
   if (!NOMES.has(name)) throw new Error(`fila desconhecida: ${name}`);

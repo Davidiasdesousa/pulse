@@ -6,6 +6,10 @@ import pg from "pg";
 import { QUEUES, createJobs } from "../server/jobs/boss.mjs";
 import { SusSyncInterrompido, createSusSyncHandler } from "../server/jobs/handlers/sus-sync.mjs";
 import { criarBancoDeTeste } from "./helpers/pg.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { limparRestosDoSync } from "../server/datasus.mjs";
 
 const threadUrl = new URL("./helpers/sus-sync-lento.mjs", import.meta.url);
 
@@ -58,13 +62,41 @@ test("pg-boss: stop() da fila (SIGTERM do worker) devolve o sus.sync em andament
     const c = new pg.Client({ connectionString: banco.url });
     await c.connect();
     try {
-      const r = await c.query("SELECT state FROM pgboss.job WHERE id = $1", [id]);
+      const r = await c.query("SELECT state, heartbeat_seconds FROM pgboss.job WHERE id = $1", [id]);
       assert.equal(r.rows[0].state, "retry", "o job volta para a fila");
+      assert.equal(Number(r.rows[0].heartbeat_seconds), 60, "revisão do M4, M6: heartbeat de 60 s (worker morto libera a fila em 1 min)");
     } finally {
       await c.end();
     }
   } finally {
     await jobs.stop().catch(() => {});
     await banco.apagar().catch(() => {});
+  }
+});
+
+test("revisão do M4, M6: o sus.sync limpa pulso-bdsia-* e .part-* antigos no começo", async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-restos-"));
+  try {
+    const tmp = path.join(raiz, "tmp");
+    const pacotes = path.join(raiz, "pacotes");
+    fs.mkdirSync(path.join(tmp, "pulso-bdsia-velho", "files"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "pulso-bdsia-novo"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "outra-coisa"), { recursive: true });
+    fs.mkdirSync(pacotes, { recursive: true });
+    for (const n of ["BDSIA202611a.exe.part-1", "BDSIA202612a.exe.part-2", "BDSIA202611a.exe"]) fs.writeFileSync(path.join(pacotes, n), "x");
+    const agora = Date.now();
+    const velho = new Date(agora - 3 * 3600_000);
+    for (const fp of [path.join(tmp, "pulso-bdsia-velho"), path.join(pacotes, "BDSIA202611a.exe.part-1"), path.join(pacotes, "BDSIA202611a.exe")]) fs.utimesSync(fp, velho, velho);
+    const apagados = limparRestosDoSync({ packagesDir: pacotes, tmpDir: tmp, agora });
+    assert.deepEqual(apagados.map((p) => path.basename(p)).sort(), ["BDSIA202611a.exe.part-1", "pulso-bdsia-velho"]);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ["outra-coisa", "pulso-bdsia-novo"], "só o velho sai (o novo pode ser de outro em andamento)");
+    assert.deepEqual(fs.readdirSync(pacotes).sort(), ["BDSIA202611a.exe", "BDSIA202612a.exe.part-2"], "o pacote baixado fica");
+
+    let chamou = null;
+    const handler = createSusSyncHandler({ threadUrl, log: {}, datasusDir: pacotes, limpar: (o) => ((chamou = o), []) });
+    await handler({ filename: "falha" });
+    assert.deepEqual(chamou, { packagesDir: pacotes }, "o handler limpa antes de começar");
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
   }
 });

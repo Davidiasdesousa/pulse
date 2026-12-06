@@ -596,6 +596,42 @@ export async function listRemotePackages({
   }
 }
 
+/**
+ * Restos de sincronizacao que caiu no meio (revisao do M4, M6): pastas `pulso-bdsia-*` na pasta
+ * temporaria (extracao do 7z) e downloads `*.part-*` na pasta dos pacotes, mais velhos que
+ * `idadeMinMs`. Roda no comeco do `sus.sync` (fila exclusiva: nao ha outro em andamento).
+ * Devolve o que apagou.
+ */
+export function limparRestosDoSync({ packagesDir = resolveDatasusDir(), tmpDir = os.tmpdir(), idadeMinMs = 60 * 60 * 1000, agora = Date.now() } = {}) {
+  const apagados = [];
+  const velho = (fp) => {
+    try {
+      return agora - fs.statSync(fp).mtimeMs >= idadeMinMs;
+    } catch {
+      return false;
+    }
+  };
+  const varrer = (dir, re) => {
+    let nomes = [];
+    try {
+      nomes = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const nome of nomes) {
+      const fp = path.join(dir, nome);
+      if (!re.test(nome) || !velho(fp)) continue;
+      try {
+        fs.rmSync(fp, { recursive: true, force: true });
+        apagados.push(fp);
+      } catch {}
+    }
+  };
+  varrer(tmpDir, /^pulso-bdsia-/);
+  varrer(packagesDir, /\.part-\d+$/);
+  return apagados;
+}
+
 export async function downloadRemotePackage(
   filename,
   destDir = resolveDatasusDir(),
