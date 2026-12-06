@@ -54,7 +54,7 @@ export const QUEUE_OPTIONS = Object.freeze({
   // 1 retentativa: só para o job interrompido pelo SIGTERM do worker (a falha da sincronização
   // termina o job com { falhou } e não retenta).
   [QUEUES.SUS_SYNC]: { retryLimit: 1, retryDelay: 60, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
-  // Limpeza diária: se falhar, a de amanhã apaga o mesmo e mais um dia.
+  // Limpeza de hora em hora: se falhar, a próxima apaga o mesmo e mais.
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
 });
 

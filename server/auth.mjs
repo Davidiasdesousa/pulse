@@ -54,7 +54,9 @@ export function createRateLimiter({
   maxAttempts = RATE_LIMIT_MAX_ATTEMPTS,
   db = null,
   scope = "",
-  now = Date.now,
+  // Com banco, sem `now` o relogio e o do banco (revisao do M3b, menor 2): instancias com o
+  // relogio do host fora de hora nao abrem nem fecham janela antes da hora. `now`: testes.
+  now = null,
 } = {}) {
   if (db) return createDbRateLimiter({ db, windowMs, maxAttempts, scope, now });
   return createMemoryRateLimiter({ windowMs, maxAttempts });
@@ -121,24 +123,37 @@ function createMemoryRateLimiter({ windowMs, maxAttempts }) {
 // instancias (ou duas requisicoes) na mesma chave nunca leem o mesmo contador. `excluded`
 // traz o "agora" (window_start) e a janela nova. Com o WHERE (so no take), a linha cheia nao e
 // atualizada e o RETURNING vem vazio: tentativa negada.
-const RL_UPSERT = `
-  INSERT INTO rate_limits (key, window_id, window_start, count, expires_at) VALUES (?, ?, ?, 1, ?)
+const rlUpsert = (agora, expira) => `
+  INSERT INTO rate_limits (key, window_id, window_start, count, expires_at) VALUES (?, ?, ${agora}, 1, ${expira})
   ON CONFLICT (key) DO UPDATE SET
     count = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN 1 ELSE rate_limits.count + 1 END,
     window_id = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.window_id ELSE rate_limits.window_id END,
     window_start = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.window_start ELSE rate_limits.window_start END,
     expires_at = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.expires_at ELSE rate_limits.expires_at END`;
-const RL_TAKE = `${RL_UPSERT}
+const rlTake = (agora, expira) => `${rlUpsert(agora, expira)}
   WHERE rate_limits.expires_at <= excluded.window_start OR rate_limits.count < ?
   RETURNING count, window_id`;
+
+/** "Agora" em ms desde a epoca, no relogio do banco. */
+const agoraMsSql = (db) =>
+  db.dialect === "postgres"
+    ? "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)"
+    : "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"; // M2-T7: remover ramo sqlite
 
 function createDbRateLimiter({ db, windowMs, maxAttempts, scope, now }) {
   const chave = (key) => (scope ? `${scope}|${key}` : String(key));
   const novaJanela = () => crypto.randomBytes(8).toString("hex");
+  const janela = Math.max(1, Math.round(Number(windowMs)));
+  // Relogio do banco (padrao) ou o injetado (testes): o mesmo SQL, com o instante como parametro.
+  const agoraSql = now ? "?" : agoraMsSql(db);
+  const expiraSql = now ? "?" : `${agoraSql} + ${janela}`;
+  const instantes = () => (now ? [now(), now() + janela] : []);
+  const UPSERT = rlUpsert(agoraSql, expiraSql);
+  const TAKE = rlTake(agoraSql, expiraSql);
 
   async function check(key) {
-    const t = now();
-    const row = await db.one("SELECT count, expires_at FROM rate_limits WHERE key = ?", [chave(key)]);
+    const row = await db.one(`SELECT count, expires_at, ${agoraSql} AS agora FROM rate_limits WHERE key = ?`, [...(now ? [now()] : []), chave(key)]);
+    const t = Number(row?.agora);
     if (!row || Number(row.expires_at) <= t) return { allowed: true, remaining: maxAttempts, retryAfterSec: 0 };
     const count = Number(row.count);
     if (count >= maxAttempts) {
@@ -150,12 +165,10 @@ function createDbRateLimiter({ db, windowMs, maxAttempts, scope, now }) {
   return {
     check,
     async hit(key) {
-      const t = now();
-      await db.run(RL_UPSERT, [chave(key), novaJanela(), t, t + windowMs]);
+      await db.run(UPSERT, [chave(key), novaJanela(), ...instantes()]);
     },
     async take(key) {
-      const t = now();
-      const row = await db.one(RL_TAKE, [chave(key), novaJanela(), t, t + windowMs, maxAttempts]);
+      const row = await db.one(TAKE, [chave(key), novaJanela(), ...instantes(), maxAttempts]);
       if (!row) {
         const gate = await check(key);
         return { allowed: false, remaining: 0, retryAfterSec: gate.retryAfterSec || 1, token: null };

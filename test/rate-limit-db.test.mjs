@@ -97,3 +97,20 @@ test("rate_limits: janela vence, release só devolve a própria reserva, reset a
   const outro = createRateLimiter({ db, scope: "outro", windowMs: 60_000, maxAttempts: 3, now: () => agora });
   assert.equal((await outro.check("k")).remaining, 3);
 });
+
+test("rate_limits: sem now, a janela usa o relógio do banco (instâncias com relógio torto não mudam nada)", async () => {
+  const db = apps[0].db;
+  const rl = createRateLimiter({ db, scope: "relogio", windowMs: 1_500, maxAttempts: 2 });
+  assert.equal((await rl.take("k")).allowed, true);
+  assert.equal((await rl.take("k")).allowed, true);
+  const negado = await rl.take("k");
+  assert.equal(negado.allowed, false);
+  assert.ok(negado.retryAfterSec >= 1 && negado.retryAfterSec <= 2, `retryAfterSec ${negado.retryAfterSec}`);
+  const row = await db.one("SELECT window_start, expires_at FROM rate_limits WHERE key = ?", ["relogio|k"]);
+  assert.equal(Number(row.expires_at) - Number(row.window_start), 1_500);
+  assert.ok(Math.abs(Number(row.window_start) - Date.now()) < 60_000, "instante em ms desde a época");
+  // Passou a janela no relógio do banco: abre de novo.
+  await new Promise((r) => setTimeout(r, 1_600));
+  assert.equal((await rl.check("k")).allowed, true);
+  assert.equal((await rl.take("k")).allowed, true);
+});

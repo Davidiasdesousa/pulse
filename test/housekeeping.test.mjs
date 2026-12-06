@@ -1,4 +1,4 @@
-// M3-T8: limpeza diária (job `housekeeping`, cron 03:30 America/Sao_Paulo) apaga só o que venceu.
+// M3-T8: limpeza (job `housekeeping`, de hora em hora no minuto 30 desde a revisão do M3b) apaga só o que venceu.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -86,7 +86,7 @@ test("housekeeping apaga sessões, rate_limits, presença e webhook_logs vencido
   });
 });
 
-test("housekeeping pela fila e cron diário às 03:30 no horário de Brasília", async () => {
+test("housekeeping pela fila e cron de hora em hora (minuto 30) no horário de Brasília", async () => {
   await semear(app.db, Date.now(), "h2");
   const id = await app.jobs.enqueue(QUEUES.HOUSEKEEPING, {}, { singletonKey: "housekeeping" });
   await app.jobs.drain({ queues: [QUEUES.HOUSEKEEPING], timeoutMs: 15_000 });
@@ -96,9 +96,9 @@ test("housekeeping pela fila e cron diário às 03:30 no horário de Brasília",
   assert.deepEqual((await restantes(app.db, "h2")).webhook_logs, ["wlog_vig_h2"]);
   if (app.jobs.driver === "memory") {
     const c = /** @type {any} */ (app.jobs).crons.find((x) => x.name === QUEUES.HOUSEKEEPING);
-    assert.deepEqual([c.cron, c.opts.tz], ["30 3 * * *", CRON_TZ]);
+    assert.deepEqual([c.cron, c.opts.tz], ["30 * * * *", CRON_TZ]);
   } else {
     const r = await /** @type {any} */ (app.jobs).boss.getDb().executeSql("SELECT cron, timezone FROM pgboss.schedule WHERE name = $1", [QUEUES.HOUSEKEEPING]);
-    assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["30 3 * * *", "America/Sao_Paulo"]]);
+    assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["30 * * * *", "America/Sao_Paulo"]]);
   }
 });

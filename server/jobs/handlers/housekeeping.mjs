@@ -6,7 +6,7 @@ export const HOUSEKEEPING_KEY = "housekeeping";
 export const WEBHOOK_LOGS_DIAS = 90;
 
 /**
- * `housekeeping`: limpeza diária (spec §4.3, M3-T8; cron 03:30 America/Sao_Paulo). Apaga só o
+ * `housekeeping`: limpeza de hora em hora (spec §4.3, M3-T8; cron no minuto 30, America/Sao_Paulo). Apaga só o
  * que venceu: sessões expiradas, contadores de `rate_limits` com a janela fechada, presença
  * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Devolve
  * quantas linhas saíram de cada tabela (fica no job).

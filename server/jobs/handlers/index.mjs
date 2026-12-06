@@ -36,8 +36,10 @@ export async function registrarCrons(jobs, { log = console } = {}) {
   const crons = [
     // Tabela SUS nova sai no começo do mês: dia 5, 04:00, baixa e indexa a mais recente.
     [QUEUES.SUS_SYNC, "0 4 5 * *", { source: "auto" }, { singletonKey: SUS_SYNC_KEY }],
-    // Limpeza diária de madrugada: sessões, rate_limits, presença e webhook_logs vencidos.
-    [QUEUES.HOUSEKEEPING, "30 3 * * *", {}, { singletonKey: HOUSEKEEPING_KEY }],
+    // Limpeza de hora em hora (minuto 30): sessões, rate_limits, presença e webhook_logs vencidos.
+    // Era diária (M3-T8); de hora em hora a tabela rate_limits não acumula chaves de um dia
+    // inteiro (revisão do M3b, menor 2). Só apaga o vencido, com índice: barato.
+    [QUEUES.HOUSEKEEPING, "30 * * * *", {}, { singletonKey: HOUSEKEEPING_KEY }],
   ];
   for (const [name, cron, data, opts] of crons) {
     try {
