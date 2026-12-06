@@ -44,6 +44,7 @@ export async function guardarUpload(db, key, log = console) {
 }
 
 const CHAVE_RE = /^clinics\/([\w-]+)\/(exames|anexos|site|whatsapp)\/([\w.-]+)$/;
+const CHAVE_USUARIO_RE = /^users\/([\w-]+)\/(img_[\w-]+\.(?:jpg|png|webp))$/;
 
 /**
  * Alguma linha do banco aponta para a chave? Na duvida (area desconhecida), sim: nao apaga.
@@ -51,6 +52,16 @@ const CHAVE_RE = /^clinics\/([\w-]+)\/(exames|anexos|site|whatsapp)\/([\w.-]+)$/
  * @param {string} key
  */
 export async function chaveEmUso(db, key) {
+  // Revisao M11 (filas, menor 8): foto da pessoa (`users/<id>/`), na conta dela ou como foto do
+  // site de um profissional (em qualquer clinica).
+  const u = CHAVE_USUARIO_RE.exec(String(key || ""));
+  if (u) {
+    const url = `/midia/usuarios/${u[1]}/${u[2]}`;
+    return Boolean(
+      (await db.one("SELECT 1 AS ok FROM users WHERE avatar_url = ? LIMIT 1", [url])) ||
+        (await db.one("SELECT 1 AS ok FROM professionals WHERE avatar_url = ? LIMIT 1", [url])),
+    );
+  }
   const m = CHAVE_RE.exec(String(key || ""));
   if (!m) return true;
   const [, pasta, area, nome] = m;

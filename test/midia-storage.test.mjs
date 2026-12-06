@@ -135,8 +135,11 @@ test("profissional inexistente: 404 sem subir nada; minha foto troca e apaga a a
   assert.equal(fs.readdirSync(path.join(tmpDir, "storage", "clinics", "cli_a", "site")).length, fotosAntes);
   const a = await (await api("POST", { file }, "/minha-foto")).json();
   const b = await (await api("POST", { file }, "/minha-foto")).json();
-  assert.equal(await storage.exists(chave(a.avatarUrl)), false);
-  assert.equal(await storage.exists(chave(b.avatarUrl)), true);
+  // Revisao M11 (filas, menor 8): a foto da pessoa fica em users/<id>/, fora do prefixo da clinica.
+  const daPessoa = (url) => String(url).replace(/^\/midia\/usuarios\//, "users/");
+  assert.match(a.avatarUrl, /^\/midia\/usuarios\/[\w-]+\/img_/);
+  assert.equal(await storage.exists(daPessoa(a.avatarUrl)), false);
+  assert.equal(await storage.exists(daPessoa(b.avatarUrl)), true);
 });
 
 test("foto gravada em disco antes do M4 continua sendo servida", async () => {

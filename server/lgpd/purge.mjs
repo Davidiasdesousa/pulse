@@ -35,13 +35,16 @@
 //   menor 5  a instancia `pulso_<clinica>` da Evolution (provedor gerenciado ou com o token do
 //        gerenciado ainda gravado, ex.: `sairDoGerenciado` que falhou) que nao sai no passo 4
 //        (rede, Evolution fora, worker sem PULSO_EVOLUTION_URL) vira o job `wa.instance.del`, com
-//        retentativa; o payload e so o nome.
+//        retentativa; o payload e so o nome;
+//   menor 8  a foto da pessoa fica em `users/<userId>/` (fora do prefixo da clinica): o purge so
+//        apaga `users/<id>/` dos usuarios apagados no passo 5 (quem continua em outra conta fica).
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { diasAtePurge } from "../billing/crons.mjs";
 import { QUEUES } from "../jobs/boss.mjs";
 import { chaveWaInstanceDel, removerInstancia } from "../jobs/handlers/wa-instance-del.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
-import { prefixoDaClinica } from "../storage/index.mjs";
+import { prefixoDaClinica, prefixoDoUsuario } from "../storage/index.mjs";
+import { apagarOuAgendar } from "../storage/limpeza.mjs";
 import { nomeDaInstancia } from "../wa/evolution-client.mjs";
 import {
   ERRO_GRANDE_DEMAIS,
@@ -186,6 +189,32 @@ async function tirarInstancias(db, { wa, enfileirar, log }, ids) {
     );
   }
   return pendentes;
+}
+
+/**
+ * `users/<id>/` de cada usuario apagado. Roda depois do commit (as linhas ja sairam): falha do
+ * storage num objeto vira `storage.del` com retentativa; falha ao listar fica no log (sem linha no
+ * banco, o objeto nao e mais servido por ninguem).
+ */
+async function apagarArquivosDeUsuarios(storage, db, userIds, log) {
+  let n = 0;
+  for (const id of userIds) {
+    let prefixo;
+    let lista = [];
+    try {
+      prefixo = prefixoDoUsuario(id);
+      lista = await storage.list(prefixo);
+    } catch (e) {
+      log.error?.(`[purge] arquivos do usuario ${id} nao listados: ${/** @type {any} */ (e)?.message || e}`);
+      continue;
+    }
+    for (const o of lista) {
+      if (!chaveValida(o.key, log) || !String(o.key).startsWith(prefixo)) continue;
+      await apagarOuAgendar(storage, db, o.key, log);
+      n += 1;
+    }
+  }
+  return n;
 }
 
 async function apagarStorage(storage, ids, log) {
@@ -352,14 +381,16 @@ export async function purgarConta(db, deps, data) {
     const iso = agora.toISOString();
     await tx.run("UPDATE accounts SET purged_at = ?, owner_user_id = NULL, updated_at = ? WHERE id = ?", [iso, iso, c.id]);
     await auditarPlataforma(tx, null, { action: "tenant.purge", targetType: "account", targetId: c.id, reason: motivo, meta: { ...relatorio, apagado: n }, adminUserId: null });
-    return { n };
+    return { n, usuarios: usuarios.map((u) => u.id) };
   });
   if (apagado.jaApagada) return { jaApagada: true, dryRun: false };
 
   // 6. Pacote gravado entre o passo 4 e o 5 (exportacao que estava rodando): sai tambem.
   objetos += await apagarStorage(storage, ids, log);
-  log.info?.(`[purge] conta ${conta.id} apagada: ${JSON.stringify(apagado.n)}, ${objetos} objetos`);
-  return { purgada: true, apagado: { ...apagado.n, objetos, instanciasPendentes }, relatorio };
+  // Revisao M11 (filas, menor 8): arquivos dos usuarios apagados (a foto do perfil).
+  const objetosDeUsuarios = await apagarArquivosDeUsuarios(storage, db, apagado.usuarios || [], log);
+  log.info?.(`[purge] conta ${conta.id} apagada: ${JSON.stringify(apagado.n)}, ${objetos} objetos, ${objetosDeUsuarios} de usuarios`);
+  return { purgada: true, apagado: { ...apagado.n, objetos, objetosDeUsuarios, instanciasPendentes }, relatorio };
 }
 
 /**

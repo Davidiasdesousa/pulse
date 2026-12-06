@@ -80,6 +80,21 @@ export function storageKey(clinicId, area, nome) {
   return assertKey(`clinics/${pasta}/${area}/${nome}`);
 }
 
+/**
+ * Revisao M11 (filas, menor 8): arquivos da pessoa (a foto do "Meu perfil", `users.avatar_url`, que
+ * vale em todas as clinicas dela) ficam em `users/<userId>/`, fora do prefixo de qualquer clinica.
+ */
+export function prefixoDoUsuario(userId) {
+  const pasta = String(userId || "").replace(/[^\w-]/g, "");
+  if (!pasta) throw new TypeError("Usuario sem id para o prefixo de storage.");
+  return assertPrefix(`users/${pasta}/`);
+}
+
+/** `users/<userId>/<nome>`; o id perde o que nao for `[\w-]`. */
+export function chaveDoUsuario(userId, nome) {
+  return assertKey(`${prefixoDoUsuario(userId)}${nome}`);
+}
+
 /** Chave criada por este codigo (e nao um caminho absoluto de arquivo antigo em disco). */
 export const isStorageKey = (v) => typeof v === "string" && v.startsWith("clinics/");
 

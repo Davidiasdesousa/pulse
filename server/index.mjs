@@ -327,7 +327,7 @@ export async function createApp({
   });
 
   // Fotos que a clínica sobe (logo, site, equipe): só imagem, servidas sem rodar nada.
-  app.use("/midia", createMidiaStatic({ storage, midiaDir, log })); // [trilha A] storage, prefixo site/ (M4)
+  app.use("/midia", createMidiaStatic({ storage, midiaDir, log, db })); // [trilha A] storage, prefixo site/ (M4)
 
   // Arquivos estaticos de /clinica e favicon
   if (fs.existsSync(CLINICA_ASSETS_DIR)) {
