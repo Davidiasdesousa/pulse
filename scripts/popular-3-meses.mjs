@@ -513,6 +513,9 @@ const ROTEIROS = [
   ["Recepção", [["in", "Vou me atrasar uns 15 minutos, tudo bem?"], ["out", "Tudo bem! Já avisei a equipe. Venha com calma."]]],
 ];
 let nConv = 0;
+// A recepcionista da demo (usr_demo_recepcao) so existe depois do primeiro login da equipe demo;
+// sem ela as conversas abertas ficam na fila (a chave estrangeira vale na hora).
+const recepcao = (await db.one("SELECT id FROM users WHERE id = ?", ["usr_demo_recepcao"]))?.id || null;
 await db.tx(async () => {
 const comConversa = ativos.filter((p) => p.consultas.length).sort(() => rnd() - 0.5).slice(0, 34);
 for (const [i, p] of comConversa.entries()) {
@@ -537,7 +540,7 @@ for (const [i, p] of comConversa.entries()) {
   const lista = semResposta ? [["in", msgs.find((m) => m[0] === "in")[1], agoraMenos(3 + i * 7)]] : msgs;
   const ultima = lista[lista.length - 1];
   await insCt.run(cid, CLI, p.fone, p.nome, `${p.fone}@s.whatsapp.net`, p.id, semResposta ? 1 + (i % 2) : 0, ultima[2], ultima[1].slice(0, 120), lista[0][2],
-    0, aberta && !semResposta ? "usr_demo_recepcao" : null, deptos[setor] || null, aberta ? "open" : "resolved", aberta ? null : maisMin(ultima[2], 30));
+    0, aberta && !semResposta ? recepcao : null, deptos[setor] || null, aberta ? "open" : "resolved", aberta ? null : maisMin(ultima[2], 30));
   for (const [dir, texto, quando] of lista) {
     await insMsg.run(id("wam"), CLI, cid, dir, dir === "out" ? "Rita Souza" : "", texto, "{}", dir === "out" ? "read" : "received", quando);
   }
