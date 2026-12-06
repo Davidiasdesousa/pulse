@@ -153,7 +153,13 @@ async function gatewayFetch(url, init) {
  * `env`: de onde saem PULSO_SAAS e PULSO_WA_PROVIDERS (provedores que a clinica ve).
  */
 export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage(), evolution = evolutionDoAmbiente(), env = process.env, intervaloEnvioMs = intervaloDeEnvio(env) } = {}) {
-  const sessions = new Map(); // clinicId -> estado do Baileys
+  // M5-T5: com PULSO_SAAS=1 o Baileys nao existe (a sessao vive na memoria de um processo e no
+  // disco, o que nao escala nem sobrevive ao redeploy): sem Map de sessoes, sem retomar no boot,
+  // sem importar a biblioteca. Todo caminho do Baileys passa por `baileysLigado`.
+  const baileysLigado = env.PULSO_SAAS !== "1";
+  /** @type {Map<string, any> | null} clinicId -> estado do Baileys (null no SaaS) */
+  const sessions = baileysLigado ? new Map() : null;
+  const baileysIndisponivel = () => Object.assign(new Error("Esta forma de conexão não está disponível."), { status: 400, code: "PROVIDER_UNAVAILABLE" });
   /** Provedores que a clinica ve e pode ativar (M5-T2). */
   const permitidos = () => provedoresPermitidos(Object.keys(WA_PROVIDERS), { env, temEvolution: Boolean(evolution) });
   const conferirPermitido = (provider) => {
@@ -330,6 +336,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // -------------------------------------------------------------------------
 
   function baileysState(clinicId) {
+    if (!sessions) {
+      // SaaS (M5-T5): conexao antiga marcada como baileys so mostra o caminho novo.
+      return { status: "disconnected", qrDataUrl: null, connectedUser: null, lastError: "Esta forma de conexão não está disponível. Use o WhatsApp por QR Code.", hasSavedSession: false };
+    }
     const s = sessions.get(clinicId);
     return {
       status: s?.status || "disconnected",
@@ -728,6 +738,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         return { sent: true, waId: r.waId };
       }
       if (provider === "baileys") {
+        if (!sessions) return { sent: false, reason: "WhatsApp não conectado. Conecte em Conexões." };
         const s = sessions.get(clinicId);
         if (!s?.sock || s.status !== "connected") {
           return { sent: false, reason: "WhatsApp não conectado. Leia o QR em Conexões." };
@@ -961,6 +972,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   async function connect(clinicId) {
+    if (!sessions) throw baileysIndisponivel();
     await getConnection(clinicId);
     let s = sessions.get(clinicId);
     if (s && (s.status === "connecting" || s.status === "connected" || s.status === "qr")) return baileysState(clinicId);
@@ -994,9 +1006,18 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         syncFullHistory: false,
       });
       s.sock = sock;
-      sock.ev.on("creds.update", saveCreds);
+      // Nota da M1-T6.G6: os handlers do Baileys nao podem rejeitar (rejeicao nao tratada derruba
+      // o processo). Gravar as credenciais (disco cheio, permissao) e a troca de estado viram log.
+      sock.ev.on("creds.update", () => {
+        Promise.resolve()
+          .then(() => saveCreds())
+          .catch((err) => {
+            s.lastError = "Não foi possível guardar a sessão do WhatsApp neste servidor.";
+            log.error?.("[whatsapp] baileys creds.update:", err?.message || err);
+          });
+      });
 
-      sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+      const aoMudarConexao = async ({ connection, lastDisconnect, qr }) => {
         if (s.sock !== sock) return;
         if (qr) {
           s.status = "qr";
@@ -1026,9 +1047,16 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
             s.lastError = code === DisconnectReason.restartRequired ? null : `Conexão interrompida (código ${code || "?"}). Reconectando…`;
             s.tries += 1;
             const wait = code === DisconnectReason.restartRequired ? 500 : Math.min(30_000, 1000 * 2 ** Math.min(s.tries, 5));
-            setTimeout(() => connect(clinicId).catch(() => {}), wait);
+            setTimeout(() => connect(clinicId).catch((err) => log.error?.("[whatsapp] baileys reconectar:", err?.message || err)), wait);
           }
         }
+      };
+      sock.ev.on("connection.update", (evento) => {
+        aoMudarConexao(evento).catch((err) => {
+          // Ex.: apagar a pasta da sessao falhou (arquivo em uso no Windows, permissao).
+          s.lastError = s.lastError || "Falha ao atualizar a conexão do WhatsApp.";
+          log.error?.("[whatsapp] baileys connection.update:", err?.message || err);
+        });
       });
 
       const processarUpsert = async ({ messages, type }) => {
@@ -1109,6 +1137,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   async function disconnect(clinicId, { wipe = false } = {}) {
+    if (!sessions) return baileysState(clinicId); // SaaS: nao ha sessao do Baileys a fechar
     const s = sessions.get(clinicId);
     if (s) {
       s.manualStop = true;
@@ -1127,8 +1156,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return baileysState(clinicId);
   }
 
-  /** Ao subir o servidor: reconecta as clinicas que ja tinham lido o QR. */
+  /** Ao subir o servidor: reconecta as clinicas que ja tinham lido o QR. No SaaS, nada (M5-T5). */
   async function resumeSavedSessions() {
+    if (!sessions) return;
     const rows = await db.all("SELECT clinic_id FROM wa_connections WHERE provider = 'baileys'");
     for (const r of rows) {
       if (fs.existsSync(path.join(authDir(r.clinic_id), "creds.json"))) {
@@ -1138,6 +1168,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   async function shutdown() {
+    if (!sessions) return;
     for (const clinicId of sessions.keys()) {
       const s = sessions.get(clinicId);
       s.manualStop = true;
@@ -1235,6 +1266,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     connect,
     disconnect,
     resumeSavedSessions,
+    /** false com PULSO_SAAS=1 (M5-T5): sem Baileys neste processo. */
+    baileysLigado,
     shutdown,
     upsertContact,
     insertMessage,

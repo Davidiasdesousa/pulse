@@ -361,7 +361,8 @@ export async function startServer({ role = "all", port = Number(process.env.PORT
   const { app, wa, db, jobs } = await createApp({ role });
   const server = app.listen(port, host, () => {
     console.log(`Pulso (${role}) rodando em http://${host}:${port}`);
-    wa.resumeSavedSessions().catch(() => {});
+    // [trilha A] M5-T5: no SaaS (PULSO_SAAS=1) nao ha Baileys a retomar.
+    if (wa.baileysLigado) wa.resumeSavedSessions().catch((err) => console.error("[whatsapp] retomar sessões:", err?.message || err));
   });
   let encerrando = false;
   const encerrar = async (sinal) => {

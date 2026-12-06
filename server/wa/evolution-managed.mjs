@@ -17,7 +17,8 @@ export const MANAGED = "evolution_managed";
 /**
  * Provedores que a clinica ve e pode ativar. `PULSO_WA_PROVIDERS` (lista) manda; sem ela, com
  * `PULSO_SAAS=1`: `evolution_managed,meta`; instalacao propria: todos, e o gerenciado so se a
- * Evolution da plataforma estiver configurada (`temEvolution`).
+ * Evolution da plataforma estiver configurada (`temEvolution`). Com `PULSO_SAAS=1` o `baileys`
+ * nunca entra, nem se a lista pedir (M5-T5).
  *
  * @param {string[]} todos
  * @param {{ env?: Record<string, string|undefined>, temEvolution?: boolean }} [opts]
@@ -28,8 +29,13 @@ export function provedoresPermitidos(todos, { env = process.env, temEvolution = 
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  // M5-T5: no SaaS o Baileys (sessao em memoria e em disco, uma por processo) nao existe, nem
+  // pela lista.
+  if (env.PULSO_SAAS === "1") {
+    const saas = lista.length ? lista.filter((p) => todos.includes(p)) : [MANAGED, "meta"];
+    return new Set(saas.filter((p) => p !== "baileys"));
+  }
   if (lista.length) return new Set(lista.filter((p) => todos.includes(p)));
-  if (env.PULSO_SAAS === "1") return new Set([MANAGED, "meta"]);
   return new Set(todos.filter((p) => p !== MANAGED || temEvolution));
 }
 
