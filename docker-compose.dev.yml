@@ -20,7 +20,8 @@ x-pulso-app: &pulso-app
     PULSO_SETUP_TOKEN: ${PULSO_SETUP_TOKEN:-pulso-dev-stack}
     # O Caddy fica na frente: confiar no X-Forwarded-For dele.
     PULSO_TRUST_PROXY: "1"
-  # data/ compartilhado: sus.sqlite (o worker escreve, as APIs leem), midia e exames.
+  # data/ compartilhado: sus.sqlite (o worker escreve, as APIs leem) e o storage local dos
+  # arquivos (data/storage, M4). Com PULSO_STORAGE=s3 (profile storage) os arquivos vao para o MinIO.
   volumes:
     - pulso-stack-data:/app/data
   depends_on:
