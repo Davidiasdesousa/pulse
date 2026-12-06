@@ -43,6 +43,23 @@ test("clinics: o Modo Agencia cria ate o limite; o seguinte (e o clone) da 403 L
   await limites({});
 });
 
+test("revisao M7a I2: clone (que grava is_demo = 1) conta no limite de clinicas", async () => {
+  const antes = await usoAtual(A.db, "acc_lim", "clinics");
+  await limites({ clinics: antes + 1 });
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await post("/api/admin/agency/clinics/clone", { name: `Clone ${i}`, sourceClinicId: "cli_lim", cloneSampleData: false });
+    out.push(r.status === 201 ? "201" : `${r.status}:${r.json.code}`);
+  }
+  assert.deepEqual(out, ["201", "403:LIMIT_REACHED", "403:LIMIT_REACHED"]);
+  assert.equal(await usoAtual(A.db, "acc_lim", "clinics"), antes + 1, "o clone entrou na conta");
+  const real = await post("/api/admin/agency/clinics", { name: "Real depois do clone" });
+  assert.equal(real.json.code, "LIMIT_REACHED");
+  // O clone com is_demo = 1 viraria a clinica padrao da dona (ORDER BY is_demo DESC) nos testes seguintes.
+  await A.db.run("UPDATE clinics SET is_demo = 0 WHERE account_id = 'acc_lim'");
+  await limites({});
+});
+
 test("professionals: cadastro e reativacao param no limite (soma das clinicas da conta)", async () => {
   const usados = await usoAtual(A.db, "acc_lim", "professionals");
   await limites({ professionals: usados + 1 });

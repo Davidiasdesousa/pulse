@@ -3,7 +3,9 @@
 // concorrentes ate o commit (D20), entao duas criacoes no ultimo lugar nao passam juntas.
 //
 // Uso por limite (sempre somado na conta inteira, D11):
-// - clinics: clinicas da conta (fora as de exemplo).
+// - clinics: clinicas da conta, fora as de exemplo do seed (marca propria `exemplo = 1`).
+//   `is_demo` nao entra na conta (revisao M7a, I2): o clone do Modo Agencia grava `is_demo = 1`
+//   e escaparia do limite.
 // - professionals: profissionais ativos nas clinicas da conta.
 // - members: pessoas distintas (users) nas equipes das clinicas da conta.
 // - whatsapp_numbers: clinicas da conta com conexao de WhatsApp (wa_connections). Reconectar a
@@ -54,7 +56,7 @@ export async function usoAtual(db, accountId, key) {
   const n = async (sql) => Number((await db.one(sql, [accountId]))?.n || 0);
   switch (key) {
     case "clinics":
-      return n("SELECT COUNT(*) AS n FROM clinics WHERE account_id = ? AND is_demo = 0");
+      return n("SELECT COUNT(*) AS n FROM clinics WHERE account_id = ? AND exemplo = 0");
     case "professionals":
       return n("SELECT COUNT(*) AS n FROM professionals p JOIN clinics c ON c.id = p.clinic_id WHERE c.account_id = ? AND p.active = 1");
     case "members":
