@@ -1,18 +1,39 @@
 /**
  * Enche o banco LOCAL com 3 meses de operação da clínica demo (cli_helena), para prints.
- *   node scripts/popular-3-meses.mjs
+ *   node scripts/popular-3-meses.mjs                       (SQLite: PULSO_DB_PATH ou o padrão)
+ *   DATABASE_URL=postgres://... node scripts/popular-3-meses.mjs   (Postgres: migra e semeia se preciso)
  * Pode rodar de novo: apaga o que gerou antes (ids op3_*) e gera tudo outra vez, igual.
  * Não mexe no dia de hoje (o "dia demo", ids apt_demo_*, cuida dele).
  */
 import crypto from "node:crypto";
-import { openDatabase } from "../server/db.mjs";
+import { getDb, openDatabase } from "../server/db.mjs";
 import { wrapSqlite } from "../server/data/db.mjs";
 
-const db = wrapSqlite(openDatabase(process.env.PULSO_DB_PATH));
-// Comando reutilizavel sobre a interface Db: stmt(sql).run(...params).
-const stmt = (sql) => ({ run: (...params) => db.run(sql, params) });
-// Os pacientes entram depois da agenda (a etapa do funil sai do histórico): confere as chaves no fim.
-await db.script("PRAGMA foreign_keys = OFF");
+let db;
+if (process.env.DATABASE_URL) {
+  const { createPgDb } = await import("../server/data/pg.mjs");
+  const { migrate } = await import("../server/migrate.mjs");
+  const { seedDatabase } = await import("../server/seed.mjs");
+  const { isDemoEnabled } = await import("../server/security.mjs");
+  db = createPgDb(process.env.DATABASE_URL, { max: 2 });
+  // Igual ao boot do app: schema pelas migracoes e a clinica de exemplo se o banco esta vazio.
+  await migrate(db);
+  await seedDatabase(db, { withDemoUser: isDemoEnabled() });
+} else {
+  // M2-T7: remover ramo sqlite
+  db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+}
+// Horario local de SP (-03:00) -> instante UTC com Z (D4: e assim que o app grava e compara).
+const LOCAL_SP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d-03:00$/;
+const utc = (v) => (typeof v === "string" && LOCAL_SP.test(v) ? new Date(v).toISOString() : v);
+/**
+ * Comando reutilizavel sobre a interface Db: stmt(sql).run(...params). Instantes em horario
+ * local viram UTC na gravacao; `manterLocal` sao as posicoes da agenda (starts_at/ends_at),
+ * que o app compara pela data local e ficam com -03:00.
+ */
+const stmt = (sql, manterLocal = []) => ({
+  run: (...params) => db.run(sql, params.map((v, i) => (manterLocal.includes(i) ? v : utc(v)))),
+});
 const CLI = "cli_helena";
 if (!(await db.one("SELECT 1 FROM clinics WHERE id = ?", [CLI]))) {
   console.error("Clínica demo não encontrada. Rode o servidor uma vez para criar o banco.");
@@ -186,7 +207,7 @@ const insAg = stmt(`
     confirmed_at, checked_in_at, called_at, called_room, chief_complaint, channel, notes, created_at, updated_at, risk, escuta_json,
     started_at, finished_at, desfecho_json)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, NULL, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '{}')
-`);
+`, [7, 8]);
 const insTx = stmt(`
   INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, pix_txid, pix_payload, due_date, paid_at, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
@@ -199,7 +220,12 @@ const METODOS = [["dinheiro", 26], ["cartao_credito", 30], ["cartao_debito", 16]
 const SALAS = { prof_helena: "Consultório 01", prof_rafael: "Consultório 02", prof_camila: "Consultório 03" };
 
 const cont = { ag: 0, tx: 0, notas: 0, noShow: 0, canc: 0 };
-await db.tx(async () => {
+// Os pacientes entram depois da agenda (a etapa do funil sai do histórico), mas as chaves
+// estrangeiras valem na hora (no Postgres sempre): a agenda, o dinheiro e as evoluções são
+// sorteados aqui, na mesma ordem, e gravados depois dos pacientes.
+const depoisDosPacientes = [];
+const adiar = (cmd) => ({ run: (...params) => { depoisDosPacientes.push([cmd, params]); } });
+{
 for (const a of ags) {
   const p = pacientePara(a.dia);
   const sid = peso(SERVICOS_DE[a.prof.id] || [[servicos[0].id, 1]]);
@@ -239,7 +265,7 @@ for (const a of ags) {
     : "{}";
   const aid = id("apt");
   const kind = sid === "srv_retorno_exames" ? "return" : canal === "admin" && chance(0.1) ? "fit_in" : "consultation";
-  await insAg.run(
+  await adiar(insAg).run(
     aid, CLI, p.id, a.prof.id, sid, kind, s.name, ini, fimAg, s.duration_min, status,
     s.price_cents, comSinal ? s.deposit_cents : 0, depStatus, depPagoEm,
     crypto.randomBytes(12).toString("hex"),
@@ -255,16 +281,16 @@ for (const a of ags) {
 
   // Dinheiro: sinal no Pix (se teve) e o resto no dia, na forma que o paciente quis.
   if (comSinal) {
-    await insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "sinal_pix", `Sinal · ${s.name} (${p.nome})`, s.deposit_cents, "pix", sinalPago ? "paid" : "pending", a.dia, depPagoEm, criado);
+    await adiar(insTx).run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "sinal_pix", `Sinal · ${s.name} (${p.nome})`, s.deposit_cents, "pix", sinalPago ? "paid" : "pending", a.dia, depPagoEm, criado);
     cont.tx++;
   }
   if (atendido) {
     const resto = s.price_cents - (sinalPago ? s.deposit_cents : 0);
-    await insTx.run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "consulta", `${s.name} (${p.nome})`, resto, peso(METODOS), "paid", a.dia, terminou, terminou);
+    await adiar(insTx).run(id("tx"), CLI, p.id, aid, a.prof.id, "income", "consulta", `${s.name} (${p.nome})`, resto, peso(METODOS), "paid", a.dia, terminou, terminou);
     cont.tx++;
     if (chance(0.82)) {
       const autor = a.prof.name;
-      await insNota.run(
+      await adiar(insNota).run(
         id("note"), CLI, p.id, aid, a.prof.id, autor, `${s.name}`,
         `${caso[0]}.${p.remedio ? ` Em uso de ${p.remedio}.` : ""}${p.alergia ? ` Alergia a ${p.alergia}.` : ""}`,
         `Bom estado geral, corado, hidratado. Sem outras alterações ao exame.`,
@@ -274,7 +300,7 @@ for (const a of ags) {
     }
   }
 }
-});
+}
 
 // ---------------------------------------------------------------- pacientes no banco (etapa do funil pelo histórico)
 const insPac = stmt(`
@@ -305,9 +331,10 @@ for (const p of pacientes) {
   await insPac.run(
     p.id, CLI, p.nome, p.fone, p.email, p.nasc, stage, valor, p.fonte, p.fonte === "google" ? "google" : p.fonte === "instagram" ? "instagram" : "",
     p.fonte === "google" ? "checkup-dez" : "", p.alergia, p.remedio, p.sangue, queixa,
-    JSON.stringify(tags), JSON.stringify([{ stage, at: p.criadoEm, note: "Cadastro inicial no funil" }]), ult, p.criadoEm, ult || p.criadoEm,
+    JSON.stringify(tags), JSON.stringify([{ stage, at: utc(p.criadoEm), note: "Cadastro inicial no funil" }]), ult, p.criadoEm, ult || p.criadoEm,
   );
 }
+for (const [cmd, params] of depoisDosPacientes) await cmd.run(...params);
 });
 const ativos = pacientes.filter((p) => p.consultas.length || p.criadoEm >= INICIO);
 
@@ -396,7 +423,7 @@ for (const [cat, desc, valor, met, dia] of [["folha", "Folha da recepção e enf
 // Receita dos 9 meses anteriores, subindo devagar até o ritmo atual (o gráfico de 12 meses fica contínuo).
 {
   const porMes = await db.one("SELECT COUNT(*) n, AVG(amount_cents) m FROM transactions WHERE clinic_id = ? AND id LIKE 'op3_tx%' AND category = 'consulta' AND created_at >= ? AND created_at < ?",
-    [CLI, iso(somaDias(INICIO, 0), 0), iso(somaDias(INICIO, 30), 0)]);
+    [CLI, utc(iso(somaDias(INICIO, 0), 0)), utc(iso(somaDias(INICIO, 30), 0))]);
   const ritmo = Math.round((porMes.n || 150) * 1.4);
   const valores = servicos.map((x) => x.price_cents);
   const primeiroDia = `${INICIO.slice(0, 7)}-01`;
@@ -518,9 +545,8 @@ for (const [i, p] of comConversa.entries()) {
 }
 });
 
-await db.script("PRAGMA foreign_keys = ON");
-const quebradas = await db.all("PRAGMA foreign_key_check");
-if (quebradas.length) console.warn("Chaves quebradas:", quebradas.slice(0, 5));
+// Sem PRAGMA foreign_keys OFF/ON nem foreign_key_check: os pacientes sao gravados antes da
+// agenda (ver depoisDosPacientes), entao as chaves valem a cada INSERT nos dois bancos.
 
 const resumo = await db.all(`
   SELECT substr(created_at,1,7) mes,

@@ -4,10 +4,12 @@
  *
  *   node scripts/usuario.mjs --email voce@clinica.com --senha 'SenhaForte!2026' [--nome "Dra. Ana"]
  *
+ * Banco: DATABASE_URL (Postgres, ja migrado pelo app) ou PULSO_DB_PATH/arquivo padrao (SQLite).
+ *
  * O usuario vira dono de TODAS as clinicas da instalacao (use --clinica <id> para uma so).
  * Senhas com menos de 10 caracteres so sao aceitas fora de producao (conta de teste local).
  */
-import { backfillClinicMembers, getDb, hashPassword, makeId, openDatabase } from "../server/db.mjs";
+import { backfillClinicMembers, getDb, hashPassword, makeId } from "../server/db.mjs";
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -19,8 +21,14 @@ const password = String(arg("senha") || "");
 const name = String(arg("nome") || email);
 const onlyClinic = arg("clinica");
 
+const USO = "Uso: node scripts/usuario.mjs --email <login> --senha <senha> [--nome <nome>] [--clinica <id>]";
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(USO);
+  console.log("Banco: DATABASE_URL (Postgres) ou PULSO_DB_PATH (SQLite).");
+  process.exit(0);
+}
 if (!email || !password) {
-  console.error("Uso: node scripts/usuario.mjs --email <login> --senha <senha> [--nome <nome>] [--clinica <id>]");
+  console.error(USO);
   process.exit(1);
 }
 if (password.length < 10) {
@@ -31,8 +39,10 @@ if (password.length < 10) {
   console.warn("AVISO: senha fraca. Use so para teste local, nunca num servidor publicado.");
 }
 
-// getDb() ja respeita PULSO_DB_PATH e devolve o Db embrulhado (os helpers sao assincronos).
-const db = getDb();
+// Postgres pelo DATABASE_URL; senao getDb() (respeita PULSO_DB_PATH e devolve o Db embrulhado).
+const db = process.env.DATABASE_URL
+  ? (await import("../server/data/pg.mjs")).createPgDb(process.env.DATABASE_URL, { max: 2 })
+  : getDb(); // M2-T7: remover ramo sqlite
 await backfillClinicMembers(db);
 
 const clinics = onlyClinic
