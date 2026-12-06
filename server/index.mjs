@@ -27,6 +27,7 @@ import { createMinhaContaRouter } from "./minha-conta.mjs"; // [trilha B]
 import { validarPlanoPadrao } from "./billing/planos.mjs"; // [trilha B]
 import { createBillingWebhookRouter } from "./billing/webhook.mjs"; // [trilha B]
 import { createBillingRouter } from "./billing/checkout.mjs"; // [trilha B]
+import { createSitePublicoGuard } from "./billing/site-publico.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -190,6 +191,8 @@ export async function createApp({
   app.use("/api/public/billing", createBillingWebhookRouter(db, { mailer, log }));
   // Assinatura no painel e status para as faixas (M7-T5/T8): livre em somente leitura.
   app.use("/api/admin/billing", createBillingRouter(db, { asaas: billingAsaas, log }));
+  // Site publico e agendamento fora do ar com a conta em somente leitura (M7-T8).
+  app.use("/api/public", createSitePublicoGuard(db));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas

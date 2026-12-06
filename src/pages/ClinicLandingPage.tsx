@@ -133,6 +133,8 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
   const [otherClinics, setOtherClinics] = useState<ClinicBrief[]>([]);
   const [loading, setLoading] = useState<boolean>(!initialData);
   const [error, setError] = useState<string>("");
+  // M7-T8: conta da clinica fora do ar (somente leitura, suspensa, cancelada ou sem o site).
+  const [indisponivel, setIndisponivel] = useState<boolean>(false);
   const [scrolled, setScrolled] = useState<boolean>(false);
   const [selectedPalette, setSelectedPalette] = useState<ClinicalPalette | null>(
     () => paletteOverride || readUrlPaletteOverride(),
@@ -159,6 +161,7 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
     let cancelled = false;
     setLoading(true);
     setError("");
+    setIndisponivel(false);
 
     Promise.all([
       api.pub.getClinic(slug),
@@ -174,6 +177,7 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
+        setIndisponivel((err as { code?: string } | null)?.code === "CLINIC_UNAVAILABLE");
         setError(
           err instanceof Error ? err.message : "Não foi possível carregar a página da clínica.",
         );
@@ -248,7 +252,7 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
         <div className="portal-container">
           <div className="panel">
             <p className="page-eyebrow">Clínica indisponível</p>
-            <h1 className="page-title">Não encontramos esta página.</h1>
+            <h1 className="page-title">{indisponivel ? "Página temporariamente indisponível." : "Não encontramos esta página."}</h1>
             <p className="panel-sub">
               {error || "Verifique o endereço ou acesse o painel administrativo."}
             </p>

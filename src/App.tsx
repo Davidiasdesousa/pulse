@@ -24,6 +24,7 @@ const ContaPaginas = lazy(() => import("./pages/Conta").then((m) => ({ default: 
 import { FaixaSuporte } from "./components/FaixaSuporte"; // [trilha B] M6-T9
 import type { Impersonacao } from "./lib/api-platform"; // [trilha B] M6-T9
 import { SuporteEncerrado } from "./components/SuporteEncerrado"; // [trilha B] M6-T9
+import { FaixaCobranca } from "./components/FaixaCobranca"; // [trilha B] M7-T8
 const MinhaConta = lazy(() => import("./pages/MinhaConta").then((m) => ({ default: m.MinhaConta }))); // [trilha B] M6-T10
 const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
 
@@ -408,6 +409,7 @@ export const App: React.FC = () => {
       )}
       <AvisoEmailNaoConfirmado user={auth.user} />
       <FaixaSuporte impersonation={(auth as AuthMeResponse & { impersonation?: Impersonacao }).impersonation} />
+      <FaixaCobranca clinicId={adminCtx?.clinic?.id} />
       {adminError && (
         <div className="auth-error" role="alert">
           {adminError}

@@ -314,4 +314,6 @@ export const ACAO_LABEL: Record<string, string> = {
   "view.account": "Abriu uma conta",
   "view.audit": "Viu a auditoria",
   "view.system": "Viu o sistema",
+  "view.billing": "Viu a cobrança",
+  "account.billing_status": "Status da cobrança forçado",
 };

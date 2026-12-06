@@ -10,6 +10,7 @@ import { createPlatformAuthRouter, requirePlatformAdmin } from "./auth.mjs";
 import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, setSuporteCookie } from "./impersonacao.mjs";
 import { LIMITES, estimarMrr, lerEvolution, lerFilas, planoExiste } from "./sistema.mjs";
 import { montarRotasPlanos } from "../billing/planos.mjs";
+import { montarRotasCobranca } from "../billing/plataforma.mjs";
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const POR_PAGINA = 25;
@@ -309,6 +310,8 @@ export function createPlatformRouter(db, { mfaLimiter } = {}) {
 
   // Catalogo de planos (M7-T1).
   montarRotasPlanos(router, db, { soDono, motivoDe });
+  // Cobranca (M7-T8): painel e forcar status.
+  montarRotasCobranca(router, db, { soDono, motivoDe });
 
   // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
   router.post("/impersonate", async (req, res) => {

@@ -112,3 +112,20 @@
     animation: none;
   }
 }
+
+/* ---------- Superadmin: forçar status (M7-T8) ---------- */
+.sa-form-linha {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.sa-form-linha .input {
+  width: auto;
+  min-width: 0;
+}
+
+.sa-form-linha input[type="number"] {
+  width: 6rem;
+}
