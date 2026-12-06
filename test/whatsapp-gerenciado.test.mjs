@@ -547,3 +547,34 @@ test("revisão da M5b, M-1: o eco casa a saída mais provável (incerta antes de
   assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m1_desc'")).wa_id, null);
   assert.equal((await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0M1ECO0003'")).author, "Celular");
 });
+
+test("revisão da M5b, M-2: eco que confirma antes da resposta do sendText dispara o onEnviada uma vez só", async () => {
+  const contato = await conversaAberta();
+  const enviadas = [];
+  app.wa.setHooks({ onEnviada: (p) => enviadas.push(p.messageId) });
+  const m = await msgNaFila(contato, "Eco antes da resposta");
+  evo.ctl.atrasoEnvioMs = 800;
+  let envio;
+  try {
+    envio = app.wa.processarEnvio(CLI, m.id);
+    // A Evolution já mandou (o eco chega) mas ainda não respondeu ao sendText.
+    for (let i = 0; i < 50 && !(await app.db.one("SELECT send_attempt_at FROM wa_messages WHERE id = ?", [m.id])).send_attempt_at; i++) await new Promise((ok) => setTimeout(ok, 20));
+    await postarFixture(ecoDe("Eco antes da resposta", "3EB0M2ECO0001"));
+    await drenar();
+    assert.deepEqual(enviadas.filter((id) => id === m.id), [m.id], "o eco confirmou e disparou");
+    await envio;
+  } finally {
+    evo.ctl.atrasoEnvioMs = 0;
+  }
+  assert.deepEqual(enviadas.filter((id) => id === m.id), [m.id], "a resposta do sendText não dispara de novo");
+  const linha = await app.db.one("SELECT status, wa_id FROM wa_messages WHERE id = ?", [m.id]);
+  assert.deepEqual({ ...linha }, { status: "sent", wa_id: "3EB0M2ECO0001" });
+  // Incerta confirmada pelo eco também dispara.
+  const inc = await app.db.one(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES ('wam_m2_inc', ?, ?, 'out', 'Equipe', 'Incerta M2', '{}', 'uncertain', ?) RETURNING id",
+    [CLI, contato, new Date().toISOString()],
+  );
+  await postarFixture(ecoDe("Incerta M2", "3EB0M2ECO0002"));
+  await drenar();
+  assert.ok(enviadas.includes(inc.id));
+});

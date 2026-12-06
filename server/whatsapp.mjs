@@ -866,7 +866,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         const alvo = await tx.one(
           // Revisao da M5b (M-1): a mais provavel primeiro (incerta, enviando, enviada; a mais
           // recente), e nunca a que falhou sem chegar a Evolution (instancia desconectada).
-          `SELECT id FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND wa_id IS NULL AND body = ?
+          `SELECT id, status, meta_json FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND wa_id IS NULL AND body = ?
              AND status IN ('queued', 'failed', 'uncertain', 'sent') AND author <> 'Celular' AND COALESCE(send_attempt_at, created_at) >= ?
              AND NOT (status = 'failed' AND COALESCE(error, '') LIKE '%desconectado%')
            ORDER BY CASE status WHEN 'uncertain' THEN 0 WHEN 'queued' THEN 1 WHEN 'sent' THEN 2 ELSE 3 END, created_at DESC, seq DESC LIMIT 1${forNoKeyUpdate(tx)}`,
@@ -874,8 +874,18 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         );
         if (!alvo) return null;
         await tx.run("UPDATE wa_messages SET wa_id = ?, status = 'sent', error = NULL WHERE id = ?", [waId, alvo.id]);
-        return { eco: alvo.id };
+        return { eco: alvo.id, antes: alvo.status, meta_json: alvo.meta_json };
       });
+      // Revisao da M5b (M-2): o eco confirmou o envio antes da resposta do sendText (ou de uma
+      // incerta/nao enviada): dispara o onEnviada aqui. Sem duplicar: a linha ja esta `sent`, e o
+      // worker so marca (e dispara) se ainda estiver `queued`; `sent` sem wa_id ja disparou.
+      if (eco?.eco && eco.antes !== "sent") {
+        let meta = {};
+        try {
+          meta = JSON.parse(eco.meta_json || "{}") || {};
+        } catch {}
+        await fireHook("onEnviada", { clinicId, messageId: eco.eco, contactId: contact.id, meta });
+      }
       if (eco) return null;
     }
     await fireHook("onHumanReply", { clinicId, contactId: contact.id });
