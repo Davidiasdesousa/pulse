@@ -189,7 +189,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     let row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
     if (!row) {
       await db.run(
-        "INSERT OR IGNORE INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, 'baileys', '', ?, ?)",
+        "INSERT INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, 'baileys', '', ?, ?) ON CONFLICT DO NOTHING",
         [clinicId, "pwh_" + crypto.randomBytes(20).toString("hex"), new Date().toISOString()],
       );
       row = await db.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);

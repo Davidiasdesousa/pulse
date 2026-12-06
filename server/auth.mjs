@@ -159,7 +159,7 @@ export async function getMembershipRole(db, userId, clinicId) {
 
 export async function addClinicMember(db, userId, clinicId, role = "owner") {
   await db.run(
-    "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
     [userId, clinicId, role, new Date().toISOString()],
   );
 }

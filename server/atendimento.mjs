@@ -279,7 +279,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
         await tx.run("DELETE FROM wa_department_members WHERE department_id = ?", [depId]);
         for (const uid of memberIds.map(String)) {
           if (await handlesChat(clinicId, uid, tx)) {
-            await tx.run("INSERT OR IGNORE INTO wa_department_members (department_id, user_id) VALUES (?, ?)", [depId, uid]);
+            await tx.run("INSERT INTO wa_department_members (department_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", [depId, uid]);
           }
         }
       }

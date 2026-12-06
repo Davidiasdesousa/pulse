@@ -77,6 +77,21 @@ function addMonths(dateStr, n) {
   return base.toISOString().slice(0, 10);
 }
 
+/** Soma (ou subtrai) dias de uma data AAAA-MM-DD. */
+export function addDays(dateStr, n) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+/**
+ * Faixa [início, fim) em UTC (ISO) de um mês civil de São Paulo (UTC-3, sem horário de verão).
+ * Substitui `substr(datetime(created_at, '-3 hours'), 1, 7) = ?`, que não existe no Postgres:
+ * created_at é ISO em UTC, então a comparação de texto equivale à de instantes.
+ */
+export function monthRangeSp(month) {
+  return [`${month}-01T03:00:00.000Z`, `${addMonths(`${month}-01`, 1).slice(0, 7)}-01T03:00:00.000Z`];
+}
+
 const validDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : null);
 const validMonth = (v) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || "")) ? String(v) : null);
 const cents = (v) => Math.max(0, Math.round(Number(v) || 0));
@@ -212,8 +227,9 @@ export async function buildMonthReport(db, clinicId, month) {
     s.payoutCents += p.payoutCents;
   }
 
+  const [monthStart, monthEnd] = monthRangeSp(month);
   s.newPatients = Number(
-    (await db.one("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ? AND substr(datetime(created_at, '-3 hours'), 1, 7) = ?", [clinicId, month]))?.n || 0,
+    (await db.one("SELECT COUNT(*) AS n FROM patients WHERE clinic_id = ? AND created_at >= ? AND created_at < ?", [clinicId, monthStart, monthEnd]))?.n || 0,
   );
 
   const decided = s.completed + s.noShow;
@@ -510,10 +526,10 @@ export function createGestaoRouter(db) {
       ? await db.one(
             `SELECT
                SUM(CASE WHEN substr(starts_at, 1, 10) = ? AND status NOT IN ('cancelled','blocked') AND kind != 'block' THEN 1 ELSE 0 END) AS hoje,
-               SUM(CASE WHEN substr(starts_at, 1, 10) >= date(?, '-30 day') AND substr(starts_at, 1, 10) <= ? AND status = 'completed' THEN 1 ELSE 0 END) AS mes,
+               SUM(CASE WHEN substr(starts_at, 1, 10) >= ? AND substr(starts_at, 1, 10) <= ? AND status = 'completed' THEN 1 ELSE 0 END) AS mes,
                COUNT(DISTINCT CASE WHEN status = 'completed' THEN patient_id END) AS pacientes
              FROM appointments WHERE clinic_id = ? AND professional_id = ?`,
-            [hoje, hoje, hoje, req.clinic.id, prof.id],
+            [hoje, addDays(hoje, -30), hoje, req.clinic.id, prof.id],
           )
       : null;
     return {

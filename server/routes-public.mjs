@@ -652,7 +652,7 @@ export function createPublicRouter(db) {
                 birth_date = CASE WHEN ? != '' AND TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
                 chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END,
                 stage = ?,
-                estimated_value_cents = MAX(estimated_value_cents, ?),
+                estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
                 stage_history_json = ?,
                 updated_at = ?
             WHERE id = ?
@@ -668,6 +668,7 @@ export function createPublicRouter(db) {
             chiefComplaint,
             chiefComplaint,
             nextStage,
+            service.price_cents,
             service.price_cents,
             JSON.stringify(history),
             nowIso,
@@ -1500,11 +1501,11 @@ ${noteLine}` : noteLine;
           await tx.run(`
             UPDATE patients
             SET stage = 'active_patient',
-                estimated_value_cents = MAX(estimated_value_cents, ?),
+                estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
                 stage_history_json = ?,
                 updated_at = ?
             WHERE id = ?
-          `, [row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
+          `, [row.final_cents, row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
         }
 
         const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1", [row.id]);

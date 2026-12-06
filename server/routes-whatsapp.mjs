@@ -692,13 +692,23 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     if (!seesAll(req)) {
       // Arquivo de conversa de outro setor: nao existe para quem nao ve a conversa.
       const scope = conversationScope(req);
-      const ok = await db.one(
+      // json_extract não existe no Postgres: LIKE largo no texto do meta_json e confirmação no JS.
+      const file = String(req.params.file);
+      const likeFile = `%"file":${JSON.stringify(file).replace(/[\\%_]/g, "\\$&")}%`;
+      const candidatos = await db.all(
         `
-          SELECT 1 FROM wa_messages m JOIN wa_contacts c ON c.id = m.contact_id
-          WHERE m.clinic_id = ? AND json_extract(m.meta_json, '$.media.file') = ? AND ${scope.sql} LIMIT 1
+          SELECT m.meta_json FROM wa_messages m JOIN wa_contacts c ON c.id = m.contact_id
+          WHERE m.clinic_id = ? AND m.meta_json LIKE ? ESCAPE '\\' AND ${scope.sql}
         `,
-        [req.clinic.id, String(req.params.file), ...scope.params],
+        [req.clinic.id, likeFile, ...scope.params],
       );
+      const ok = candidatos.some((r) => {
+        try {
+          return JSON.parse(r.meta_json)?.media?.file === file;
+        } catch {
+          return false;
+        }
+      });
       if (!ok) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
     }
     const inline = /\.(ogg|mp3|m4a|jpg|png|webp)$/.test(full);

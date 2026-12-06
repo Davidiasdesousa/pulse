@@ -562,7 +562,7 @@ export async function backfillClinicMembers(db) {
   for (const user of orphans) {
     for (const clinic of clinics) {
       await db.run(
-        "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
         [user.id, clinic.id, user.role || "owner", nowIso],
       );
     }

@@ -1344,7 +1344,7 @@ try {
       });
       for (const m of team.members) {
         if (m.id !== ana.id && m.id !== bruno.id) {
-          await db.run("INSERT OR REPLACE INTO wa_agent_status (clinic_id, user_id, available, updated_at) VALUES (?, ?, 0, ?)", [clinicA.id, m.id, new Date().toISOString()]);
+          await db.run("INSERT INTO wa_agent_status (clinic_id, user_id, available, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT (clinic_id, user_id) DO UPDATE SET available = excluded.available, updated_at = excluded.updated_at", [clinicA.id, m.id, new Date().toISOString()]);
         }
       }
       await httpJson("/api/admin/whatsapp/team/me", { method: "PUT", headers: HB, body: JSON.stringify({ available: false }) });

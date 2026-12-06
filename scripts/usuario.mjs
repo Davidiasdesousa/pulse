@@ -63,7 +63,7 @@ if (existing) {
 
 for (const c of clinics) {
   await db.run(
-    "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)",
+    "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?) ON CONFLICT DO NOTHING",
     [userId, c.id, now],
   );
 }

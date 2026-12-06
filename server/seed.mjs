@@ -359,7 +359,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         "cli_helena",
         nowIso
 ]);
-      const memberInsert = "INSERT OR IGNORE INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)";
+      const memberInsert = "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?) ON CONFLICT DO NOTHING";
       for (const c of clinics) await tx.run(memberInsert, ["usr_admin", c.id, nowIso]);
     }
 

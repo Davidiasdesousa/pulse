@@ -259,7 +259,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   async function getRow(clinicId) {
     let row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
     if (!row) {
-      await db.run("INSERT OR IGNORE INTO clinic_ai (clinic_id, updated_at) VALUES (?, ?)", [clinicId, new Date().toISOString()]);
+      await db.run("INSERT INTO clinic_ai (clinic_id, updated_at) VALUES (?, ?) ON CONFLICT DO NOTHING", [clinicId, new Date().toISOString()]);
       row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
     }
     return row;
