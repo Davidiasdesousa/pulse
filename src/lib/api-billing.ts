@@ -60,6 +60,8 @@ export interface AssinaturaResumo {
   status: "pending" | "active" | "overdue" | "cancelled";
   invoiceUrl: string | null;
   nextDueDate: string | null;
+  /** Upgrade esperando o pagamento da fatura com o valor novo (revisão M7b, I4). */
+  pendingPlanId?: string | null;
   linked: boolean;
   createdAt: string;
   updatedAt: string;
@@ -116,7 +118,7 @@ export const apiBilling = {
   status: () => chamar<StatusCobranca>("/api/admin/billing/status", { clinica: true }),
   assinatura: () => chamar<Assinatura>("/api/admin/billing", { clinica: true }),
   contratar: (planId: string, cpfCnpj?: string) =>
-    chamar<{ ok: boolean; mode: "create" | "change"; subscription: AssinaturaResumo }>("/api/admin/billing/checkout", {
+    chamar<{ ok: boolean; mode: "create" | "change"; pending?: boolean; subscription: AssinaturaResumo }>("/api/admin/billing/checkout", {
       method: "POST",
       body: { planId, ...(cpfCnpj ? { cpfCnpj } : {}) },
       clinica: true,

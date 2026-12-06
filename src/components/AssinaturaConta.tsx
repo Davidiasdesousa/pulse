@@ -54,7 +54,13 @@ export const AssinaturaConta: React.FC = () => {
     setAviso("");
     try {
       const r = await apiBilling.contratar(escolhido, precisaDocumento ? documento : undefined);
-      setAviso(r.mode === "change" ? "Plano trocado. As faturas em aberto já saem com o valor novo." : "Assinatura criada. Pague a fatura para ativar a conta.");
+      setAviso(
+        r.mode === "change"
+          ? r.pending
+            ? "Plano novo contratado. Ele passa a valer quando a fatura com o valor novo for paga; até lá, seu plano atual continua."
+            : "Plano trocado. As faturas em aberto já saem com o valor novo."
+          : "Assinatura criada. Pague a fatura para ativar a conta.",
+      );
       setDados(null);
       carregar();
     } catch (err) {

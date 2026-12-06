@@ -11,6 +11,16 @@
 // Nada de chamada ao Asaas dentro de tx (spec §4.1). A tx 1 reserva o checkout (linha `pending`
 // na trava `billing-account`), as chamadas ao Asaas rodam fora, e a tx 2 grava os ids. Dois
 // checkouts ao mesmo tempo: o segundo recebe 409 CHECKOUT_IN_PROGRESS.
+//
+// Idempotencia com o Asaas (revisao M7b, I3): a assinatura leva `externalReference` = id da
+// reserva e o cliente, o id da conta. Antes de criar, e depois de tempo esgotado ou falha de rede,
+// o checkout procura no Asaas e adota o que ja existir; reserva parada (queda entre o create e a
+// tx 2) e reaproveitada pela proxima tentativa, com o mesmo id. A reserva so e desfeita em 4xx
+// definitivo do Asaas.
+//
+// Troca de plano (I4): so planos publicos. Upgrade (preco maior) fica em
+// `subscriptions.pending_plan_id` e so vale no PAGO de uma fatura com o valor novo (estado.mjs);
+// downgrade vale na hora.
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "../auth.mjs";
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
@@ -61,6 +71,7 @@ function formatAssinatura(s) {
     status: s.status,
     invoiceUrl: s.invoice_url && /^https:\/\//.test(s.invoice_url) ? s.invoice_url : null,
     nextDueDate: s.next_due_date || null,
+    pendingPlanId: s.pending_plan_id || null,
     linked: Boolean(s.asaas_subscription_id),
     createdAt: s.created_at,
     updatedAt: s.updated_at,
@@ -137,7 +148,8 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
     if (!PLANO_ID.test(planId)) return erro(res, 400, "Escolha um plano.", "INVALID_PLAN");
     const conta0 = await contaDoDono(req, res);
     if (!conta0) return;
-    const plano = await db.one("SELECT * FROM plans WHERE id = ? AND active = 1", [planId]);
+    // So plano publico se contrata pelo painel (I4); plano sob medida e do superadmin.
+    const plano = await db.one("SELECT * FROM plans WHERE id = ? AND active = 1 AND public = 1", [planId]);
     if (!plano) return erro(res, 404, "Plano não encontrado.", "PLAN_NOT_FOUND");
     if (!(Number(plano.price_cents) > 0)) {
       return erro(res, 409, "Este plano ainda não tem preço definido. Fale com o suporte.", "PLAN_NOT_PURCHASABLE");
@@ -154,21 +166,22 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
       const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [accountId]);
       if (conta.status === "cancelled") return { erro: [409, "A assinatura desta conta foi cancelada. Fale com o suporte para reativar.", "ACCOUNT_CANCELLED"] };
       if (conta.status === "suspended") return { erro: [409, "A conta está suspensa. Fale com o suporte.", "ACCOUNT_SUSPENDED"] };
-      let atual = await assinaturaAtual(tx, accountId);
+      const atual = await assinaturaAtual(tx, accountId);
       if (atual && !atual.asaas_subscription_id) {
-        if (quando.getTime() - new Date(atual.created_at).getTime() < RESERVA_MS) {
+        if (quando.getTime() - new Date(atual.updated_at || atual.created_at).getTime() < RESERVA_MS) {
           return { erro: [409, "Já existe uma contratação em andamento. Aguarde um instante.", "CHECKOUT_IN_PROGRESS"] };
         }
-        await tx.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, last_error = 'abandonado', updated_at = ? WHERE id = ?", [
-          quando.toISOString(),
-          quando.toISOString(),
-          atual.id,
-        ]);
-        atual = null;
+        // Reserva parada (queda, tempo esgotado): reaproveita o mesmo id, que e a referencia
+        // externa da assinatura no Asaas; se ela chegou a ser criada, e adotada.
+        if (!conta.asaas_customer_id && !cpfCnpj) return { erro: [400, "Informe o CPF ou CNPJ de quem paga.", "CPF_CNPJ_REQUIRED"] };
+        await tx.run("UPDATE subscriptions SET plan_id = ?, last_error = NULL, updated_at = ? WHERE id = ?", [planId, quando.toISOString(), atual.id]);
+        return { modo: "criar", conta, sub: { id: atual.id } };
       }
       if (atual) {
-        if (atual.plan_id === planId) return { erro: [409, "A conta já está neste plano.", "SAME_PLAN"] };
-        return { modo: "trocar", conta, sub: atual };
+        if (atual.pending_plan_id === planId) return { erro: [409, "Este plano já está contratado e vale no pagamento da próxima fatura.", "SAME_PLAN"] };
+        if (atual.plan_id === planId && !atual.pending_plan_id) return { erro: [409, "A conta já está neste plano.", "SAME_PLAN"] };
+        const planoAtual = await tx.one("SELECT price_cents FROM plans WHERE id = ?", [atual.plan_id]);
+        return { modo: "trocar", conta, sub: atual, upgrade: Number(plano.price_cents) > Number(planoAtual?.price_cents || 0) };
       }
       if (!conta.asaas_customer_id && !cpfCnpj) return { erro: [400, "Informe o CPF ou CNPJ de quem paga.", "CPF_CNPJ_REQUIRED"] };
       const id = makeId("sub");
@@ -201,39 +214,69 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
         await lockResource(tx, "billing-account", accountId);
         const conta = await tx.one(`SELECT status FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [accountId]);
         const iso = agora().toISOString();
-        await tx.run("UPDATE subscriptions SET plan_id = ?, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
-        // Assinatura ja paga: o plano novo vale na hora. Ainda nao paga: vale no pagamento (webhook).
+        if (r1.upgrade) {
+          // Upgrade: a conta segue no plano atual ate o PAGO de uma fatura com o valor novo.
+          await tx.run("UPDATE subscriptions SET pending_plan_id = ?, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
+          return;
+        }
+        // Downgrade (ou desistir de um upgrade pendente): vale na hora.
+        await tx.run("UPDATE subscriptions SET plan_id = ?, pending_plan_id = NULL, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
         if (["active", "overdue", "read_only"].includes(conta.status) && r1.sub.status !== "pending") {
           await tx.run("UPDATE accounts SET plan_id = ?, updated_at = ? WHERE id = ?", [planId, iso, accountId]);
         }
       });
-      await audit(db, req, "billing.change_plan", { status: 200, meta: { de: r1.sub.plan_id, para: planId } });
-      return res.json({ ok: true, mode: "change", subscription: formatAssinatura(await assinaturaAtual(db, accountId)) });
+      await audit(db, req, "billing.change_plan", { status: 200, meta: { de: r1.sub.plan_id, para: planId, upgrade: Boolean(r1.upgrade) } });
+      return res.json({ ok: true, mode: "change", pending: Boolean(r1.upgrade), subscription: formatAssinatura(await assinaturaAtual(db, accountId)) });
     }
 
     // Criar: cliente (se faltar) e assinatura no Asaas, fora de tx.
+    const reservaId = r1.sub.id;
+    /** 4xx do Asaas que nao muda tentando de novo (tempo esgotado, rede e 5xx podem ter criado). */
+    const definitivo = (e) => {
+      const st = Number(/** @type {any} */ (e)?.status || 0);
+      return st >= 400 && st < 500 && st !== 408 && st !== 429;
+    };
+    const incerto = (e) => ["ASAAS_TIMEOUT", "ASAAS_NETWORK"].includes(String(/** @type {any} */ (e)?.code || ""));
     const falhar = async (e, etapa) => {
       const code = String(/** @type {any} */ (e)?.code || "ERRO").slice(0, 60);
       log?.error?.(`[cobranca] checkout da conta ${accountId} falhou em ${etapa}: ${code}`);
-      await db.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, last_error = ?, updated_at = ? WHERE id = ? AND asaas_subscription_id IS NULL", [
-        agora().toISOString(),
-        `${etapa}: ${code}`,
-        agora().toISOString(),
-        r1.sub.id,
-      ]);
+      if (definitivo(e)) {
+        await db.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, last_error = ?, updated_at = ? WHERE id = ? AND asaas_subscription_id IS NULL", [
+          agora().toISOString(),
+          `${etapa}: ${code}`,
+          agora().toISOString(),
+          reservaId,
+        ]);
+      } else {
+        // Pode ter sido criado do outro lado: a reserva fica (a proxima tentativa adota pelo id).
+        await db.run("UPDATE subscriptions SET last_error = ? WHERE id = ? AND asaas_subscription_id IS NULL", [`${etapa}: ${code}`, reservaId]);
+      }
       return erro(res, 502, "Não foi possível falar com o Asaas agora. Tente de novo em instantes.", "ASAAS_FAILED");
     };
+    /** Procura no Asaas; se a busca falha, lanca (sem confirmar que nao existe, nao cria). */
+    const achar = async (lista) => (await lista()).data.find((x) => x && x.id && !x.deleted) || null;
+
     let customerId = r1.conta.asaas_customer_id;
     if (!customerId) {
       const dono = await db.one("SELECT name, email FROM users WHERE id = ?", [r1.conta.owner_user_id]);
+      const buscarCliente = () => achar(() => asaasCli.listCustomers({ externalReference: accountId, limit: 10 }));
       try {
-        const c = await asaasCli.createCustomer({
-          name: r1.conta.name || dono?.name || "Conta Bio Leitura",
-          email: dono?.email || undefined,
-          cpfCnpj,
-          externalReference: accountId,
-          notificationDisabled: false,
-        });
+        let c = await buscarCliente();
+        if (!c) {
+          try {
+            c = await asaasCli.createCustomer({
+              name: r1.conta.name || dono?.name || "Conta Bio Leitura",
+              email: dono?.email || undefined,
+              cpfCnpj,
+              externalReference: accountId,
+              notificationDisabled: false,
+            });
+          } catch (e) {
+            if (!incerto(e)) throw e;
+            c = await buscarCliente();
+            if (!c) throw e;
+          }
+        }
         customerId = c.id;
       } catch (e) {
         return falhar(e, "cliente");
@@ -246,15 +289,32 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
       ]);
     }
     let assinatura;
+    const buscarAssinatura = () => achar(() => asaasCli.listSubscriptions({ customer: customerId, externalReference: reservaId, limit: 10 }));
     try {
-      assinatura = await asaasCli.createSubscription({
-        customer: customerId,
-        valueCents: Number(plano.price_cents),
-        nextDueDate: primeiroVencimento(r1.conta, quando),
-        cycle: ciclo,
-        description: descricao,
-        externalReference: accountId,
-      });
+      assinatura = await buscarAssinatura();
+      if (assinatura) {
+        log?.warn?.(`[cobranca] checkout da conta ${accountId}: assinatura ${assinatura.id} ja existia no Asaas (reserva ${reservaId}); adotada`);
+        // Reserva reaproveitada com outro plano: o valor do Asaas acompanha o plano escolhido agora.
+        if (typeof assinatura.value === "number" && Math.round(assinatura.value * 100) !== Number(plano.price_cents)) {
+          await asaasCli.updateSubscription(assinatura.id, { valueCents: Number(plano.price_cents), cycle: ciclo, description: descricao, updatePendingPayments: true });
+        }
+      } else {
+        try {
+          assinatura = await asaasCli.createSubscription({
+            customer: customerId,
+            valueCents: Number(plano.price_cents),
+            nextDueDate: primeiroVencimento(r1.conta, quando),
+            cycle: ciclo,
+            description: descricao,
+            externalReference: reservaId,
+          });
+        } catch (e) {
+          if (!incerto(e)) throw e;
+          assinatura = await buscarAssinatura();
+          if (!assinatura) throw e;
+          log?.warn?.(`[cobranca] checkout da conta ${accountId}: ${/** @type {any} */ (e)?.code} ao criar, mas a assinatura ${assinatura.id} existe; adotada`);
+        }
+      }
     } catch (e) {
       return falhar(e, "assinatura");
     }
@@ -278,7 +338,7 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
           fatura?.dueDate ? String(fatura.dueDate).slice(0, 20) : primeiroVencimento(r1.conta, quando),
           fatura?.id ? String(fatura.id).slice(0, 200) : null,
           agora().toISOString(),
-          r1.sub.id,
+          reservaId,
         ],
       );
     });

@@ -161,6 +161,21 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
     return json;
   }
 
+  /** GET de lista do Asaas com paginacao normalizada (limite de 100). */
+  async function listar(caminho, f, filtros) {
+    const limit = Math.min(100, Math.max(1, Number.isInteger(f.limit) ? f.limit : 100));
+    const offset = Math.max(0, Number.isInteger(f.offset) ? f.offset : 0);
+    const r = await chamar("GET", caminho, { query: { ...limpo(f, filtros), offset, limit } });
+    return {
+      ...r,
+      data: Array.isArray(r.data) ? r.data : [],
+      hasMore: Boolean(r.hasMore),
+      totalCount: Number(r.totalCount || 0),
+      limit: Number(r.limit ?? limit),
+      offset: Number(r.offset ?? offset),
+    };
+  }
+
   return {
     ambiente: amb,
     baseUrl: base,
@@ -236,6 +251,25 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
     /** Cancela (remove) a assinatura. O Asaas devolve {deleted: true, id}. */
     async cancelSubscription(id) {
       return chamar("DELETE", `/subscriptions/${exigirId(id, "Assinatura")}`);
+    },
+
+    /**
+     * Clientes, para achar o da conta antes de criar outro (revisao M7b, I3). Filtros do Asaas:
+     * externalReference, cpfCnpj, email, offset, limit.
+     * @param {{externalReference?: string, cpfCnpj?: string, email?: string, offset?: number, limit?: number}} [f]
+     */
+    async listCustomers(f = {}) {
+      return listar("/customers", f, ["externalReference", "cpfCnpj", "email"]);
+    },
+
+    /**
+     * Assinaturas, para adotar a que um checkout interrompido ja criou (revisao M7b, I3).
+     * Filtros do Asaas: customer, externalReference, status, offset, limit.
+     * @param {{customer?: string, externalReference?: string, status?: string, offset?: number, limit?: number}} [f]
+     */
+    async listSubscriptions(f = {}) {
+      if (f.customer !== undefined) exigirId(f.customer, "Cliente");
+      return listar("/subscriptions", f, ["customer", "externalReference", "status"]);
     },
 
     /**
