@@ -47,6 +47,8 @@ export const FEATURE_MAP = [
   // fora do plano, so a escrita e barrada.
   { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, features: ["prontuario"], soEscrita: true },
   { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, features: ["prontuario"], soEscrita: true },
+  // Revisao M11 (contas I1): o assistente de IA do atendimento e do recurso `ia`; antes da regra da fila.
+  { re: /^\/api\/admin\/fila\/[^/]+\/ia$|^\/api\/admin\/fila\/ia-medico$/, features: ["recepcao", "ia"] },
   { re: /^\/api\/admin\/(fila|tarefas)(\/|$)/, features: ["recepcao"] },
   { re: /^\/api\/admin\/appointments(\/|$)/, features: ["agenda"] },
 ];

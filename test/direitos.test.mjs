@@ -304,6 +304,13 @@ test("mapa rota -> recurso", () => {
   assert.deepEqual(featuresDaRota("/api/v1/finance/summary"), ["api", "financeiro"]);
   assert.deepEqual(featuresDaRota("/api/v1/clinic"), ["api"]);
   assert.deepEqual(featuresDaRota("/api/admin/studio"), []);
+  // Revisao M11 (contas I1): o assistente de IA do atendimento e do recurso `ia` (alem da recepcao).
+  assert.deepEqual(featuresDaRota("/api/admin/fila/apt_1/ia", "POST"), ["recepcao", "ia"]);
+  assert.deepEqual(featuresDaRota("/api/admin/fila/ia-medico", "GET"), ["recepcao", "ia"]);
+  assert.deepEqual(featuresDaRota("/API/admin/Fila/apt_1/IA/", "POST"), ["recepcao", "ia"]);
+  assert.deepEqual(featuresDaRota("/api/admin/fila/apt_1", "GET"), ["recepcao"]);
+  assert.deepEqual(featuresDaRota("/api/admin/fila/apt_1/iax", "POST"), ["recepcao"]);
+  assert.equal(negacaoPorDireitos({ features: new Set(["recepcao"]), readOnly: false, status: "active" }, { method: "POST", path: "/api/admin/fila/apt_1/ia" })?.body?.code, "FEATURE_NOT_IN_PLAN");
   const ent = { features: new Set(["agenda"]), readOnly: true, readOnlyReason: "read_only", status: "read_only" };
   assert.equal(negacaoPorDireitos(ent, { method: "OPTIONS", path: "/api/admin/patients" }), null);
   assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "/api/admin/billing/checkout" }), null);
