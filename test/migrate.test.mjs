@@ -55,13 +55,13 @@ test("duas migrate concorrentes aplicam a baseline uma so vez", opts, async () =
 test("SQL invalido nao deixa registro nem tabela parcial", opts, async () => {
   const db = await novoBanco();
   const dir = fs.mkdtempSync(path.join(tmp, "m-"));
-  fs.writeFileSync(path.join(dir, "001_ok.sql"), "CREATE TABLE a (id TEXT PRIMARY KEY);");
-  fs.writeFileSync(path.join(dir, "002_ruim.sql"), "CREATE TABLE b (id TEXT PRIMARY KEY); CREATE TABLE c (x NAOEXISTE);");
-  await assert.rejects(() => migrate(db, dir), /002_ruim falhou/);
+  fs.writeFileSync(path.join(dir, "20260101T0000_ok.sql"), "CREATE TABLE a (id TEXT PRIMARY KEY);");
+  fs.writeFileSync(path.join(dir, "20260101T0001_ruim.sql"), "CREATE TABLE b (id TEXT PRIMARY KEY); CREATE TABLE c (x NAOEXISTE);");
+  await assert.rejects(() => migrate(db, dir), /20260101T0001_ruim falhou/);
   const t = await db.all("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'");
   assert.deepEqual(t.map((r) => r.table_name), [], "nem a anterior nem a parcial ficam (tx unica)");
-  fs.rmSync(path.join(dir, "002_ruim.sql"));
-  assert.deepEqual((await migrate(db, dir)).applied, ["001_ok"]);
+  fs.rmSync(path.join(dir, "20260101T0001_ruim.sql"));
+  assert.deepEqual((await migrate(db, dir)).applied, ["20260101T0000_ok"]);
 });
 
 test("schema-diff: Postgres migrado igual ao SQLite do app (0 diferencas)", opts, async () => {
@@ -79,3 +79,29 @@ test("schema-diff detecta divergencia", opts, async () => {
   assert.ok(d.some((x) => x.includes("idx_wa_messages_waid")));
   assert.ok(d.some((x) => x.includes("patients.extra")));
 });
+
+test("migrate rejeita nome de arquivo fora do padrao", opts, async () => {
+  const db = await novoBanco();
+  const dir = fs.mkdtempSync(path.join(tmp, "n-"));
+  fs.writeFileSync(path.join(dir, "001_ok.sql"), "SELECT 1;");
+  await assert.rejects(() => migrate(db, dir), /nome invalido/);
+});
+
+async function comDivergencia(sql, trecho) {
+  const db = await novoBanco();
+  await migrate(db);
+  await db.script(sql);
+  const d = await schemaDiff(db);
+  assert.ok(d.some((x) => x.includes(trecho)), `esperava diferenca com "${trecho}", veio: ${JSON.stringify(d)}`);
+}
+
+test("schema-diff acusa default removido", opts, () =>
+  comDivergencia("ALTER TABLE clinics ALTER COLUMN palette DROP DEFAULT", "clinics.palette: default"));
+test("schema-diff acusa FK removida", opts, () =>
+  comDivergencia("ALTER TABLE professionals DROP CONSTRAINT professionals_clinic_id_fkey", "FK professionals"));
+test("schema-diff acusa ON DELETE diferente", opts, () =>
+  comDivergencia("ALTER TABLE professionals DROP CONSTRAINT professionals_clinic_id_fkey; ALTER TABLE professionals ADD FOREIGN KEY (clinic_id) REFERENCES clinics(id)", "FK professionals"));
+test("schema-diff acusa indice parcial sem WHERE", opts, () =>
+  comDivergencia("DROP INDEX idx_wa_messages_waid; CREATE UNIQUE INDEX idx_wa_messages_waid ON wa_messages(clinic_id, wa_id)", "predicado"));
+test("schema-diff acusa coluna bigint que virou integer", opts, () =>
+  comDivergencia("ALTER TABLE ai_usage ALTER COLUMN input_tokens TYPE INTEGER", "esperado bigint"));

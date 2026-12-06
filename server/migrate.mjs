@@ -6,6 +6,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "migrations");
 const LOCK_KEY = 727001;
+const NOME_VALIDO = /^\d{8}T\d{4}_[a-z0-9_]+\.sql$/;
+
+// Limitacoes (tudo roda numa unica tx por chamada, tudo ou nada):
+//  - CREATE INDEX CONCURRENTLY, VACUUM e ALTER TYPE ... ADD VALUE (em enum) nao rodam em tx;
+//    se um dia forem necessarios, ficam fora do runner (script manual) ou exigem um modo sem tx.
+//  - Uma falha em qualquer arquivo desfaz tambem os anteriores da mesma chamada.
+//  - Nomes: AAAAMMDDTHHMM_descricao.sql (a ordem lexicografica e a ordem de aplicacao).
+// lock_timeout de 30s: quem espera o lock de outro migrate por mais que isso falha em vez de
+// ficar pendurado (um migrate normal leva poucos segundos).
 
 /**
  * Aplica as migracoes `*.sql` pendentes (ordem lexicografica) num Postgres.
@@ -24,7 +33,11 @@ export async function migrate(db, dir = MIGRATIONS_DIR) {
     throw new Error("migrate: so funciona com Postgres (dialect 'postgres'); o SQLite cria o schema no boot");
   }
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  for (const f of files) {
+    if (!NOME_VALIDO.test(f)) throw new Error(`migracao com nome invalido: ${f} (esperado AAAAMMDDTHHMM_descricao.sql)`);
+  }
   return db.tx(async (tx) => {
+    await tx.script("SET LOCAL lock_timeout = '30s'");
     await tx.run("SELECT pg_advisory_xact_lock(?)", [LOCK_KEY]);
     await tx.script("CREATE TABLE IF NOT EXISTS schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
     const done = new Set((await tx.all("SELECT id FROM schema_migrations")).map((r) => r.id));

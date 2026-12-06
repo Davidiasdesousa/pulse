@@ -5,12 +5,34 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+// Colunas que a baseline declara BIGINT (o mapa D4 normaliza int4/int8 para INTEGER, entao
+// isto garante que nao regridam para int4).
+const BIGINT_ESPERADOS = [
+  "ai_usage.input_tokens", "ai_usage.output_tokens", "ai_usage.cost_usd_micros",
+  "webhook_logs.duration_ms", "anexos.size_bytes", "contracts.total_cents", "contracts.monthly_cap_cents",
+];
+const ON_DELETE_PG = { a: "NO ACTION", c: "CASCADE", n: "SET NULL", r: "RESTRICT", d: "SET DEFAULT" };
+
+/** Default normalizado: sem parenteses externos, sem cast ::tipo, sem aspas; NULL vira null. */
+function normDefault(v) {
+  if (v == null) return null;
+  const s = String(v).trim().replace(/^\((.*)\)$/, "$1").replace(/::[a-z ]+(\[\])?/g, "");
+  if (/^NULL$/i.test(s)) return null;
+  if (/^'.*'$/s.test(s)) return s.slice(1, -1).replace(/''/g, "'");
+  return /^-?\d+(\.\d+)?$/.test(s) ? String(Number(s)) : s;
+}
+
+/** Predicado de indice parcial normalizado (sem parenteses, espacos e caixa). */
+function normPredicado(v) {
+  return v == null ? null : String(v).replace(/[()\s]+/g, " ").trim().toLowerCase();
+}
+
 const IGNORAR = (t) => t.startsWith("sqlite_") || t === "schema_migrations" || t.startsWith("sus_");
 
 /** Tipo do Postgres -> tipo do SQLite pelo mapa D4. */
 function tipoPg(t) {
   if (["smallint", "integer", "bigint"].includes(t)) return "INTEGER";
-  if (t === "double precision" || t === "real" || t === "numeric") return "REAL";
+  if (t === "double precision" || t === "real") return "REAL";
   if (t === "text" || t === "character varying") return "TEXT";
   return t.toUpperCase();
 }
@@ -32,16 +54,23 @@ async function estruturaSqlite() {
       if (IGNORAR(name)) continue;
       const colunas = {};
       for (const c of await db.all(`PRAGMA table_info(${name})`)) {
-        colunas[c.name] = { tipo: String(c.type).toUpperCase(), notnull: !!c.notnull || c.pk > 0 };
+        colunas[c.name] = { tipo: String(c.type).toUpperCase(), notnull: !!c.notnull || c.pk > 0, def: normDefault(c.dflt_value) };
       }
       const indices = {};
       for (const ix of await db.all(`PRAGMA index_list(${name})`)) {
         if (ix.origin === "pk") continue;
         const cols = (await db.all(`PRAGMA index_info(${ix.name})`)).map((r) => r.name);
         const nome = ix.origin === "u" ? `unique(${cols.join(",")})` : ix.name;
-        indices[nome] = { cols: cols.join(","), unico: !!ix.unique };
+        let pred = null;
+        if (ix.partial) {
+          const sql = (await db.one("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [ix.name]))?.sql ?? "";
+          pred = normPredicado(sql.replace(/^[\s\S]*?\bWHERE\b/i, ""));
+        }
+        indices[nome] = { cols: cols.join(","), unico: !!ix.unique, pred };
       }
-      out[name] = { colunas, indices };
+      const fks = (await db.all(`PRAGMA foreign_key_list(${name})`))
+        .map((f) => `${f.from} -> ${f.table}.${f.to} ON DELETE ${f.on_delete}`).sort();
+      out[name] = { colunas, indices, fks };
     }
     return out;
   } finally {
@@ -57,23 +86,39 @@ async function estruturaPg(db) {
   const tabelas = await db.all("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'");
   for (const { table_name: t } of tabelas) {
     if (IGNORAR(t)) continue;
-    out[t] = { colunas: {}, indices: {} };
+    out[t] = { colunas: {}, indices: {}, fks: [] };
   }
-  for (const c of await db.all("SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = 'public'")) {
+  for (const c of await db.all("SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = 'public'")) {
     if (!out[c.table_name]) continue;
-    out[c.table_name].colunas[c.column_name] = { tipo: tipoPg(c.data_type), notnull: c.is_nullable === "NO" };
+    out[c.table_name].colunas[c.column_name] = { tipo: tipoPg(c.data_type), notnull: c.is_nullable === "NO", def: normDefault(c.column_default) };
+    if (BIGINT_ESPERADOS.includes(`${c.table_name}.${c.column_name}`) && c.data_type !== "bigint") {
+      out[c.table_name].colunas[c.column_name].erroBigint = c.data_type;
+    }
   }
   const pks = await db.all(
-    `SELECT t.relname AS tabela, i.relname AS indice, ix.indisunique AS unico, ix.indisprimary AS pk,
+    `SELECT t.relname AS tabela, i.relname AS indice, ix.indisunique AS unico, ix.indisprimary AS pk, pg_get_expr(ix.indpred, ix.indrelid) AS pred,
+            EXISTS (SELECT 1 FROM pg_constraint k WHERE k.contype = 'u' AND k.conindid = ix.indexrelid) AS por_constraint,
             array_to_string(ARRAY(SELECT a.attname FROM unnest(ix.indkey) WITH ORDINALITY k(n, o)
                                   JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.n ORDER BY k.o), ',') AS cols
        FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid
        JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'public'`);
   for (const r of pks) {
     if (!out[r.tabela] || r.pk) continue;
-    const auto = /_key$/.test(r.indice) && r.unico; // UNIQUE inline: no SQLite e sqlite_autoindex
-    out[r.tabela].indices[auto ? `unique(${r.cols})` : r.indice] = { cols: r.cols, unico: !!r.unico };
+    // UNIQUE inline (contype 'u'): no SQLite e sqlite_autoindex
+    out[r.tabela].indices[r.por_constraint ? `unique(${r.cols})` : r.indice] =
+      { cols: r.cols, unico: !!r.unico, pred: normPredicado(r.pred) };
   }
+  const fks = await db.all(
+    `SELECT cl.relname AS tabela, a.attname AS col, cl2.relname AS rt, a2.attname AS rc, c.confdeltype AS d
+       FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_class cl2 ON cl2.oid = c.confrelid
+       JOIN pg_namespace n ON n.oid = cl.relnamespace
+       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+       JOIN pg_attribute a2 ON a2.attrelid = c.confrelid AND a2.attnum = c.confkey[1]
+      WHERE c.contype = 'f' AND n.nspname = 'public'`);
+  for (const f of fks) {
+    if (out[f.tabela]) out[f.tabela].fks.push(`${f.col} -> ${f.rt}.${f.rc} ON DELETE ${ON_DELETE_PG[f.d]}`);
+  }
+  for (const t of Object.keys(out)) out[t].fks.sort();
   return out;
 }
 
@@ -88,14 +133,19 @@ export function comparar(sqlite, pg) {
     for (const c of Object.keys(a.colunas)) {
       if (!b.colunas[c]) { dif.push(`${t}.${c}: so no SQLite`); continue; }
       if (a.colunas[c].tipo !== b.colunas[c].tipo) dif.push(`${t}.${c}: tipo SQLite ${a.colunas[c].tipo} x Postgres ${b.colunas[c].tipo}`);
+      if (a.colunas[c].def !== b.colunas[c].def) dif.push(`${t}.${c}: default SQLite ${JSON.stringify(a.colunas[c].def)} x Postgres ${JSON.stringify(b.colunas[c].def)}`);
+      if (b.colunas[c].erroBigint) dif.push(`${t}.${c}: esperado bigint no Postgres, achou ${b.colunas[c].erroBigint}`);
       if (a.colunas[c].notnull !== b.colunas[c].notnull) dif.push(`${t}.${c}: NOT NULL SQLite ${a.colunas[c].notnull} x Postgres ${b.colunas[c].notnull}`);
     }
     for (const c of Object.keys(b.colunas)) if (!a.colunas[c]) dif.push(`${t}.${c}: so no Postgres`);
     for (const i of Object.keys(a.indices)) {
       if (!b.indices[i]) { dif.push(`indice ${t}.${i}: so no SQLite`); continue; }
       if (a.indices[i].cols !== b.indices[i].cols) dif.push(`indice ${t}.${i}: colunas SQLite (${a.indices[i].cols}) x Postgres (${b.indices[i].cols})`);
+      if (a.indices[i].pred !== b.indices[i].pred) dif.push(`indice ${t}.${i}: predicado SQLite ${JSON.stringify(a.indices[i].pred)} x Postgres ${JSON.stringify(b.indices[i].pred)}`);
       if (a.indices[i].unico !== b.indices[i].unico) dif.push(`indice ${t}.${i}: unico SQLite ${a.indices[i].unico} x Postgres ${b.indices[i].unico}`);
     }
+    for (const f of a.fks) if (!b.fks.includes(f)) dif.push(`FK ${t}: ${f} so no SQLite`);
+    for (const f of b.fks) if (!a.fks.includes(f)) dif.push(`FK ${t}: ${f} so no Postgres`);
     for (const i of Object.keys(b.indices)) if (!a.indices[i]) dif.push(`indice ${t}.${i}: so no Postgres`);
   }
   return dif;
