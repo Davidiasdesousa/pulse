@@ -12,7 +12,7 @@ import { parseAccesses } from "./auth.mjs";
  * nem para a IA (o historico da IA so le 'in' e 'out').
  */
 import crypto from "node:crypto";
-import { hashPassword } from "./db.mjs";
+import { hashPasswordAsync } from "./db.mjs";
 import { addClinicMember } from "./auth.mjs";
 import { assertLimit, chaveLimite } from "./billing/limites.mjs";
 import { EMAIL_INDISPONIVEL, isSaasMode, usuarioSoDestaConta } from "./contas.mjs";
@@ -184,6 +184,10 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     const cleanName = String(name || "").trim().slice(0, 120);
     if (!MEMBER_ROLES.has(role) || role === "owner") throw fail(400, "Papel inválido.", "INVALID_ROLE");
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw fail(400, "E-mail inválido.", "INVALID_EMAIL");
+    // Revisao M11 (dados menor 4): scrypt antes e fora da tx (como em fila.mjs), so com senha
+    // valida; nao segura a conexao nem as travas do e-mail e do limite durante o hash.
+    const senhaValida = String(password || "").length >= 10;
+    const senhaHash = senhaValida ? await hashPasswordAsync(String(password)) : null;
     return await db.tx(async (tx) => {
       // Mesma trava do cadastro de funcionario (fila.mjs): o e-mail e o limite de pessoas do plano
       // (consultivas, em ordem canonica), depois a linha da conta (D20, M2-T5).
@@ -192,7 +196,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
       let user = await tx.one(`SELECT id, name FROM users WHERE email = ?${forNoKeyUpdate(tx)}`, [cleanEmail]);
       if (!user) {
         if (!cleanName) throw fail(400, "Informe o nome.", "INVALID_NAME");
-        if (String(password || "").length < 10) {
+        if (!senhaValida || !senhaHash) {
           throw fail(400, "A senha inicial precisa de pelo menos 10 caracteres.", "WEAK_PASSWORD");
         }
         const id = newId("usr");
@@ -202,7 +206,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
         INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
       `,
-          [id, cleanName, cleanEmail, hashPassword(String(password)), role, clinic?.id || null, nowIso()],
+          [id, cleanName, cleanEmail, senhaHash, role, clinic?.id || null, nowIso()],
         );
         user = { id, name: cleanName };
       } else if (await memberRole(clinicId, user.id, tx)) {
