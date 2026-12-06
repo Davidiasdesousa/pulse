@@ -4,15 +4,19 @@ import path from "node:path";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
+import { createStorage, isNotFound, pipeToResponse, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate } from "./data/locks.mjs";
+import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 
 /*
  * Fotos públicas da clínica: logo, capa do site, galeria e foto dos profissionais,
  * além da foto de cada pessoa da equipe no "Meu perfil".
  *
- * São imagens que aparecem no site aberto, então ficam fora dos arquivos de paciente
- * (data/midia/<clínica>/...) e são servidas em /midia. Só entra JPG, PNG ou WEBP
- * de verdade (confere os primeiros bytes), até 5 MB.
+ * São imagens que aparecem no site aberto, então ficam fora dos arquivos de paciente:
+ * no storage (M4-T3), na chave `clinics/<clínica>/site/img_<id>.<ext>`, e são servidas em
+ * `/midia/<clínica>/img_<id>.<ext>` (a URL guardada no banco não mudou). Só entra JPG, PNG ou
+ * WEBP de verdade (confere os primeiros bytes), até 5 MB. O prefixo `site/` é o único que o
+ * storage entrega sem login.
  */
 
 const TIPOS = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
@@ -26,32 +30,73 @@ function imagemDeVerdade(mime, buf) {
   return false;
 }
 
-/** Arquivos em /midia: imagem pura, sem rodar nada. */
-export function createMidiaStatic(midiaDir) {
-  fs.mkdirSync(midiaDir, { recursive: true });
-  const servir = express.static(midiaDir, {
-    maxAge: "1d",
-    index: false,
-    dotfiles: "deny",
-    fallthrough: false,
-    setHeaders(res) {
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-    },
-  });
-  return (req, res, next) => {
-    if (!/^\/[\w-]+\/img_[\w-]+\.(jpg|png|webp)$/.test(req.path)) return res.status(404).end();
-    return servir(req, res, next);
+const TIPO_DA_EXT = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+const URL_RE = /^\/([\w-]+)\/(img_[\w-]+\.(jpg|png|webp))$/;
+
+/** URL pública da foto -> chave no storage (só fotos da própria clínica, prefixo `site/`). */
+function chaveDaUrl(url, pasta) {
+  const m = URL_RE.exec(String(url || "").replace(/^\/midia/, ""));
+  if (!m || m[1] !== pasta) return null;
+  return storageKey(pasta, "site", m[2]);
+}
+
+/**
+ * Leitura pública de /midia (M4-T3): só `clinics/<clínica>/site/img_*` do storage, imagem pura,
+ * sem rodar nada, com `Cache-Control: public, max-age=86400`. Foto gravada em disco antes do M4
+ * (`midiaDir`) ainda é servida se não estiver no storage.
+ *
+ * @param {{ storage?: import("./storage/common.mjs").Storage, midiaDir?: string, log?: any }} [opts]
+ */
+export function createMidiaStatic({ storage = createStorage(), midiaDir = null, log = console } = {}) {
+  const legado = midiaDir
+    ? express.static(midiaDir, {
+        maxAge: "1d",
+        index: false,
+        dotfiles: "deny",
+        fallthrough: false,
+        setHeaders(res) {
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+        },
+      })
+    : null;
+  return async (req, res, next) => {
+    const m = URL_RE.exec(req.path);
+    if (!m) return res.status(404).end();
+    if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+    let obj = null;
+    try {
+      obj = await storage.getStream(storageKey(m[1], "site", m[2]));
+    } catch (err) {
+      if (!isNotFound(err)) {
+        log.error?.(`[midia] storage falhou ao ler ${m[1]}/${m[2]}: ${err?.message || err}`);
+        return res.status(503).end();
+      }
+    }
+    if (!obj) return legado ? legado(req, res, next) : res.status(404).end();
+    res.setHeader("Content-Type", TIPO_DA_EXT[m[3]]);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    return pipeToResponse(res, obj, { head: req.method === "HEAD" });
   };
 }
 
-export function createMidiaRouter(db, { midiaDir }) {
+/**
+ * @param {any} db
+ * @param {{ midiaDir?: string, storage?: import("./storage/common.mjs").Storage, log?: any }} [opts]
+ *   `midiaDir`: só para apagar foto antiga gravada em disco antes do M4.
+ */
+export function createMidiaRouter(db, { midiaDir = null, storage = createStorage(), log = console } = {}) {
   const router = express.Router();
   router.use(express.json({ limit: "8mb" }));
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));
 
-  const salvar = (req, res) => {
+  const pastaDa = (req) => req.clinic.id.replace(/[^\w-]/g, "");
+
+  /** Confere a foto do corpo (tipo, tamanho, primeiros bytes). Responde 400 e devolve null se não serve. */
+  const lerFoto = (req, res) => {
     const f = req.body?.file || {};
     const ext = TIPOS[f.mime];
     if (!ext) {
@@ -67,20 +112,44 @@ export function createMidiaRouter(db, { midiaDir }) {
       res.status(400).json({ error: "O arquivo não é uma imagem de verdade.", code: "INVALID_FILE" });
       return null;
     }
-    const pasta = req.clinic.id.replace(/[^\w-]/g, "");
-    const dir = path.join(midiaDir, pasta);
-    fs.mkdirSync(dir, { recursive: true });
-    const nome = `${makeId("img")}${ext}`;
-    fs.writeFileSync(path.join(dir, nome), buf);
+    return { buf, ext, mime: f.mime };
+  };
+
+  /** Sobe a foto para o storage (fora de tx) e devolve a URL pública; null se o storage falhou (503 enviado). */
+  const subir = async (req, res, foto) => {
+    const pasta = pastaDa(req);
+    const nome = `${makeId("img")}${foto.ext}`;
+    const key = storageKey(pasta, "site", nome);
+    try {
+      await storage.put(key, foto.buf, { contentType: foto.mime });
+    } catch (err) {
+      log.error?.(`[midia] storage falhou ao gravar ${key}: ${err?.message || err}`);
+      res.status(503).json({ error: "Não deu para guardar a foto agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" });
+      return null;
+    }
+    // Se o processo cair antes do commit, a guarda apaga a foto que ninguém referencia (revisão do M4, M1).
+    await guardarUpload(db, key, log);
     return `/midia/${pasta}/${nome}`;
   };
 
-  /** Apaga do disco uma foto antiga desta clínica (nunca as fotos padrão em /clinica). */
-  const apagarAntiga = (req, url) => {
-    const pasta = req.clinic.id.replace(/[^\w-]/g, "");
+  /**
+   * Apaga uma foto antiga desta clínica (nunca as fotos padrão em /clinica). Falha do storage vira
+   * job `storage.del` com retentativa (revisão do M4, M1); a do disco antigo só vai para o log.
+   */
+  const apagarAntiga = async (req, url) => {
+    const pasta = pastaDa(req);
     if (!url || !String(url).startsWith(`/midia/${pasta}/`)) return;
-    const fp = path.resolve(midiaDir, String(url).replace(/^\/midia\//, ""));
-    if (fp.startsWith(path.resolve(midiaDir) + path.sep)) fs.rmSync(fp, { force: true });
+    try {
+      const key = chaveDaUrl(url, pasta);
+      if (key) await apagarOuAgendar(storage, db, key, log);
+      // Foto gravada em disco antes do M4.
+      if (midiaDir) {
+        const fp = path.resolve(midiaDir, String(url).replace(/^\/midia\//, ""));
+        if (fp.startsWith(path.resolve(midiaDir) + path.sep)) await fs.promises.rm(fp, { force: true });
+      }
+    } catch (err) {
+      log.error?.(`[midia] não apagou ${url}: ${err?.message || err}`);
+    }
   };
 
   const negar = (res, msg = "Só a gestão troca as fotos da clínica.") => res.status(403).json({ error: msg, code: "ROLE_FORBIDDEN" });
@@ -107,7 +176,22 @@ export function createMidiaRouter(db, { midiaDir }) {
     const alvo = String(req.body?.alvo || "");
     if (!["logo", "capa", "galeria", "profissional"].includes(alvo)) return res.status(400).json({ error: "Diga onde a foto vai.", code: "INVALID_TARGET" });
     if (!hasAccess(req)) return negar(res);
-    // Leitura da clinica, limite da galeria e gravacao juntos (D20). A foto antiga so sai do disco depois do commit.
+    // Conferências antes de subir a foto (a tx refaz): profissional existe e a galeria tem vaga.
+    if (alvo === "profissional" && !(await db.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?", [String(req.body?.professionalId || ""), req.clinic.id]))) {
+      return res.status(404).json({ error: "Profissional não encontrado.", code: "NOT_FOUND" });
+    }
+    if (alvo === "galeria") {
+      const c = await db.one("SELECT gallery_json FROM clinics WHERE id = ?", [req.clinic.id]);
+      if (safeJsonParse(c?.gallery_json, []).length >= MAX_GALERIA) {
+        return res.status(400).json({ error: `A galeria tem no máximo ${MAX_GALERIA} fotos. Tire uma antes.`, code: "GALLERY_FULL" });
+      }
+    }
+    const foto = lerFoto(req, res);
+    if (!foto) return undefined;
+    // A foto sobe para o storage antes da tx (nada de I/O externo dentro dela); se a tx recusar, sai.
+    const url = await subir(req, res, foto);
+    if (!url) return undefined;
+    // Leitura da clinica, limite da galeria e gravacao juntos (D20). A foto antiga so sai do storage depois do commit.
     const out = await db.tx(async (tx) => {
       // Linha da clinica travada (D20); NO KEY: nao barra INSERT de quem referencia a clinica.
       const clinic = await tx.one(`SELECT * FROM clinics WHERE id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id]);
@@ -119,8 +203,6 @@ export function createMidiaRouter(db, { midiaDir }) {
       if (alvo === "galeria" && safeJsonParse(clinic.gallery_json, []).length >= MAX_GALERIA) {
         return { status: 400, body: { error: `A galeria tem no máximo ${MAX_GALERIA} fotos. Tire uma antes.`, code: "GALLERY_FULL" } };
       }
-      const url = salvar(req, res);
-      if (!url) return { enviada: true };
       const agora = new Date().toISOString();
       let antiga = null;
       if (alvo === "logo") {
@@ -139,9 +221,11 @@ export function createMidiaRouter(db, { midiaDir }) {
       }
       return { status: 201, url, antiga, profId: prof?.id || null };
     });
-    if (out.enviada) return undefined;
-    if (out.status !== 201) return res.status(out.status).json(out.body);
-    apagarAntiga(req, out.antiga);
+    if (out.status !== 201) {
+      await apagarAntiga(req, url);
+      return res.status(out.status).json(out.body);
+    }
+    await apagarAntiga(req, out.antiga);
     await audit(db, req, "midia.updated", { meta: { alvo, professionalId: out.profId } });
     return res.status(201).json({ url: out.url, ...(await fotosDaClinica(req.clinic.id)) });
   });
@@ -168,23 +252,28 @@ export function createMidiaRouter(db, { midiaDir }) {
       return { status: 400, body: { error: "Diga qual foto tirar.", code: "INVALID_TARGET" } };
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
-    apagarAntiga(req, out.antiga);
+    await apagarAntiga(req, out.antiga);
     await audit(db, req, "midia.removed", { meta: { alvo } });
     return res.json(await fotosDaClinica(req.clinic.id));
   });
 
   // Minha foto: cada pessoa troca a própria. Quem atende troca também a foto pública do site.
   router.post("/minha-foto", async (req, res) => {
-    const url = salvar(req, res);
+    const foto = lerFoto(req, res);
+    if (!foto) return undefined;
+    const url = await subir(req, res, foto);
     if (!url) return undefined;
     const u = await db.one("SELECT avatar_url FROM users WHERE id = ?", [req.user.id]);
-    apagarAntiga(req, u?.avatar_url);
     await db.run("UPDATE users SET avatar_url = ? WHERE id = ?", [url, req.user.id]);
+    let antigaDoProf = null;
     if (req.professionalId) {
       const p = await db.one("SELECT avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [req.professionalId, req.clinic.id]);
-      if (p && p.avatar_url !== u?.avatar_url) apagarAntiga(req, p.avatar_url);
+      if (p && p.avatar_url !== u?.avatar_url) antigaDoProf = p.avatar_url;
       await db.run("UPDATE professionals SET avatar_url = ? WHERE id = ? AND clinic_id = ?", [url, req.professionalId, req.clinic.id]);
     }
+    // As fotos antigas saem depois de o banco apontar para a nova.
+    await apagarAntiga(req, u?.avatar_url);
+    if (antigaDoProf) await apagarAntiga(req, antigaDoProf);
     await audit(db, req, "me.photo_updated", { meta: { professionalId: req.professionalId || null } });
     return res.status(201).json({ avatarUrl: url });
   });

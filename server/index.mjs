@@ -14,7 +14,7 @@ import { createAdminRouter } from "./routes-admin.mjs";
 import { createGrowthAdminRouter, createPublicApiV1Router } from "./routes-growth.mjs";
 import { createPublicRouter } from "./routes-public.mjs";
 import { createSusAdminRouter } from "./routes-sus.mjs";
-import { createWhatsAppAdminRouter, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
+import { createWhatsAppAdminRouter, createWhatsAppWebhookBodyParser, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
 import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
@@ -33,6 +33,11 @@ import { createHostGate } from "./host-gate.mjs"; // [trilha B]
 import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
 import { criarDisparoSync } from "./dominios-traefik.mjs"; // [trilha B]
 import { htmlDaPlataforma } from "./site-plataforma.mjs"; // [trilha B]
+// [trilha A] fila de jobs (M3)
+import { createJobs, vincularJobs } from "./jobs/boss.mjs";
+import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
+// [trilha A] arquivos em object storage (M4)
+import { createStorage } from "./storage/index.mjs";
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -78,7 +83,8 @@ export function pgPoolOptions(log = console) {
  * `databaseUrl` (padrao: `DATABASE_URL` do ambiente). Sem nenhum dos dois, erro.
  * Com URL o app abre o pool e, fora de producao (`NODE_ENV !== "production"`), roda `migrate`
  * no boot. Em producao o schema vem de `npm run migrate` (`node server/migrate.mjs`) antes de
- * subir o app.
+ * subir o app. A fila (pg-boss) mora no mesmo banco: `jobs` pronto, ou o app abre a dele pela URL
+ * (a do `db` pronto, `db.url`); fechar o `db` do app tambem para essa fila.
  */
 export async function createApp({
   db: providedDb = null,
@@ -87,13 +93,26 @@ export async function createApp({
   susDbPath = process.env.PULSO_SUS_DB_PATH,
   datasusDir = process.env.PULSO_DATASUS_DIR,
   autoSeed = true,
-  rateLimiter = createRateLimiter(),
+  // [trilha A] sem limitador explicito: o do app conta na tabela rate_limits (M3-T5).
+  rateLimiter = null,
   silent = false,
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
   billingAsaas = null, // [trilha B] M7-T5: fabrica do cliente Asaas (os testes injetam um servidor falso)
   resolverTxt = undefined, // [trilha B] M8-T2: resolvedor de TXT (os testes injetam um falso)
+  // [trilha A] papel do processo (spec §4.2) e fila de jobs. `all`: API e worker no mesmo
+  // processo; `api`: só enfileira; `worker`: consome. `jobs`: fila pronta (quem passa, fecha).
+  role = "all",
+  jobs: providedJobs = null,
+  jobsOptions = {},
+  // [trilha A] storage de arquivos (M4): pronto (`storage`) ou pelo ambiente (PULSO_STORAGE);
+  // `storageDir` e a pasta do driver local (testes). `examesDir`, `midiaDir` e a `media/` do `whatsappDir` so
+  // servem para ler (e apagar) arquivo antigo que ficou em disco antes do M4.
+  storage: providedStorage = null,
+  storageDir = undefined,
+  // [trilha A] cliente da Evolution da plataforma (M5); padrao pelo ambiente (PULSO_EVOLUTION_URL).
+  evolution = undefined,
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
@@ -102,6 +121,7 @@ export async function createApp({
     // O SQLite saiu na M2-T7: quem ainda pede um arquivo nao pode cair no DATABASE_URL da env.
     throw new Error("createApp: dbPath nao existe mais (SQLite removido na M2-T7); use databaseUrl ou DATABASE_URL");
   }
+  const storage = providedStorage ?? createStorage(process.env, { dir: storageDir }); // [trilha A]
   const url = providedDb ? null : databaseUrl;
   let db;
   if (providedDb) {
@@ -122,10 +142,32 @@ export async function createApp({
       "DATABASE_URL nao definida: o Pulso roda em Postgres. Em dev: docker compose -f docker-compose.dev.yml up -d e DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso (ver .env.example).",
     );
   }
+  // [trilha A] fila (pg-boss, no mesmo Postgres). Com `db` pronto, a fila abre pela URL dele.
+  let jobs = providedJobs;
   let wa;
   let ai;
   let team;
   try {
+    // [trilha A] storage alcancavel antes de subir: bucket que nao existe ou credencial sem
+    // permissao derruba o boot com a causa, em vez de 503 em cada arquivo (revisao do M4, M2).
+    try {
+      await storage.check?.();
+    } catch (e) {
+      throw new Error(`storage indisponivel no boot: ${/** @type {any} */ (e)?.message || e}`);
+    }
+    if (!jobs) {
+      const urlDaFila = url || providedDb?.url || null;
+      if (!urlDaFila) throw new Error("createApp: a fila (pg-boss) precisa da URL do Postgres; passe `jobs` ou um `db` de createPgDb");
+      jobs = await createJobs({ databaseUrl: urlDaFila, consume: role !== "api", log, ...jobsOptions });
+      // Quem so fecha o db (testes, scripts) tambem encerra a fila, senao o processo nao sai.
+      const fecharDb = db.close;
+      const filaDoApp = jobs;
+      db.close = async () => {
+        await filaDoApp.stop().catch(() => {});
+        await fecharDb.call(db);
+      };
+    }
+    vincularJobs(db, jobs);
     if (autoSeed) {
       // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
       await seedDatabase(db, { withDemoUser: isDemoEnabled() });
@@ -133,11 +175,14 @@ export async function createApp({
     await backfillClinicMembers(db);
     await validarPlanoPadrao(db); // [trilha B] M7: o plano padrao do SaaS existe
     await hardenInstallation(db, { log });
-    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
-    ai = createAiService(db, wa, { log });
+    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage, ...(evolution !== undefined ? { evolution } : {}) }); // [trilha A] midia no storage (M4), Evolution (M5)
+    ai = createAiService(db, wa, { log, jobs });
     team = createAtendimentoService(db, wa, { ai });
+    registrarHandlers(jobs, { db, wa, ai, storage, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
+    if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
   } catch (e) {
-    // Boot falhou depois do migrate: o pool aberto aqui nao pode ficar pendurado.
+    // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
+    if (jobs && jobs !== providedJobs) await jobs.stop().catch(() => {});
     if (url) await db.close().catch(() => {});
     throw e;
   }
@@ -166,6 +211,9 @@ export async function createApp({
   app.use("/api/admin/exames", express.json({ limit: "12mb" }));
   app.use("/api/admin/anexos", express.json({ limit: "12mb" }));
   app.use("/api/admin/midia", express.json({ limit: "8mb" }));
+
+  // [trilha A] M5-T3: webhook da instancia gerenciada (midia em base64) com corpo maior, so com token valido.
+  app.use("/api/public/whatsapp", createWhatsAppWebhookBodyParser(db));
 
   // So JSON: sem parser de formulario, um <form> de outro site nao consegue postar na API.
   app.use(
@@ -206,23 +254,50 @@ export async function createApp({
   // Ativar ou remover dispara o domains.sync (M8-T3: YAML do Traefik).
   app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log }) }));
   // [/trilha B]
+  // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde, a
+  // fila está de pé e o storage alcança o bucket/pasta. 503 se não. O /api/health acima segue leve (liveness).
+  app.get("/api/ready", async (_req, res) => {
+    // Rota sem login: o corpo diz só ok/falhou; o detalhe do erro vai para o log (revisão do M3b, menor 3).
+    const checar = async (nome, fn) => {
+      let timer;
+      try {
+        await Promise.race([fn(), new Promise((_, falha) => { timer = setTimeout(() => falha(new Error("sem resposta em 3 s")), 3000); })]);
+        return "ok";
+      } catch (e) {
+        log.error?.(`[ready] ${nome} falhou: ${String(/** @type {any} */ (e)?.message || e).slice(0, 300)}`);
+        return "falhou";
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    // Storage (revisao do M4, M3): HEAD do bucket no s3, acesso a pasta no local.
+    const [banco, fila, arquivos] = await Promise.all([
+      checar("db", () => db.one("SELECT 1 AS ok")),
+      checar("jobs", () => jobs.ready()),
+      checar("storage", async () => {
+        await storage.check?.();
+      }),
+    ]);
+    const ok = banco === "ok" && fila === "ok" && arquivos === "ok";
+    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila, storage: arquivos }, time: new Date().toISOString() });
+  });
 
   // Rotas de autenticacao e rotas publicas
-  app.use("/api/auth", createAuthRouter(db, { rateLimiter }));
-  app.use("/api/public/whatsapp", createWhatsAppWebhookRouter(db, wa));
+  app.use("/api/auth", createAuthRouter(db, { rateLimiter: rateLimiter ?? createRateLimiter({ db, scope: "demo" }) })); // [trilha A]
+  app.use("/api/public/whatsapp", createWhatsAppWebhookRouter(db, wa, { jobs })); // [trilha A] wa.inbound
   app.use("/api/public", createPublicRouter(db));
   app.use("/api/admin", createClinicalRedactor());
   app.use(
     "/api/admin",
-    createFilaRouter(db, { requireAuth: createRequireAuth(db), activeClinic: createActiveClinicMiddleware(db), examesDir, ai }),
+    createFilaRouter(db, { requireAuth: createRequireAuth(db), activeClinic: createActiveClinicMiddleware(db), examesDir, ai, storage, log }), // [trilha A] storage (M4)
   );
   app.use("/api/admin/primeiro-acesso", createPrimeiroAcessoRouter(db));
   app.use("/api/admin/whatsapp", createWhatsAppAdminRouter(db, wa, ai, team));
   app.use("/api/admin", createAdminRouter(db));
   app.use("/api/admin", createGrowthAdminRouter(db));
   app.use("/api/admin", createGestaoRouter(db));
-  app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir }));
-  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir }));
+  app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
+  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila
   app.use("/api/v1", createPublicApiV1Router(db));
 
   // 404 explicito para qualquer rota /api nao encontrada
@@ -231,7 +306,7 @@ export async function createApp({
   });
 
   // Fotos que a clínica sobe (logo, site, equipe): só imagem, servidas sem rodar nada.
-  app.use("/midia", createMidiaStatic(midiaDir));
+  app.use("/midia", createMidiaStatic({ storage, midiaDir, log })); // [trilha A] storage, prefixo site/ (M4)
 
   // Arquivos estaticos de /clinica e favicon
   if (fs.existsSync(CLINICA_ASSETS_DIR)) {
@@ -324,23 +399,41 @@ export async function createApp({
     return res.status(status).type("text/plain").send("Erro interno no servidor.");
   });
 
-  return { app, db, wa, ai, team };
+  return { app, db, wa, ai, team, jobs, storage };
+}
+
+/**
+ * [trilha A] Sobe a API (papel `all` ou `api`) e escuta na porta. SIGTERM/SIGINT fecham o
+ * servidor, a fila (esperando os jobs em andamento) e o banco.
+ */
+export async function startServer({ role = "all", port = Number(process.env.PORT || 4320), host = process.env.HOST || "127.0.0.1" } = {}) {
+  const { app, wa, db, jobs } = await createApp({ role });
+  const server = app.listen(port, host, () => {
+    console.log(`Pulso (${role}) rodando em http://${host}:${port}`);
+    // [trilha A] M5-T5: no SaaS (PULSO_SAAS=1) nao ha Baileys a retomar.
+    if (wa.baileysLigado) wa.resumeSavedSessions().catch((err) => console.error("[whatsapp] retomar sessões:", err?.message || err));
+  });
+  let encerrando = false;
+  const encerrar = async (sinal) => {
+    if (encerrando) return;
+    encerrando = true;
+    console.log(`[api] ${sinal}: encerrando`);
+    await new Promise((ok) => {
+      server.close(() => ok(undefined));
+      server.closeIdleConnections();
+    });
+    // A fila para antes do WhatsApp: job em andamento ainda pode enviar pela sessão.
+    await jobs.stop().catch(() => {});
+    try { await wa.shutdown(); } catch {}
+    await db.close().catch(() => {});
+    process.exit(0);
+  };
+  process.once("SIGTERM", () => void encerrar("SIGTERM"));
+  process.once("SIGINT", () => void encerrar("SIGINT"));
+  return server;
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
-  const port = Number(process.env.PORT || 4320);
-  const host = process.env.HOST || "127.0.0.1";
-  if (!process.env.DATABASE_URL) {
-    console.error("DATABASE_URL nao definida: o Pulso roda em Postgres.");
-    console.error("  Dev: docker compose -f docker-compose.dev.yml up -d");
-    console.error("       DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso npm start");
-    console.error("  Producao: rode `npm run migrate` antes de subir o app (o boot so migra fora de producao).");
-    process.exit(1);
-  }
-  const { app, wa } = await createApp();
-  app.listen(port, host, () => {
-    console.log(`Pulso rodando em http://${host}:${port}`);
-    wa.resumeSavedSessions().catch(() => {});
-  });
+  await startServer({ role: "all" });
 }

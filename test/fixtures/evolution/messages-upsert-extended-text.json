@@ -1,0 +1,29 @@
+{
+  "_origem": "escrito a partir da documentacao da Evolution API v2 (doc.evolution-api.com, webhook com base64 ligado) e do formato real dos outros eventos; a M5-T7 troca por captura real com numero de teste",
+  "event": "messages.upsert",
+  "instance": "pulso_cli_ger",
+  "data": {
+    "key": {
+      "remoteJid": "5511988887777@s.whatsapp.net",
+      "fromMe": false,
+      "id": "3EB0A1B2C3D4E5F60002"
+    },
+    "pushName": "Maria Souza",
+    "status": "DELIVERY_ACK",
+    "message": {
+      "extendedTextMessage": {
+        "text": "Pode ser às 14h? https://exemplo.com",
+        "previewType": "NONE"
+      }
+    },
+    "messageType": "extendedTextMessage",
+    "messageTimestamp": 1796545800,
+    "instanceId": "91219049-cab8-4669-975a-83354a871dae",
+    "source": "android"
+  },
+  "destination": "http://127.0.0.1:4320/api/public/whatsapp/cli_ger/webhook?token=pevo_TOKEN",
+  "date_time": "2026-12-06T08:30:00.000Z",
+  "sender": "5511977776666@s.whatsapp.net",
+  "server_url": "http://127.0.0.1:8095",
+  "apikey": null
+}

@@ -19,7 +19,7 @@
 //      com ids de A: nenhum dado de B na resposta e nenhuma linha fora de B passa a apontar
 //      para B. Escrita que nem com o corpo de A chega a 2xx vai para o relatorio, com o motivo.
 // Nenhuma resposta pode trazer dado de B (marcador em qualquer caixa ou telefone de B). No fim,
-// os dados de B continuam identicos no banco (linha a linha) e os arquivos de B no disco,
+// os dados de B continuam identicos no banco (linha a linha) e os arquivos de B no storage,
 // intactos: pega escrita cruzada que responde 404 mas grava. Uma rota so conta como coberta se
 // alguma passada chegou ao handler (2xx ou erro de dominio, nao a negacao de um middleware).
 // Rota fora da cobertura so na test/isolation-allowlist.json, com motivo.
@@ -32,7 +32,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../server/index.mjs";
 import { hashPassword } from "../server/db.mjs";
+import { storageKey } from "../server/storage/index.mjs";
+import { closeSusDatabase } from "../server/datasus.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
+import { criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8"));
@@ -43,6 +47,11 @@ process.env.PULSO_SETUP_TOKEN = "token-de-teste";
 const whatsappDir = path.join(tmpDir, "whatsapp");
 const examesDir = path.join(tmpDir, "exames");
 const midiaDir = path.join(tmpDir, "midia");
+// Storage local da suite (M4) e base SUS vazia: o sus.sync (fila) falha na hora, sem rede.
+const storageDir = path.join(tmpDir, "storage");
+const datasusDir = path.join(tmpDir, "datasus-vazio");
+const susDbPath = path.join(tmpDir, "sus", "sus.sqlite");
+fs.mkdirSync(datasusDir, { recursive: true });
 
 const rand = randomBytes(4).toString("hex");
 const MARCA_B = `MARCA_B_${rand}`;
@@ -58,6 +67,8 @@ const PREFIXO_V1 = "/api/v1/";
 let server;
 let db;
 let app;
+/** @type {import("../server/storage/common.mjs").Storage} */
+let storage;
 let base;
 /** @type {Record<"A"|"B", any>} */
 const T = { A: null, B: null };
@@ -189,6 +200,7 @@ const RECURSO_DO_PARAM = {
   agentId: "agent",
   file: "mediaFile",
   domain: "domain",
+  jobId: "susSyncJob",
 };
 /** Parametros que nao sao dado de clinica (tabela global do SUS): so a passada 1 vale. */
 const PARAMS_GLOBAIS = new Set(Object.keys(ALLOWLIST.parametrosGlobais || {}));
@@ -262,6 +274,9 @@ const CORPO_POR_ROTA = {
   "PATCH /api/admin/patients/:id/problemas/:problemId": { status: "resolvido" },
   "POST /api/admin/whatsapp/conversations/:id/ai": { paused: true },
   "POST /api/admin/anexos": { file: { name: "laudo.pdf", mime: "application/pdf", dataBase64: () => PDF("anexo de teste").toString("base64") } },
+  "POST /api/admin/sus/sync": { source: "local" },
+  // M5-T2: WhatsApp gerenciado contra a Evolution falsa (sem rede; nao le id).
+  "POST /api/admin/whatsapp/connect": { provider: "evolution_managed" },
   "POST /api/admin/exames/:id/chegou": { file: { name: "resultado.pdf", mime: "application/pdf", dataBase64: () => PDF("resultado de teste").toString("base64") } },
 };
 /** Recurso do caminho nas escritas de A, quando o padrao nao serve (ex.: so rascunho aceita PUT). */
@@ -351,6 +366,8 @@ function queryDeB() {
 // Montagem de uma clinica com todos os tipos de dado
 // ---------------------------------------------------------------------------
 
+/** PNG de 1x1 (assinatura de PNG de verdade). */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const PDF = (marca) => Buffer.from(`%PDF-1.4\n% ${marca}\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n`);
 
 async function montarClinica(lado, ctx) {
@@ -485,11 +502,14 @@ async function montarClinica(lado, ctx) {
     "INSERT INTO recepcao_tarefas (id, clinic_id, patient_id, appointment_id, kind, title, detail, created_at) VALUES (?, ?, ?, ?, 'retorno', ?, ?, ?)",
     [ids.task, ctx.clinicId, ids.patient, ids.appointment, `Tarefa ${marca}`, marca, agora],
   );
-  // Midia do WhatsApp: arquivo no disco da clinica e a mensagem que aponta para ele.
+  // Midia do WhatsApp: objeto no storage da clinica (M4-T4) e a mensagem que aponta para ele.
   ids.mediaFile = `wa_iso_${lado}_${rand}.pdf`;
-  const dirMidia = path.join(whatsappDir, "media", ctx.clinicId);
-  fs.mkdirSync(dirMidia, { recursive: true });
-  fs.writeFileSync(path.join(dirMidia, ids.mediaFile), PDF(marca));
+  await storage.put(storageKey(ctx.clinicId, "whatsapp", ids.mediaFile), PDF(marca), { contentType: "application/pdf" });
+  // Foto publica do site (/midia/<clinica>/img_*, M4-T3), gravada direto no storage.
+  ids.sitePhoto = `img_iso_${lado}_${rand}.png`;
+  await storage.put(storageKey(ctx.clinicId, "site", ids.sitePhoto), PNG, { contentType: "image/png" });
+  // Sincronizacao DATASUS pedida pela clinica (fila sus.sync): o ticket do job e so dela.
+  ids.susSyncJob = (await ok("POST", "/api/admin/sus/sync", ctx, { source: "local" }, [202])).jobId;
   ids.message = `msg_iso_${lado}_${rand}`;
   await db.run(
     "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, body, status, meta_json, created_at) VALUES (?, ?, ?, 'in', ?, 'received', ?, ?)",
@@ -577,7 +597,7 @@ function idsDeB(tudo) {
 
 function arquivosDeB() {
   const out = {};
-  for (const raiz of [examesDir, path.join(whatsappDir, "media")]) {
+  for (const raiz of [examesDir, path.join(whatsappDir, "media"), path.join(storageDir, "clinics")]) {
     const dir = path.join(raiz, CLI_B);
     if (!fs.existsSync(dir)) continue;
     for (const f of fs.readdirSync(dir, { recursive: true })) {
@@ -585,7 +605,6 @@ function arquivosDeB() {
       if (fs.statSync(fp).isFile()) out[fp] = fs.readFileSync(fp).toString("base64");
     }
   }
-  for (const a of [T.B.anexoPath].filter(Boolean)) out[a] = fs.existsSync(a) ? fs.readFileSync(a).toString("base64") : null;
   return out;
 }
 
@@ -606,12 +625,18 @@ const resultado = {
   camposPorRota: new Map(), // rota -> campos de id que a passada 5 mandou
 };
 
+/** Evolution falsa (M5): o POST /whatsapp/connect do gerenciado chega ao handler sem rede. */
+let evolucaoFalsa;
+
 before(async () => {
   await carregarHelpers();
   db = await dbDeTeste();
-  const created = await createApp({ db, autoSeed: false, silent: true, whatsappDir, examesDir, midiaDir });
+  evolucaoFalsa = await criarEvolutionFalsa();
+  const evolution = createEvolutionClient({ baseUrl: evolucaoFalsa.url, apiKey: evolucaoFalsa.apiKey });
+  const created = await createApp({ db, autoSeed: false, silent: true, whatsappDir, examesDir, midiaDir, storageDir, datasusDir, susDbPath, evolution });
   db = created.db;
   app = created.app;
+  storage = created.storage;
   server = app.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -643,7 +668,6 @@ before(async () => {
 
   T.A = await montarClinica("A", { cookie: await login("dono-a@isolamento.com"), clinicId: CLI_A, userId: userA });
   T.B = await montarClinica("B", { cookie: await login("dono-b@isolamento.com"), clinicId: CLI_B, userId: userB });
-  T.B.anexoPath = (await db.one("SELECT file_path FROM anexos WHERE id = ?", [T.B.ids.anexo]))?.file_path;
   // Segunda pessoa da equipe de A: alvo das rotas /acessos/:userId nas escritas de A (trocar a
   // senha do dono derrubaria a sessao da suite). O dono de B segue como alvo das tentativas.
   const equipe = await ok("POST", "/api/admin/acessos", T.A, { name: `Equipe ${MARCA_A}`, email: "equipe-a@isolamento.com", password: SENHA, accesses: ["recepcao"] }, [201]);
@@ -672,12 +696,15 @@ before(async () => {
 });
 
 after(async () => {
+  await evolucaoFalsa?.fechar();
   if (server) await new Promise((r) => server.close(r));
   try {
     await db.close();
   } catch {}
   await apagarDbsDeTeste();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // A API guarda a conexao de leitura do sus.sqlite em cache (no Windows o arquivo aberto barra o rm).
+  closeSusDatabase(susDbPath);
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 /**
@@ -999,6 +1026,54 @@ test("regressao: linha de A apontando para proposta/contrato de B nao muda o flu
   } finally {
     for (const id of plantadas) await db.run("DELETE FROM transactions WHERE id = ?", [id]);
   }
+});
+
+test("regressao: o ticket do sus.sync de B nao abre o andamento na clinica A (nem o id cru do job)", async () => {
+  const A = { cookie: T.A.cookie, clinicId: CLI_A };
+  const B = { cookie: T.B.cookie, clinicId: CLI_B };
+  const url = (ticket) => `/api/admin/sus/sync/${encodeURIComponent(ticket)}`;
+  // Cada clinica le o proprio ticket.
+  assert.equal((await http("GET", url(T.A.ids.susSyncJob), A)).status, 200);
+  assert.equal((await http("GET", url(T.B.ids.susSyncJob), B)).status, 200);
+  // Ticket de B na sessao de A (clinica A): 404 sem status nem resultado.
+  const cruzado = await http("GET", url(T.B.ids.susSyncJob), A);
+  assert.equal(cruzado.status, 404);
+  assert.equal(cruzado.json?.code, "SUS_SYNC_NOT_FOUND");
+  assert.equal(cruzado.json?.status, undefined);
+  // O id cru do job (sem a assinatura) e uma assinatura forjada tambem nao abrem.
+  const idCru = T.B.ids.susSyncJob.slice(0, T.B.ids.susSyncJob.lastIndexOf("."));
+  assert.equal((await http("GET", url(idCru), A)).status, 404);
+  assert.equal((await http("GET", url(`${idCru}.${"x".repeat(32)}`), A)).status, 404);
+  assert.equal((await http("GET", url(idCru), B)).status, 404, "nem a propria clinica abre o id sem assinatura");
+});
+
+test("regressao: /midia publica so serve a foto do site; nada de outra area do storage de B", async () => {
+  const get = (u) => fetch(`${base}${u}`);
+  const foto = await get(`/midia/${CLI_B}/${T.B.ids.sitePhoto}`);
+  assert.equal(foto.status, 200, "foto do site e publica por desenho (o site de B a mostra)");
+  assert.equal(foto.headers.get("content-type"), "image/png");
+  // Arquivos de B fora de site/ (midia do WhatsApp, exame, anexo) nao saem por /midia.
+  const exame = (await db.one("SELECT file_path FROM exames WHERE id = ?", [T.B.ids.exam])).file_path;
+  const anexo = (await db.one("SELECT file_path FROM anexos WHERE id = ?", [T.B.ids.anexo])).file_path;
+  for (const u of [
+    `/midia/${CLI_B}/${T.B.ids.mediaFile}`,
+    `/midia/${CLI_B}/${path.posix.basename(exame)}`,
+    `/midia/${CLI_B}/${path.posix.basename(anexo)}`,
+    `/midia/${CLI_B}/..%2Fwhatsapp%2F${T.B.ids.mediaFile}`,
+    `/midia/${CLI_B}/%2e%2e/whatsapp/${T.B.ids.mediaFile}`,
+    `/midia/${encodeURIComponent(`${CLI_B}/whatsapp`)}/${T.B.ids.mediaFile}`,
+    `/midia/clinics/${CLI_B}/site/${T.B.ids.sitePhoto}`,
+  ]) {
+    const r = await get(u);
+    const corpo = Buffer.from(await r.arrayBuffer()).toString("latin1");
+    assert.notEqual(r.status, 200, `${u} nao pode servir`);
+    assert.ok(!corpo.includes(MARCA_B), `${u} vazou conteudo de B`);
+  }
+  // Midia do WhatsApp de B pela rota autenticada, na sessao de A: 404 (o storage e por clinica).
+  const A = { cookie: T.A.cookie, clinicId: CLI_A };
+  const r = await http("GET", `/api/admin/whatsapp/media/${T.B.ids.mediaFile}`, A);
+  assert.equal(r.status, 404);
+  assert.ok(!vazaB(r));
 });
 
 test("relatorio de cobertura: rota coberta so se alguma passada chegou ao handler", (t) => {

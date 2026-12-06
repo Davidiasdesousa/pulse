@@ -5,6 +5,7 @@
  * @typedef {Record<string, any>} Row
  * @typedef {Object} Db
  * @property {'postgres'} dialect
+ * @property {string} [url]  connection string do banco (a fila pg-boss do app abre por ela)
  * @property {(sql: string, params?: any[]) => Promise<Row|undefined>} one
  * @property {(sql: string, params?: any[]) => Promise<Row[]>} all
  * @property {(sql: string, params?: any[]) => Promise<{changes: number}>} run

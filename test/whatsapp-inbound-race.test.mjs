@@ -26,7 +26,8 @@ before(async () => {
   clinicId = (await db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
   // Servicos proprios (so deste teste) sobre o mesmo banco.
   wa = createWhatsAppService(db, { dataDir: tmpDir, log: {} });
-  ai = createAiService(db, wa, { log: {}, fetchImpl: async () => { throw new Error("sem rede no teste"); } });
+  // A fila (pg-boss) e a do app: a IA so enfileira o ai.reply (o handler e o do app).
+  ai = createAiService(db, wa, { log: {}, jobs: criado.jobs, fetchImpl: async () => { throw new Error("sem rede no teste"); } });
   createAtendimentoService(db, wa, { ai });
 });
 

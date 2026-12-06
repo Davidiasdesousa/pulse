@@ -183,31 +183,93 @@ export function resolveDatasusDir(customDir) {
   return customDir || process.env.PULSO_DATASUS_DIR || DEFAULT_DATASUS_DIR;
 }
 
-export function openSusDatabase(susDbPath = resolveSusDbPath()) {
+/**
+ * Conexao com a base SUS (sus.sqlite). Padrao: leitura e escrita (quem importa: o worker na fila
+ * `sus.sync`, scripts). `readOnly`: a API (M3-T7) so le; a escrita fica com o worker. Se o
+ * arquivo ainda nao existe (ou o schema mudou), uma conexao de escrita curta cria o schema
+ * antes (DDL idempotente) e fecha.
+ */
+export function openSusDatabase(susDbPath = resolveSusDbPath(), { readOnly = false } = {}) {
   const resolved = path.resolve(susDbPath);
-  if (susDbCache.has(resolved)) {
-    return susDbCache.get(resolved);
+  const chave = readOnly ? `${resolved}|ro` : resolved;
+  if (susDbCache.has(chave)) {
+    return susDbCache.get(chave);
   }
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  if (readOnly) {
+    // Revisao do M3b (menor 4): a API so abre conexao de escrita se o arquivo nao existe ou falta
+    // tabela/indice do schema (1o acesso antes do 1o sync). Ai a conexao e curta e espera a trava
+    // do worker (busy_timeout) em vez de falhar com SQLITE_BUSY.
+    if (!susDbCache.has(resolved) && !susSchemaCompleto(resolved)) {
+      const boot = new DatabaseSync(resolved);
+      try {
+        boot.exec("PRAGMA busy_timeout = 10000;");
+        boot.exec("PRAGMA journal_mode = WAL;");
+        ensureSusSchema(boot);
+      } finally {
+        boot.close();
+      }
+    }
+    const ro = new DatabaseSync(resolved, { readOnly: true });
+    ro.exec("PRAGMA busy_timeout = 5000;");
+    ro.exec("PRAGMA temp_store = MEMORY;");
+    susDbCache.set(chave, ro);
+    return ro;
+  }
   const db = new DatabaseSync(resolved);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA temp_store = MEMORY;");
   ensureSusSchema(db);
-  susDbCache.set(resolved, db);
+  susDbCache.set(chave, db);
   return db;
+}
+
+/** Nomes de tabelas e indices que ensureSusSchema cria (calculado uma vez, num banco em memoria). */
+let susSchemaEsperado = null;
+const nomesDoSchema = (db) => db.prepare("SELECT type || ':' || name AS n FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'").all().map((r) => String(r.n));
+
+/** O arquivo ja existe com todo o schema? (so leitura: nao cria nem trava nada) */
+function susSchemaCompleto(resolved) {
+  if (!fs.existsSync(resolved)) return false;
+  if (!susSchemaEsperado) {
+    const mem = new DatabaseSync(":memory:");
+    try {
+      ensureSusSchema(mem);
+      susSchemaEsperado = nomesDoSchema(mem);
+    } finally {
+      mem.close();
+    }
+  }
+  let ro;
+  try {
+    ro = new DatabaseSync(resolved, { readOnly: true });
+    ro.exec("PRAGMA busy_timeout = 5000;");
+    const tem = new Set(nomesDoSchema(ro));
+    return susSchemaEsperado.every((n) => tem.has(n));
+  } catch {
+    return false;
+  } finally {
+    ro?.close();
+  }
+}
+
+/** Chaves abertas no cache de conexoes (testes: a API so tem a de leitura `|ro`). */
+export function susDbCacheKeys() {
+  return [...susDbCache.keys()];
 }
 
 export function closeSusDatabase(susDbPath = resolveSusDbPath()) {
   const resolved = path.resolve(susDbPath);
-  const db = susDbCache.get(resolved);
-  if (db) {
+  for (const chave of [resolved, `${resolved}|ro`]) {
+    const db = susDbCache.get(chave);
+    if (!db) continue;
     try {
       db.close();
     } catch {
       // ignora
     }
-    susDbCache.delete(resolved);
+    susDbCache.delete(chave);
   }
 }
 
@@ -532,6 +594,42 @@ export async function listRemotePackages({
   } finally {
     client.close();
   }
+}
+
+/**
+ * Restos de sincronizacao que caiu no meio (revisao do M4, M6): pastas `pulso-bdsia-*` na pasta
+ * temporaria (extracao do 7z) e downloads `*.part-*` na pasta dos pacotes, mais velhos que
+ * `idadeMinMs`. Roda no comeco do `sus.sync` (fila exclusiva: nao ha outro em andamento).
+ * Devolve o que apagou.
+ */
+export function limparRestosDoSync({ packagesDir = resolveDatasusDir(), tmpDir = os.tmpdir(), idadeMinMs = 60 * 60 * 1000, agora = Date.now() } = {}) {
+  const apagados = [];
+  const velho = (fp) => {
+    try {
+      return agora - fs.statSync(fp).mtimeMs >= idadeMinMs;
+    } catch {
+      return false;
+    }
+  };
+  const varrer = (dir, re) => {
+    let nomes = [];
+    try {
+      nomes = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const nome of nomes) {
+      const fp = path.join(dir, nome);
+      if (!re.test(nome) || !velho(fp)) continue;
+      try {
+        fs.rmSync(fp, { recursive: true, force: true });
+        apagados.push(fp);
+      } catch {}
+    }
+  };
+  varrer(tmpDir, /^pulso-bdsia-/);
+  varrer(packagesDir, /\.part-\d+$/);
+  return apagados;
 }
 
 export async function downloadRemotePackage(

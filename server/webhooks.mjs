@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { makeId, safeJsonParse } from "./db.mjs";
 import { assertPublicUrl, safeFetch } from "./net-guard.mjs";
 import { isProduction } from "./security.mjs";
+import { QUEUES, jobsDoDb } from "./jobs/boss.mjs";
 
 /**
  * Webhook é URL que a clínica digita. Em produção (várias clínicas no mesmo servidor) só vai para
@@ -33,11 +34,12 @@ export function signWebhookPayload(secret, bodyString, timestamp) {
 /**
  * Dispara um unico webhook, registra o log em webhook_logs e retorna o resultado.
  */
-export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 5000 } = {}) {
+export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 5000, eventId = null } = {}) {
   const startedAt = Date.now();
   const timestamp = new Date().toISOString();
   const envelope = {
-    id: makeId("evt"),
+    // Mesmo id em todas as tentativas do evento: o receptor deduplica a reentrega.
+    id: eventId || makeId("evt"),
     event,
     clinic_id: webhook.clinic_id,
     created_at: timestamp,
@@ -122,6 +124,8 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
 
 /**
  * Dispara todos os webhooks ativos da clinica inscritos no evento (assincrono, sem bloquear resposta).
+ * Com a fila do app vinculada ao `db` (M3-T2), enfileira um `webhook.deliver` por webhook e devolve
+ * os ids dos jobs; sem fila (scripts), entrega inline como antes.
  */
 export async function dispatchWebhookEvent(db, clinicId, event, payload) {
   // Nunca rejeita: varios chamadores disparam sem esperar (fire-and-forget) e nao ha onde tratar o erro.
@@ -147,6 +151,21 @@ async function dispatchWebhookEventInterno(db, clinicId, event, payload) {
   });
 
   if (matching.length === 0) return [];
+
+  const jobs = jobsDoDb(db);
+  if (jobs) {
+    const eventId = makeId("evt");
+    return await Promise.all(
+      matching.map((hook) =>
+        jobs
+          .enqueue(QUEUES.WEBHOOK_DELIVER, { webhookId: hook.id, clinicId: hook.clinic_id, event, payload, eventId })
+          .catch((err) => {
+            console.error(`[webhooks] evento ${event} (${eventId}) não entrou na fila do webhook ${hook.id}: ${err?.message || err}`);
+            return null;
+          }),
+      ),
+    );
+  }
 
   return await Promise.all(
     matching.map((hook) =>

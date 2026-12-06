@@ -35,6 +35,10 @@ const nowIso = () => new Date().toISOString();
 const normalizeEmail = (e) => String(e || "").trim().toLowerCase().slice(0, 200);
 const firstName = (n) => String(n || "").trim().split(/\s+/)[0] || "";
 
+/** Presenca na conversa: aparece quem abriu nos ultimos 15 s; a linha vence em 60 s. */
+export const VIEWER_FRESH_MS = 15_000;
+export const VIEWER_TTL_MS = 60_000;
+
 /**
  * Quem ve qual conversa (setores com acesso, no espirito do multiatendimento):
  * - gestao ve todas;
@@ -57,9 +61,6 @@ export function conversationScope(req, alias = "c") {
 }
 
 export function createAtendimentoService(db, wa, { ai = null } = {}) {
-  /** contactId -> Map(userId -> { name, at }) : quem esta com a conversa aberta. */
-  const viewers = new Map();
-
   // ---------------------------------------------------------------------------
   // Equipe e configuracao
   // ---------------------------------------------------------------------------
@@ -541,21 +542,29 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
   // Quem esta com a conversa aberta
   // ---------------------------------------------------------------------------
 
-  function touchViewer(contactId, user) {
-    let m = viewers.get(contactId);
-    if (!m) viewers.set(contactId, (m = new Map()));
-    m.set(user.id, { name: user.name, at: Date.now() });
+  // Tabela conversation_viewers (M3-T6): vale entre as instancias da API. A tela pergunta a cada
+  // poucos segundos; aparece quem abriu a conversa nos ultimos 15 s. Linha com mais de 60 s
+  // (VIEWER_TTL_MS) sai no toque da propria conversa e na limpeza diaria.
+
+  /** Marca que `user` esta com a conversa aberta agora. */
+  async function touchViewer(contactId, user, clinicId) {
+    const agora = Date.now();
+    await db.run(
+      `INSERT INTO conversation_viewers (clinic_id, contact_id, user_id, seen_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (contact_id, user_id) DO UPDATE SET seen_at = excluded.seen_at`,
+      [clinicId, contactId, user.id, agora],
+    );
+    await db.run("DELETE FROM conversation_viewers WHERE contact_id = ? AND seen_at < ?", [contactId, agora - VIEWER_TTL_MS]);
   }
 
-  function otherViewers(contactId, userId) {
-    const m = viewers.get(contactId);
-    if (!m) return [];
-    const out = [];
-    for (const [uid, v] of m) {
-      if (Date.now() - v.at > 15_000) m.delete(uid);
-      else if (uid !== userId) out.push({ id: uid, name: v.name });
-    }
-    return out;
+  /** Quem mais (fora `userId`) esta com a conversa aberta. */
+  async function otherViewers(contactId, userId) {
+    const rows = await db.all(
+      `SELECT v.user_id AS id, u.name FROM conversation_viewers v JOIN users u ON u.id = v.user_id
+       WHERE v.contact_id = ? AND v.user_id != ? AND v.seen_at > ? ORDER BY v.seen_at DESC`,
+      [contactId, userId, Date.now() - VIEWER_FRESH_MS],
+    );
+    return rows.map((r) => ({ id: r.id, name: r.name }));
   }
 
   /** Assinatura "*Ana:*" na mensagem do atendente, se a clinica ligou. */

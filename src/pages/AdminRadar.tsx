@@ -148,7 +148,8 @@ export const AdminRadar: React.FC<{
         potentialCents: item.potentialCents,
         scriptTitle: item.scriptTitle,
       });
-      flash("ok", `Enviada para ${item.patientName.split(" ")[0]}. A resposta chega em Conversas.`, res.conversationId);
+      const nome = item.patientName.split(" ")[0];
+      flash("ok", res.queued ? `Na fila de envio para ${nome}. A resposta chega em Conversas.` : `Enviada para ${nome}. A resposta chega em Conversas.`, res.conversationId);
       await loadRadar();
       onRefreshContext?.();
     } catch (err) {

@@ -2,6 +2,35 @@
 #   docker compose -f docker-compose.dev.yml up -d
 # Porta do host 5434 por padrao (na maquina de dev a 5432/5433 ja estao em uso);
 # PULSO_PG_PORT sobrescreve. URLs em .env.example.
+#
+# Pilha completa sem estado (M3-T9), so com o profile `stack` (o `up -d` acima nao muda):
+#   docker compose -f docker-compose.dev.yml --profile stack up -d --build
+# migrate (roda e sai) -> api1 + api2 (PULSO_ROLE=api) + worker, atras de um Caddy com
+# round-robin em http://127.0.0.1:8080 (PULSO_STACK_PORT). As replicas precisam da MESMA
+# PULSO_SECRET_KEY (cifra dos segredos no banco) e do mesmo codigo de instalacao.
+x-pulso-app: &pulso-app
+  build: .
+  image: pulso:dev
+  profiles: ["stack"]
+  environment: &pulso-env
+    DATABASE_URL: postgres://pulso:pulso@postgres:5432/pulso
+    NODE_ENV: production
+    PULSO_DEMO: "1"
+    PULSO_SECRET_KEY: ${PULSO_SECRET_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+    PULSO_SETUP_TOKEN: ${PULSO_SETUP_TOKEN:-pulso-dev-stack}
+    # O Caddy fica na frente: confiar no X-Forwarded-For dele.
+    PULSO_TRUST_PROXY: "1"
+    # Em producao o storage e escolha explicita (revisao do M4, M4): local no volume data/.
+    PULSO_STORAGE: ${PULSO_STORAGE:-local}
+  # data/ compartilhado: sus.sqlite (o worker escreve, as APIs leem) e o storage local dos
+  # arquivos (data/storage, M4). Com PULSO_STORAGE=s3 (profile storage) os arquivos vao para o MinIO.
+  volumes:
+    - pulso-stack-data:/app/data
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:17
@@ -22,5 +51,156 @@ services:
       retries: 10
     restart: unless-stopped
 
+  migrate:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api1:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: api
+
+  api2:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: api
+
+  worker:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: worker
+
+  # Object storage S3-compativel para dev e para o teste de contrato (M4), so com o profile
+  # `storage`:  docker compose -f docker-compose.dev.yml --profile storage up -d
+  # API S3 em http://127.0.0.1:9010 (PULSO_MINIO_PORT), console em :9011. O minio-init cria os
+  # buckets privados `pulso` (app) e `pulso-test` (teste de contrato) e sai. URLs em .env.example.
+  minio:
+    # A MinIO parou de publicar a imagem comunitaria no Docker Hub (minio/minio e minio/mc
+    # nao existem mais); a do Coolify (mesma infra do D15) traz o servidor e o `mc`. Fixada pelo
+    # digest (revisao do M4, M9): `latest` de terceiro pode mudar sem aviso. Alternativa futura
+    # com imagem oficial: rustfs/rustfs (S3-compativel).
+    image: coollabsio/minio@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
+    profiles: ["storage"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    container_name: pulso-minio-dev
+    environment:
+      MINIO_ROOT_USER: pulso
+      MINIO_ROOT_PASSWORD: pulso-dev-secret
+    ports:
+      - "${PULSO_MINIO_PORT:-9010}:9000"
+      - "${PULSO_MINIO_CONSOLE_PORT:-9011}:9001"
+    volumes:
+      - pulso-minio-dev:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  minio-init:
+    image: coollabsio/minio@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
+    profiles: ["storage"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 pulso pulso-dev-secret &&
+        mc mb --ignore-existing local/pulso local/pulso-test &&
+        mc anonymous set none local/pulso &&
+        mc anonymous set none local/pulso-test
+    restart: "no"
+
+  # WhatsApp gerenciado (M5, DUVIDAS Q5): Evolution API v2 com Postgres proprio, so com o
+  # profile `whatsapp`:  docker compose -f docker-compose.dev.yml --profile whatsapp up -d
+  # API em http://127.0.0.1:8095 (PULSO_EVOLUTION_PORT), header `apikey` = PULSO_EVOLUTION_API_KEY
+  # (padrao de dev abaixo). O app usa PULSO_EVOLUTION_URL/PULSO_EVOLUTION_API_KEY (.env.example).
+  # Webhooks da Evolution para o Pulso rodando no host: PULSO_PUBLIC_URL=http://host.docker.internal:4320.
+  # Versao fixada (v2.3.8, estavel em 06/12/2026): trocar de versao e decisao registrada.
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.8
+    profiles: ["whatsapp"]
+    container_name: pulso-evolution-dev
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://127.0.0.1:${PULSO_EVOLUTION_PORT:-8095}
+      AUTHENTICATION_API_KEY: ${PULSO_EVOLUTION_API_KEY:-pulso-evolution-dev}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:evolution@evolution-postgres:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: pulso_dev
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      CONFIG_SESSION_PHONE_CLIENT: Bio Leitura
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      DEL_INSTANCE: "false"
+      LOG_LEVEL: ERROR,WARN,INFO
+      LOG_BAILEYS: error
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "${PULSO_EVOLUTION_PORT:-8095}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - pulso-evolution-instances:/evolution/instances
+    depends_on:
+      evolution-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  evolution-postgres:
+    image: postgres:16-alpine
+    profiles: ["whatsapp"]
+    container_name: pulso-evolution-pg-dev
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: evolution
+      POSTGRES_DB: evolution
+    volumes:
+      - pulso-evolution-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    profiles: ["stack"]
+    ports:
+      - "${PULSO_STACK_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/dev/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api1
+      - api2
+    restart: unless-stopped
+
 volumes:
   pulso-pg-dev:
+  pulso-minio-dev:
+  pulso-evolution-instances:
+  pulso-evolution-pg:
+  pulso-stack-data:

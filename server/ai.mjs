@@ -16,6 +16,7 @@ import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
+import { QUEUES } from "./jobs/boss.mjs";
 import { DOLAR_PADRAO, MODELOS_SUGERIDOS, gastoDoMesCents, precoDoModelo, registrarUso, resumoGastosIa } from "./ia-custos.mjs";
 
 export const AI_PROVIDERS = {
@@ -141,7 +142,13 @@ function allowPrivateAiUrl() {
   return !isProduction();
 }
 
-export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
+/**
+ * `jobs`: a fila do app (pg-boss). A resposta da IA e a mensagem de regra saem pelo job `ai.reply`,
+ * que o worker consome com `processReplyJob` (registrado em `jobs/handlers`).
+ */
+export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args), jobs } = {}) {
+  if (!jobs) throw new Error("createAiService: jobs (fila do app) obrigatorio");
+  const fila = jobs;
   /** Ponte com o multiatendimento (atendimento.mjs liga isto): passar para a equipe e trocar de setor. */
   let teamBridge = { handoff: () => {}, route: () => false };
   function setTeamBridge(bridge) {
@@ -220,8 +227,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     });
   }
 
-  const turns = new Map(); // contactId -> ticket da ultima mensagem que agendou resposta
-  const lastAway = new Map(); // contactId -> timestamp do ultimo aviso de fora do horario
+  // Estado do debounce e do aviso de ausencia mora em wa_contacts (ai_ticket, last_away_at):
+  // vale entre instancias da API e sobrevive a restart (M3-T3, spec D8).
 
   // ---------------------------------------------------------------------------
   // Configuracao
@@ -764,11 +771,15 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
       if (words.some((w) => t.includes(w))) return { kind: "palavra-chave", text: fill(k.reply) };
     }
     if (s.away.enabled && isOutsideHours(s.away)) {
-      const last = lastAway.get(contact.id) || 0;
-      if (Date.now() - last > 60 * 60_000) {
-        lastAway.set(contact.id, Date.now());
-        return { kind: "fora-do-horario", text: fill(s.away.text) };
-      }
+      // Um aviso por hora por conversa. O UPDATE condicional e atomico: duas mensagens ao mesmo
+      // tempo (ou em instancias diferentes) mandam um aviso so.
+      const agora = new Date();
+      const umaHoraAtras = new Date(agora.getTime() - 60 * 60_000).toISOString();
+      const marcou = await db.run(
+        "UPDATE wa_contacts SET last_away_at = ? WHERE id = ? AND (last_away_at IS NULL OR last_away_at < ?)",
+        [agora.toISOString(), contact.id, umaHoraAtras],
+      );
+      if (marcou.changes > 0) return { kind: "fora-do-horario", text: fill(s.away.text) };
       return { kind: "fora-do-horario-silencio", text: "" };
     }
     if (s.welcome.enabled && isNew) return { kind: "boas-vindas", text: fill(s.welcome.text) };
@@ -823,41 +834,81 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   }
 
   /** Chamado pelo WhatsApp a cada mensagem recebida. */
-  async function onInbound({ clinicId, contactId, text, mediaOnly, isNew }) {
+  async function onInbound({ clinicId, contactId, text, mediaOnly, isNew, maisNova = true }) {
+    // Mensagem gravada atrasada (retentativa do wa.inbound) com entrada mais nova do contato ja na
+    // conversa: a IA (e a regra) respondem so a mais nova, que ja disparou o proprio ticket.
+    if (maisNova === false) return;
     const s = await lerSettings(clinicId);
     const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
     if (!contact || isPaused(contact)) return;
     if (!mediaOnly) {
       const rule = await pickRule(clinicId, contact, text, isNew);
       if (rule) {
-        if (rule.text) await sendAuto(clinicId, contactId, rule.text, { rule: rule.kind });
+        // O envio vai para a fila (job `ai.reply` do tipo regra): um provedor lento ou fora do ar
+        // nao segura a entrada `wa.inbound` das outras conversas e clinicas.
+        if (rule.text) await enfileirarOuEscalar(contactId, { kind: "rule", clinicId, contactId, text: rule.text, rule: rule.kind });
         // Boas-vindas deixa a IA continuar; palavra-chave e fora do horario encerram.
         if (rule.kind !== "boas-vindas") return;
       }
     }
     if (!s.autoReply) return;
-    const ticket = (turns.get(contactId) || 0) + 1;
-    turns.set(contactId, ticket);
-    const waitMs = Math.max(0, Number(s.debounceSec) || 0) * 1000;
-    const run = async () => {
-      if (turns.get(contactId) !== ticket) return; // chegou mensagem mais nova: ela responde
-      try {
-        await replyWithAi(clinicId, contactId);
-      } catch (err) {
-        log.error?.("[ia] falha na resposta:", err?.message || err);
-      }
-    };
-    if (waitMs > 0) setTimeout(run, waitMs);
-    else {
-      // Deixa a distribuição (multiatendimento) escolher o agente antes de responder.
-      await new Promise((r) => setImmediate(r));
-      await run();
+    // Debounce: cada mensagem tira um ticket novo e agenda `ai.reply` para daqui a debounceSec.
+    // So o job com o ticket mais recente responde (os anteriores sao descartados no handler).
+    const ticket = await novoTicket(contactId);
+    if (ticket == null) return;
+    const debounceSec = Math.max(0, Number(s.debounceSec) || 0);
+    await enfileirarOuEscalar(contactId, { clinicId, contactId, ticket }, debounceSec > 0 ? { startAfter: debounceSec } : {});
+  }
+
+  /** Conversa que a IA nao vai conseguir atender vai para a equipe, com o motivo. */
+  async function escalar(contactId, motivo) {
+    await db.run("UPDATE wa_contacts SET needs_human = 1, ai_error = ? WHERE id = ?", [String(motivo || "A IA não respondeu.").slice(0, 300), contactId]);
+  }
+
+  /** Enfileira `ai.reply`; se a fila falhar, a conversa nao fica sem ninguem: vai para a equipe. */
+  async function enfileirarOuEscalar(contactId, data, opts = {}) {
+    try {
+      // Grupo do contato: regra e resposta da mesma conversa saem uma depois da outra, na ordem.
+      await fila.enqueue(QUEUES.AI_REPLY, data, { ...opts, group: { id: contactId } });
+    } catch (err) {
+      log.error?.("[ia] falha ao agendar a resposta:", err?.message || err);
+      await escalar(contactId, "A resposta automática não pôde ser agendada.");
+      throw err;
     }
+  }
+
+  /** Incrementa e devolve wa_contacts.ai_ticket (atomico no banco). */
+  async function novoTicket(contactId) {
+    const row = await db.one("UPDATE wa_contacts SET ai_ticket = ai_ticket + 1 WHERE id = ? RETURNING ai_ticket", [contactId]);
+    return row ? Number(row.ai_ticket) : null;
+  }
+
+  /**
+   * Handler de `ai.reply`. Tipo `rule`: manda a mensagem automatica (boas-vindas, palavra-chave,
+   * fora do horario) que o onInbound escolheu. Senao: responde so se nenhuma mensagem mais nova
+   * (ou humano) mudou o ticket. Erro de banco ao ler o ticket relanca (fica no job); falha da
+   * resposta manda a conversa para a equipe.
+   */
+  async function processReplyJob({ kind = "reply", clinicId, contactId, ticket, text, rule }) {
+    if (kind === "rule") {
+      const msg = await sendAuto(clinicId, contactId, text, { rule });
+      return { regra: rule, enviada: Boolean(msg) };
+    }
+    const atual = await db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
+    if (!atual || Number(atual.ai_ticket) !== Number(ticket)) return { descartado: true };
+    try {
+      await replyWithAi(clinicId, contactId);
+    } catch (err) {
+      log.error?.("[ia] falha na resposta:", err?.message || err);
+      await escalar(contactId, `A IA falhou: ${err?.message || err}`).catch(() => {});
+      return { falhou: true };
+    }
+    return { respondido: true };
   }
 
   /** Atendente respondeu (pelo Pulso ou pelo celular): a IA sai de cena por um tempo. */
   async function onHumanReply({ clinicId, contactId }) {
-    turns.set(contactId, (turns.get(contactId) || 0) + 1);
+    await novoTicket(contactId); // resposta da IA ja agendada nao sai mais
     await pause(clinicId, contactId);
     await db.run("UPDATE wa_contacts SET needs_human = 0, ai_error = NULL WHERE id = ?", [contactId]);
   }
@@ -908,6 +959,7 @@ ${contexto ? `\nDADOS DESTA CONSULTA (sem identificação do paciente):\n${conte
 
   return {
     rememberPublicBaseUrl,
+    processReplyJob,
     getPublicProviderConfig,
     salvarSettings,
     salvarProviderConfig,

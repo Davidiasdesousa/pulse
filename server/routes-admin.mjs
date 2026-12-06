@@ -1165,7 +1165,7 @@ export function createAdminRouter(db) {
       immediateActions: immediateActions.slice(0, 12),
       susSummary: readSusOverviewSummary(),
       // Selo do Radar SUS: só o que pede ação nos serviços e contratos desta clínica.
-      susClinicAlerts: fs.existsSync(resolveSusDbPath()) ? await countClinicSusAlerts(db, openSusDatabase(resolveSusDbPath()), clinic.id) : 0,
+      susClinicAlerts: fs.existsSync(resolveSusDbPath()) ? await countClinicSusAlerts(db, openSusDatabase(resolveSusDbPath(), { readOnly: true }), clinic.id) : 0,
     });
   });
 

@@ -395,6 +395,8 @@ export function createPgDb(url, opts = {}) {
   let fechando = null;
   return {
     dialect: "postgres",
+    // A fila (pg-boss) do app abre a propria conexao no mesmo banco (createApp com `db` pronto).
+    url,
     one: (sql, params) => externo((q) => ops.one(q, sql, params)),
     all: (sql, params) => externo((q) => ops.all(q, sql, params)),
     run: (sql, params) => externo((q) => ops.run(q, sql, params)),

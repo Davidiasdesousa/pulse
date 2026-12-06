@@ -43,6 +43,23 @@ function getKey() {
   return cachedKey;
 }
 
+/**
+ * Assinatura curta (HMAC-SHA256, base64url) com uma subchave derivada da chave do cofre. Serve para
+ * amarrar um identificador a um dono sem guardar nada (ex.: o jobId do sus.sync a uma clinica).
+ * Todas as instancias precisam da mesma chave (PULSO_SECRET_KEY), como para ler as credenciais.
+ */
+export function assinar(texto) {
+  const sub = crypto.createHmac("sha256", getKey()).update("pulso:assinatura:v1").digest();
+  return crypto.createHmac("sha256", sub).update(String(texto)).digest("base64url").slice(0, 32);
+}
+
+/** Confere `assinar(texto)` em tempo constante. */
+export function assinaturaConfere(texto, assinatura) {
+  const esperada = Buffer.from(assinar(texto));
+  const recebida = Buffer.from(String(assinatura || ""));
+  return recebida.length === esperada.length && crypto.timingSafeEqual(recebida, esperada);
+}
+
 export function encryptSecret(plain) {
   if (plain == null || plain === "") return "";
   const iv = crypto.randomBytes(12);

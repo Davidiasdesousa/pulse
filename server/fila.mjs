@@ -19,6 +19,8 @@ import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/l
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 import { assertLimit, chaveLimite, travarLimite } from "./billing/limites.mjs";
+import { createStorage, isNotFound, isStorageKey, pipeToResponse, storageKey } from "./storage/index.mjs";
+import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 
 export const RISKS = ["", "azul", "verde", "amarelo", "vermelho"];
 const RISK_ORDER = { vermelho: 0, amarelo: 1, verde: 2, azul: 3, "": 4 };
@@ -40,15 +42,20 @@ function fileLooksRight(mime, buf) {
   );
 }
 
-/** Arquivo de paciente servido sem poder rodar nada: caixa de areia e sem adivinhar tipo. */
-function sendPatientFile(res, fp, mime, name) {
+/**
+ * Arquivo de paciente servido sem poder rodar nada: caixa de areia e sem adivinhar tipo. O
+ * conteudo vem por stream do storage (M4-T2), so depois da checagem de acesso de quem chama.
+ */
+function sendPatientFile(res, obj, mime, name, { head = false } = {}) {
   res.setHeader("Content-Type", mime || "application/octet-stream");
   res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(name || "arquivo")}"`);
   res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "private, no-store");
-  return res.sendFile(fp);
+  return pipeToResponse(res, obj, { head });
 }
+
+const ARQUIVO_FORA = { error: "O arquivo não está disponível agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" };
 
 /** Campos que so a equipe clinica (e a gestao) enxerga. */
 const CLINICAL_KEYS = new Set([
@@ -273,7 +280,11 @@ export async function tvChaveDe(db, clinicId) {
   return (await db.one("SELECT tv_token FROM clinics WHERE id = ?", [clinicId])).tv_token;
 }
 
-export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai = null }) {
+/**
+ * `storage`: onde ficam resultados de exame e anexos (M4-T2; chaves `clinics/<id>/exames|anexos/...`).
+ * `examesDir`: so para ler e apagar arquivo gravado em disco antes do M4 (`file_path` absoluto).
+ */
+export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai = null, storage = createStorage(), log = console }) {
   const router = express.Router();
   router.use(requireAuth, activeClinic);
 
@@ -776,41 +787,117 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     return res.status(201).json({ exams: rows.map((e) => formatExam(e, req)) });
   });
 
-  /** Resultado chegou (com ou sem arquivo). Quem anexa nao precisa ver o conteudo depois. */
+  // Arquivo de paciente pelo `file_path`: chave do storage (M4) ou, so leitura, o caminho em disco
+  // de antes do M4 dentro de `raizAntiga`. null = nao existe. Chave fora de `clinics/<clinica>/`
+  // da clinica ativa tambem e "nao existe" (revisao do M4, M7: segunda trava alem do WHERE clinic_id).
+  async function abrirArquivo(ref, raizAntiga, clinicId) {
+    if (isStorageKey(ref)) {
+      if (!String(ref).startsWith(`clinics/${String(clinicId || "").replace(/[^\w-]/g, "")}/`)) return null;
+      try {
+        return await storage.getStream(ref);
+      } catch (err) {
+        if (isNotFound(err)) return null;
+        throw err;
+      }
+    }
+    const root = path.resolve(raizAntiga);
+    const fp = path.resolve(String(ref || ""));
+    if (!fp.startsWith(root + path.sep)) return null;
+    try {
+      const st = await fs.promises.stat(fp);
+      return st.isFile() ? { stream: fs.createReadStream(fp), contentType: "", size: st.size } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Apaga o arquivo (depois do commit). No storage, falha vira job `storage.del` com retentativa
+  // (revisao do M4, M1); arquivo antigo em disco, so log (o registro ja saiu).
+  async function apagarArquivo(ref, raizAntiga) {
+    try {
+      if (isStorageKey(ref)) return await apagarOuAgendar(storage, db, ref, log);
+      const root = path.resolve(raizAntiga);
+      const fp = path.resolve(String(ref || ""));
+      if (fp.startsWith(root + path.sep)) await fs.promises.rm(fp, { force: true });
+    } catch (err) {
+      log.error?.(`[arquivos] nao apagou ${ref}: ${err?.message || err}`);
+    }
+    return undefined;
+  }
+
+  async function servirArquivo(req, res, ref, raizAntiga, mime, nome) {
+    let obj;
+    try {
+      obj = await abrirArquivo(ref, raizAntiga, req.clinic.id);
+    } catch (err) {
+      log.error?.(`[arquivos] storage falhou ao ler ${ref}: ${err?.message || err}`);
+      return res.status(503).json(ARQUIVO_FORA);
+    }
+    if (!obj) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
+    return sendPatientFile(res, obj, mime, nome, { head: req.method === "HEAD" });
+  }
+
+  /**
+   * Resultado chegou (com ou sem arquivo). Quem anexa nao precisa ver o conteudo depois.
+   * O arquivo sobe para o storage antes da tx (nada de I/O externo dentro dela), numa chave nova;
+   * se a tx recusar, a chave sai; se trocar um arquivo antigo, o antigo sai depois do commit.
+   */
   router.post("/exames/:id/chegou", async (req, res) => {
     if (!hasAccess(req, "recepcao", "enfermagem", "profissional")) return deny(res);
-    const out = await db.tx(async (tx) => {
-      // Com arquivo, a trava consultiva da cota vem antes da linha do exame (M2-T5).
-      if (req.body?.file?.dataBase64) await travarLimite(tx, req.clinic.account_id, "storage_mb");
-      const e = await getExam(req, tx);
-      if (!e) return { status: 404, body: { error: "Exame não encontrado.", code: "NOT_FOUND" } };
-      if (e.status === "entregue") return { status: 409, body: { error: "Este exame já foi entregue.", code: "INVALID_STATE" } };
-      let file = null;
-      const f = req.body?.file;
-      if (f && f.dataBase64) {
-        const ext = ALLOWED_FILE[f.mime];
-        if (!ext) return { status: 400, body: { error: "Envie PDF, JPG ou PNG.", code: "INVALID_FILE" } };
-        const buf = Buffer.from(String(f.dataBase64), "base64");
-        if (!buf.length || buf.length > MAX_FILE_BYTES) return { status: 400, body: { error: "Arquivo vazio ou maior que 8 MB.", code: "INVALID_FILE" } };
-        if (!fileLooksRight(f.mime, buf)) return { status: 400, body: { error: "O arquivo não é o que diz ser.", code: "INVALID_FILE" } };
-        // Limite de armazenamento (M7-T3): o resultado do exame ainda nao guarda o tamanho (so os
-        // anexos somam), mas o envio nao passa do que falta na cota.
-        await assertLimit(tx, req.clinic.account_id, "storage_mb", { bytes: buf.length });
-        const dir = path.join(examesDir, req.clinic.id.replace(/[^\w-]/g, ""));
-        fs.mkdirSync(dir, { recursive: true });
-        const fp = path.join(dir, `${e.id}${ext}`);
-        fs.writeFileSync(fp, buf);
-        file = { name: cleanText(f.name || `resultado${ext}`, 120), path: fp, mime: f.mime };
+    const naoAchou = { status: 404, body: { error: "Exame não encontrado.", code: "NOT_FOUND" } };
+    const entregue = { status: 409, body: { error: "Este exame já foi entregue.", code: "INVALID_STATE" } };
+    let upload = null;
+    const f = req.body?.file;
+    if (f && f.dataBase64) {
+      const e0 = await getExam(req);
+      if (!e0) return res.status(naoAchou.status).json(naoAchou.body);
+      if (e0.status === "entregue") return res.status(entregue.status).json(entregue.body);
+      const ext = ALLOWED_FILE[f.mime];
+      if (!ext) return res.status(400).json({ error: "Envie PDF, JPG ou PNG.", code: "INVALID_FILE" });
+      const buf = Buffer.from(String(f.dataBase64), "base64");
+      if (!buf.length || buf.length > MAX_FILE_BYTES) return res.status(400).json({ error: "Arquivo vazio ou maior que 8 MB.", code: "INVALID_FILE" });
+      if (!fileLooksRight(f.mime, buf)) return res.status(400).json({ error: "O arquivo não é o que diz ser.", code: "INVALID_FILE" });
+      const key = storageKey(req.clinic.id, "exames", `${e0.id}_${crypto.randomBytes(6).toString("hex")}${ext}`);
+      try {
+        await storage.put(key, buf, { contentType: f.mime });
+      } catch (err) {
+        log.error?.(`[arquivos] storage falhou ao gravar ${key}: ${err?.message || err}`);
+        return res.status(503).json(ARQUIVO_FORA);
       }
-      const ts = nowIso();
-      await tx.run(`
-        UPDATE exames SET status = CASE WHEN status = 'pedido' THEN 'chegou' ELSE status END, arrived_at = COALESCE(arrived_at, ?),
-          file_name = COALESCE(?, file_name), file_path = COALESCE(?, file_path), file_mime = COALESCE(?, file_mime)
-        WHERE id = ?
-      `, [ts, file?.name ?? null, file?.path ?? null, file?.mime ?? null, e.id]);
-      return { status: 200 };
-    });
-    if (out.status !== 200) return res.status(out.status).json(out.body);
+      // Se o processo cair antes do commit, a guarda apaga o objeto que ninguem referencia.
+      await guardarUpload(db, key, log);
+      upload = { name: cleanText(f.name || `resultado${ext}`, 120), key, mime: f.mime, bytes: buf.length };
+    }
+    let out;
+    try {
+      out = await db.tx(async (tx) => {
+        // Com arquivo, a trava consultiva da cota vem antes da linha do exame (M2-T5).
+        if (upload) await travarLimite(tx, req.clinic.account_id, "storage_mb");
+        // Linha do exame travada (FOR NO KEY UPDATE) ANTES de ler file_path: duas chamadas
+        // simultaneas veem o arquivo uma da outra e cada uma apaga o que trocou (revisao do M4, I2).
+        const e = await getExam(req, tx);
+        if (!e) return naoAchou;
+        if (e.status === "entregue") return entregue;
+        // Limite de armazenamento (M7-T3): o resultado do exame ainda nao guarda o tamanho (so os
+        // anexos somam), mas o envio nao passa do que falta na cota. Se recusar, a chave sai no catch.
+        if (upload) await assertLimit(tx, req.clinic.account_id, "storage_mb", { bytes: upload.bytes });
+        const ts = nowIso();
+        await tx.run(`
+          UPDATE exames SET status = CASE WHEN status = 'pedido' THEN 'chegou' ELSE status END, arrived_at = COALESCE(arrived_at, ?),
+            file_name = COALESCE(?, file_name), file_path = COALESCE(?, file_path), file_mime = COALESCE(?, file_mime)
+          WHERE id = ?
+        `, [ts, upload?.name ?? null, upload?.key ?? null, upload?.mime ?? null, e.id]);
+        return { status: 200, antigo: upload && e.file_path && e.file_path !== upload.key ? e.file_path : null };
+      });
+    } catch (err) {
+      if (upload) await apagarArquivo(upload.key, examesDir);
+      throw err;
+    }
+    if (out.status !== 200) {
+      if (upload) await apagarArquivo(upload.key, examesDir);
+      return res.status(out.status).json(out.body);
+    }
+    if (out.antigo) await apagarArquivo(out.antigo, examesDir);
     return res.json({ exam: formatExam(await getExam(req), req) });
   });
 
@@ -818,10 +905,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!hasClinicalAccess(req)) return deny(res, "O resultado do exame é visto pela equipe clínica.");
     const e = await getExam(req);
     if (!e || !e.file_path) return res.status(404).json({ error: "Sem arquivo.", code: "NOT_FOUND" });
-    const root = path.resolve(examesDir);
-    const fp = path.resolve(e.file_path);
-    if (!fp.startsWith(root + path.sep) || !fs.existsSync(fp)) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
-    return sendPatientFile(res, fp, e.file_mime, e.file_name || "resultado");
+    return servirArquivo(req, res, e.file_path, examesDir, e.file_mime, e.file_name || "resultado");
   });
 
   // ---------------------------------------------------------------------------
@@ -863,24 +947,29 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!buf.length || buf.length > MAX_FILE_BYTES) return res.status(400).json({ error: "Arquivo vazio ou maior que 8 MB.", code: "INVALID_FILE" });
     if (!fileLooksRight(f.mime, buf)) return res.status(400).json({ error: "O arquivo não é o que diz ser.", code: "INVALID_FILE" });
     const id = makeId("anx");
-    const dir = path.join(anexosRoot, req.clinic.id.replace(/[^\w-]/g, ""));
-    const fp = path.join(dir, `${id}${ext}`);
+    const key = storageKey(req.clinic.id, "anexos", `${id}${ext}`);
+    try {
+      await storage.put(key, buf, { contentType: f.mime });
+    } catch (err) {
+      log.error?.(`[arquivos] storage falhou ao gravar ${key}: ${err?.message || err}`);
+      return res.status(503).json(ARQUIVO_FORA);
+    }
+    await guardarUpload(db, key, log);
     const name = cleanText(String(f.name || "").replace(/[\u0000-\u001f\\/]/g, ""), 120) || `anexo${ext}`;
-    // Limite de armazenamento (M7-T3) e gravacao na mesma tx: dois envios no fim da cota nao passam juntos.
-    await db
-      .tx(async (tx) => {
+    try {
+      // Limite de armazenamento (M7-T3) e gravacao na mesma tx: dois envios no fim da cota nao passam
+      // juntos. Se a tx desfaz, a chave do storage sai (catch).
+      await db.tx(async (tx) => {
         await assertLimit(tx, req.clinic.account_id, "storage_mb", { bytes: buf.length });
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fp, buf);
         await tx.run(`
           INSERT INTO anexos (id, clinic_id, patient_id, appointment_id, title, file_name, file_path, file_mime, size_bytes, created_by_user, created_by, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, fp, f.mime, buf.length, req.user.id, who(req), nowIso()]);
-      })
-      .catch((e) => {
-        fs.rmSync(fp, { force: true }); // tx desfeita: o arquivo nao fica orfao
-        throw e;
+        `, [id, req.clinic.id, patient.id, appt?.id || null, cleanText(body.title, 120), name, key, f.mime, buf.length, req.user.id, who(req), nowIso()]);
       });
+    } catch (err) {
+      await apagarArquivo(key, anexosRoot);
+      throw err;
+    }
     await audit(db, req, "patient.file_attached", { meta: { patientId: patient.id, anexoId: id } });
     const row = await db.one("SELECT * FROM anexos WHERE id = ?", [id]);
     return res.status(201).json({ anexo: { ...formatAnexo(row), mine: true } });
@@ -890,10 +979,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são vistos pela equipe clínica.");
     const a = await getAnexo(req);
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
-    const root = path.resolve(anexosRoot);
-    const fp = path.resolve(a.file_path);
-    if (!fp.startsWith(root + path.sep) || !fs.existsSync(fp)) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
-    return sendPatientFile(res, fp, a.file_mime, a.file_name);
+    return servirArquivo(req, res, a.file_path, anexosRoot, a.file_mime, a.file_name);
   });
 
   router.delete("/anexos/:id", async (req, res) => {
@@ -902,8 +988,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
     if (a.created_by_user !== req.user.id && !hasAccess(req, "gestao")) return deny(res, "Só quem anexou ou a gestão apaga este arquivo.");
     await db.run("DELETE FROM anexos WHERE id = ?", [a.id]);
-    const fp = path.resolve(a.file_path);
-    if (fp.startsWith(path.resolve(anexosRoot) + path.sep)) fs.rmSync(fp, { force: true });
+    await apagarArquivo(a.file_path, anexosRoot);
     await audit(db, req, "patient.file_removed", { meta: { patientId: a.patient_id, anexoId: a.id } });
     return res.json({ ok: true });
   });

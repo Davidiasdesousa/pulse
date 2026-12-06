@@ -27,6 +27,7 @@ function opts(extra = {}) {
     whatsappDir: tmpDir,
     examesDir: path.join(tmpDir, "exames"),
     midiaDir: path.join(tmpDir, "midia"),
+    storageDir: path.join(tmpDir, "storage"),
     ...extra,
   };
 }
@@ -176,4 +177,12 @@ test("createApp fecha o pool se o boot falha depois do migrate", async () => {
   } finally {
     await banco.apagar();
   }
+});
+
+test("revisão do M4, M4: em produção sem PULSO_STORAGE explícito o boot falha (com PULSO_STORAGE=local sobe)", async () => {
+  const { createStorage } = await import("../server/storage/index.mjs");
+  assert.throws(() => createStorage({ NODE_ENV: "production" }), /PULSO_STORAGE nao definido em producao/);
+  assert.equal(createStorage({ NODE_ENV: "production", PULSO_STORAGE: "local", PULSO_STORAGE_DIR: tmpDir }).driver, "local");
+  await comEnv({ NODE_ENV: "production", PULSO_STORAGE: undefined, PULSO_SECRET_KEY: "a".repeat(64) }, () =>
+    assert.rejects(createApp({ databaseUrl: "postgres://ninguem:nada@127.0.0.1:1/nao_existe", silent: true, autoSeed: false }), /PULSO_STORAGE nao definido em producao/));
 });

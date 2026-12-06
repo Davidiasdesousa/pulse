@@ -38,6 +38,7 @@ import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
 import { MSG_SEM_PG, PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
 import { origemDoApp } from "../server/security.mjs";
+import { storageKey } from "../server/storage/index.mjs";
 import crypto from "node:crypto";
 
 // A suite roda em Postgres (M2-T7): sem a env, para aqui com a instrucao de como subir o banco.
@@ -241,10 +242,16 @@ process.once("SIGINT", () => {
 });
 let app;
 let db;
+/** @type {import("../server/jobs/boss.mjs").Jobs} */
+let jobs;
+/** @type {import("../server/storage/common.mjs").Storage} */
+let storage;
 try {
-  ({ app, db } = await createApp({
+  ({ app, db, jobs, storage } = await createApp({
     databaseUrl: bancoPg.url,
     silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
+    // M4: arquivos no storage (local numa pasta do teste; com PULSO_STORAGE=s3 no ambiente, o MinIO).
+    storageDir: path.join(tmpWaDir, "storage"),
   }));
   await seedDatabase(db);
 } catch (e) {
@@ -263,6 +270,10 @@ const BASE = `http://127.0.0.1:${port}`;
 async function httpJson(url, opts = {}) {
   const res = await fetch(BASE + url, opts);
   const text = await res.text();
+  // Webhook do WhatsApp so enfileira (M3-T4): espera o worker gravar, distribuir e a IA responder.
+  if (opts.method === "POST" && url.startsWith("/api/public/whatsapp/") && res.ok) {
+    await jobs.drain({ queues: ["wa.inbound", "ai.reply"], timeoutMs: 20_000 });
+  }
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch {}
   return { status: res.status, headers: res.headers, json, text };
@@ -887,7 +898,7 @@ try {
     const sig = "sha256=" + crypto.createHmac("sha256", "app-secret-xyz").update(metaBody).digest("hex");
     const metaOk = await httpJson(hook, { method: "POST", headers: { ...J, "X-Hub-Signature-256": sig }, body: metaBody });
     assert.equal(metaOk.status, 200, JSON.stringify(metaOk.json));
-    assert.equal(metaOk.json.received, 1);
+    assert.equal(metaOk.json.queued, 1);
     const metaForged = await httpJson(hook, {
       method: "POST",
       headers: { ...J, "X-Hub-Signature-256": "sha256=" + "0".repeat(64) },
@@ -901,19 +912,21 @@ try {
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "551188124401@s.whatsapp.net", id: "EVO1" }, message: { conversation: "Pode ser quinta?" } } }),
     });
-    assert.equal(evo.json.received, 1);
+    assert.equal(evo.json.queued, 1);
     const dup = await httpJson(`${hook}?token=${waToken}`, {
       method: "POST",
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "551188124401@s.whatsapp.net", id: "EVO1" }, message: { conversation: "Pode ser quinta?" } } }),
     });
-    assert.equal(dup.json.received, 0, "Reentrega nao duplica");
+    assert.equal(dup.json.queued, 1, "A rota nao le o banco: a reentrega tambem entra na fila");
+    const evo1 = await db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND wa_id = 'EVO1'", [clinicA.id]);
+    assert.equal(Number(evo1.n), 1, "Reentrega nao duplica (o worker ignora o waId repetido)");
     const group = await httpJson(`${hook}?token=${waToken}`, {
       method: "POST",
       headers: J,
       body: JSON.stringify({ data: { key: { remoteJid: "120363@g.us", id: "G1" }, message: { conversation: "grupo" } } }),
     });
-    assert.equal(group.json.received, 0, "Grupo nao vira conversa");
+    assert.equal(group.json.queued, 0, "Grupo nao vira conversa (nem entra na fila)");
 
     const list = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: ownerCookie } });
     const conv = list.json.conversations.filter((c) => c.phone.endsWith("88124401"));
@@ -1499,12 +1512,16 @@ try {
       assert.equal(anaTeam.seesAll, false);
       assert.ok(!anaTeam.visibleDepartmentIds.includes(fin.id));
       // Foto mandada numa conversa do Financeiro: Ana nao baixa; a dona sim.
-      const mediaDirA = path.join(tmpWaDir, "media", clinicA.id.replace(/[^\w-]/g, ""));
-      fs.mkdirSync(mediaDirA, { recursive: true });
-      fs.writeFileSync(path.join(mediaDirA, "wa_setor-teste.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      // M4-T4: a midia recebida mora no storage (clinics/<clinica>/whatsapp/).
+      await storage.put(storageKey(clinicA.id, "whatsapp", "wa_setor-teste.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]), { contentType: "image/jpeg" });
       await db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'in', '', '📷 Imagem', ?, 'received', ?)", ["wam_setor_foto", clinicA.id, c1.id, JSON.stringify({ media: { kind: "image", file: "wa_setor-teste.jpg", mimetype: "image/jpeg" } }), new Date().toISOString()]);
       assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: anaCookie } })).status, 404, "Arquivo de outro setor");
-      assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: ownerCookie } })).status, 200);
+      const fotoDona = await fetch(`${BASE}/api/admin/whatsapp/media/wa_setor-teste.jpg`, { headers: { Cookie: ownerCookie } });
+      assert.equal(fotoDona.status, 200);
+      assert.equal(fotoDona.headers.get("content-type"), "image/jpeg");
+      assert.equal(fotoDona.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(fotoDona.headers.get("content-security-policy"), "default-src 'none'; sandbox", "revisão do M4, M5: mídia em caixa de areia");
+      assert.ok(Buffer.from(await fotoDona.arrayBuffer()).equals(Buffer.from([0xff, 0xd8, 0xff, 0xd9])));
       // Setor sem ninguem fixo: toda a recepcao ve. Conversa que esta com a Ana: ela ve em qualquer setor.
       const pos = (await httpJson("/api/admin/whatsapp/departments", { method: "POST", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [] }) })).json.departments.find((d) => d.name === "Pós-consulta");
       const c2 = await contactByPhone("5511933331111");
@@ -1775,6 +1792,7 @@ try {
     assert.equal(arr.status, 200);
     assert.equal(arr.json.exam.status, "chegou");
     assert.equal(arr.json.exam.fileName, "", "recepcao nao ve nem o nome do arquivo");
+    assert.match((await db.one("SELECT file_path FROM exames WHERE id = ?", [hemo.id])).file_path, /^clinics\/[\w-]+\/exames\/exm_[\w-]+\.pdf$/, "resultado no storage (M4-T2)");
     assert.equal((await httpJson(`/api/admin/exames/${hemo.id}/arquivo`, { headers: HR })).status, 403);
     const fileCaio = await httpJson(`/api/admin/exames/${hemo.id}/arquivo`, { headers: HC });
     assert.equal(fileCaio.status, 200);
@@ -2460,7 +2478,7 @@ try {
       ultimoModelo = JSON.parse(init.body).model;
       return new Response(JSON.stringify({ content: [{ type: "text", text: "Hipóteses: A, B." }], usage: { input_tokens: 1000, output_tokens: 500 } }), { status: 200 });
     };
-    const ai = createAiService(db, { setHooks() {} }, { log: {}, fetchImpl: fetchFalso });
+    const ai = createAiService(db, { setHooks() {} }, { log: {}, fetchImpl: fetchFalso, jobs });
     await ai.salvarProviderConfig(clinicId, { provider: "anthropic", apiKey: "chave-de-teste", model: "claude-sonnet-5-5" });
     await ai.salvarSettings(clinicId, { modelos: { medico: "claude-haiku-5-5" }, custos: { dolar: 5, tetoMensalReais: 0 } });
     const r = await ai.assistenteMedico(clinicId, { contexto: "Idade: 40 anos", messages: [{ role: "user", content: "Diferenciais?" }], who: "Dra. Teste" });
@@ -2620,6 +2638,15 @@ try {
       try {
         const t = await httpJson(`/api/admin/webhooks/${wid}/test`, { method: "POST", headers: H, body: "{}" });
         assert.ok(!JSON.stringify(t.json || {}).includes("segredo-da-nuvem"), "a resposta interna não volta para a clínica");
+        // Evento de verdade vai pela fila (M3-T2): espera o job; o porteiro barra e não retenta.
+        const { dispatchWebhookEvent } = await import("../server/webhooks.mjs");
+        const { clinic_id: whClinic } = await db.one("SELECT clinic_id FROM webhooks WHERE id = ?", [wid]);
+        const ids = await dispatchWebhookEvent(db, whClinic, "appointment.created", { teste: "ssrf" });
+        assert.equal(ids.length, 1, "o evento virou um job webhook.deliver");
+        await jobs.drain({ queues: ["webhook.deliver"] });
+        const logs = await db.all("SELECT ok, request_body FROM webhook_logs WHERE webhook_id = ? AND request_body LIKE '%ssrf%'", [wid]);
+        assert.equal(logs.length, 1, "uma tentativa registrada, sem retentativa de endereço barrado");
+        assert.equal(Number(logs[0].ok), 0);
       } finally {
         if (antes === undefined) delete process.env.PULSO_ALLOW_PRIVATE_GATEWAYS;
         else process.env.PULSO_ALLOW_PRIVATE_GATEWAYS = antes;

@@ -1,0 +1,10 @@
+# Balanceador de dev da pilha completa (docker compose --profile stack, M3-T9).
+# Round-robin entre as duas APIs; só manda para a instância que responde /api/ready.
+:8080 {
+	reverse_proxy api1:4320 api2:4320 {
+		lb_policy round_robin
+		health_uri /api/ready
+		health_interval 5s
+		health_timeout 3s
+	}
+}

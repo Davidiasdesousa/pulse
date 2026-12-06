@@ -1345,7 +1345,8 @@ export interface WaMessage {
   direction: "in" | "out" | "note" | "event";
   author: string;
   body: string;
-  status: "received" | "sent" | "failed";
+  /** queued: WhatsApp gerenciado, na fila de envio (M5-T4). uncertain: o envio estourou o prazo e pode ter saído (revisão do M5a, I-3). */
+  status: "received" | "queued" | "sent" | "failed" | "uncertain";
   error: string | null;
   createdAt: string;
   media: { kind: "audio" | "image" | "document"; url: string; mimetype: string; caption: string; fileName: string } | null;
@@ -1741,7 +1742,8 @@ export const api = {
       potentialCents?: number;
       scriptTitle?: string;
     }) =>
-      request<{ conversationId: string; message: WaMessage; action: Record<string, unknown> | null }>("/api/admin/whatsapp/recovery-send", {
+      /** queued: foi para a fila do WhatsApp gerenciado; o contato conta quando sair (revisão do M5a, menor 7). */
+      request<{ conversationId: string; message: WaMessage; action: Record<string, unknown> | null; queued?: boolean }>("/api/admin/whatsapp/recovery-send", {
         method: "POST",
         body,
       }),

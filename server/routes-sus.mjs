@@ -17,10 +17,39 @@ import {
   syncDatasusPackage,
   validateAntiGlosa,
 } from "./datasus.mjs";
+import { QUEUES } from "./jobs/boss.mjs";
+import { SUS_SYNC_KEY } from "./jobs/handlers/sus-sync.mjs";
+import { assinar, assinaturaConfere } from "./secrets.mjs";
 
+/** Estado do job pg-boss -> estado para a tela. */
+const ESTADO_SYNC = { created: "queued", retry: "queued", active: "running", completed: "done", failed: "failed", cancelled: "failed" };
+
+/**
+ * Ticket do sus.sync devolvido a clinica: `<id do job>.<assinatura(clinica, id)>`. A fila e uma
+ * so (base SUS global, singletonKey): duas clinicas pedindo juntas caem no mesmo job, mas cada
+ * uma recebe o proprio ticket, e o ticket de uma nao abre o andamento na outra.
+ */
+function ticketDoSync(clinicId, jobId) {
+  return `${jobId}.${assinar(`sus.sync|${clinicId}|${jobId}`)}`;
+}
+
+/** Id do job se o ticket foi emitido para esta clinica; senao null. */
+function idDoTicket(clinicId, ticket) {
+  const i = ticket.lastIndexOf(".");
+  if (i <= 0) return null;
+  const id = ticket.slice(0, i);
+  return assinaturaConfere(`sus.sync|${clinicId}|${id}`, ticket.slice(i + 1)) ? id : null;
+}
+
+/**
+ * @param {any} db
+ * @param {{ susDbPath?: string, packagesDir?: string, jobs?: import("./jobs/boss.mjs").Jobs|null }} [opts]
+ *   `jobs`: com fila (o app), a sincronização vira job `sus.sync` no worker e a API só lê
+ *   sus.sqlite; sem fila (scripts), sincroniza na própria requisição como antes.
+ */
 export function createSusAdminRouter(
   db,
-  { susDbPath = resolveSusDbPath(), packagesDir = resolveDatasusDir() } = {},
+  { susDbPath = resolveSusDbPath(), packagesDir = resolveDatasusDir(), jobs = null } = {},
 ) {
   const router = express.Router();
   const requireAuth = createRequireAuth(db);
@@ -28,7 +57,8 @@ export function createSusAdminRouter(
   router.use(requireAuth);
   router.use(createActiveClinicMiddleware(db));
 
-  const getSus = () => openSusDatabase(susDbPath);
+  // Com fila, a API só lê a base SUS (quem escreve é o worker, M3-T7).
+  const getSus = () => openSusDatabase(susDbPath, { readOnly: Boolean(jobs) });
 
   // GET /api/admin/sus/clinica — os serviços e contratos desta clínica na tabela SUS.
   router.get("/clinica", async (req, res) => {
@@ -106,7 +136,8 @@ export function createSusAdminRouter(
     });
   });
 
-  // POST /api/admin/sus/sync
+  // POST /api/admin/sus/sync — com fila: 202 { jobId } (acompanhar em GET /sync/:jobId). Um
+  // pedido com outro já na fila ou rodando recebe o id do que está lá (uma sincronização por vez).
   router.post("/sync", async (req, res) => {
     try {
       const body = req.body || {};
@@ -115,6 +146,11 @@ export function createSusAdminRouter(
         ? String(body.source || "auto")
         : "auto";
       const force = Boolean(body.force);
+
+      if (jobs) {
+        const id = await jobs.enqueue(QUEUES.SUS_SYNC, { filename, source, force }, { singletonKey: SUS_SYNC_KEY });
+        return res.status(202).json({ ok: true, jobId: ticketDoSync(req.clinic.id, id), status: "queued" });
+      }
 
       const result = await syncDatasusPackage({
         filename,
@@ -136,6 +172,27 @@ export function createSusAdminRouter(
         code: "SUS_SYNC_ERROR",
       });
     }
+  });
+
+  // GET /api/admin/sus/sync/:jobId — andamento da sincronização pedida.
+  router.get("/sync/:jobId", async (req, res) => {
+    if (!jobs) return res.status(404).json({ error: "Sincronização sem fila neste servidor.", code: "NOT_FOUND" });
+    // O ticket e o id do job assinado para a clinica que pediu: id de outra clinica (ou inventado) da 404.
+    const id = idDoTicket(req.clinic.id, String(req.params.jobId || ""));
+    const job = id ? await jobs.getJob(QUEUES.SUS_SYNC, id) : null;
+    if (!job) return res.status(404).json({ error: "Sincronização não encontrada.", code: "SUS_SYNC_NOT_FOUND" });
+    // A falha da sincronização termina o job com { falhou, message } (sem retentativa).
+    const falhou = job.state === "completed" && job.output?.falhou === true;
+    const status = falhou ? "failed" : ESTADO_SYNC[job.state] || job.state;
+    return res.json({
+      jobId: String(req.params.jobId),
+      status,
+      createdAt: job.createdOn,
+      startedAt: job.startedOn,
+      finishedAt: job.completedOn,
+      sync: status === "done" ? job.output : null,
+      error: status === "failed" ? String(job.output?.message || "Falha ao sincronizar pacote DATASUS.") : null,
+    });
   });
 
   // GET /api/admin/sus/diff?from=202610&to=202611&q=&group=&limit=120

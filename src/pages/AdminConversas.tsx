@@ -1308,6 +1308,16 @@ export const AdminConversas: React.FC<{ context: AdminContextResponse }> = ({ co
                           <span className="wa-foot">
                             {horaCurta(m.createdAt)}
                             {out && m.status === "sent" && <CheckCheck size={14} aria-label="Enviada" />}
+                            {out && m.status === "queued" && (
+                              <span className="wa-queued" title="Na fila de envio do WhatsApp">
+                                enviando…
+                              </span>
+                            )}
+                            {out && m.status === "uncertain" && (
+                              <span className="wa-uncertain" title={m.error || "Pode ter sido enviada. Confira no celular."}>
+                                <AlertCircle size={13} /> confira no celular
+                              </span>
+                            )}
                             {out && m.status === "failed" && (
                               <span className="wa-failed" title={m.error || "Não enviada"}>
                                 <AlertCircle size={13} /> não enviada

@@ -1,0 +1,14 @@
+{
+  "_origem": "captura real da Evolution v2.3.8 (docker-compose.dev.yml, profile whatsapp) em 06/12/2026; instancia/URL trocadas para a clinica de teste",
+  "event": "connection.update",
+  "instance": "pulso_cli_ger",
+  "data": {
+    "instance": "pulso_cli_ger",
+    "state": "close",
+    "statusReason": 401
+  },
+  "destination": "http://127.0.0.1:4320/api/public/whatsapp/cli_ger/webhook?token=pevo_TOKEN",
+  "date_time": "2026-12-06T08:25:28.274Z",
+  "server_url": "http://127.0.0.1:8095",
+  "apikey": null
+}
