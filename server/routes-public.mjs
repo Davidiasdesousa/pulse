@@ -1439,8 +1439,9 @@ ${noteLine}` : noteLine;
         const question = String(req.body?.notes || req.body?.question || "").trim();
         if (question) {
           const line = `[${nowIso.slice(0, 16)}] Duvida na proposta "${row.title}": ${question}`;
-          await db.run("UPDATE patients SET notes = TRIM(notes || char(10) || ?), updated_at = ? WHERE id = ?", [
-            line,
+          // Quebra de linha no parametro: char(10) nao existe no Postgres.
+          await db.run("UPDATE patients SET notes = TRIM(notes || ?), updated_at = ? WHERE id = ?", [
+            "\n" + line,
             nowIso,
             row.patient_id]);
         }

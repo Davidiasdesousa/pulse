@@ -482,6 +482,21 @@ try {
     const propToken = propCreate.json.proposal?.token || propCreate.json.proposal?.publicToken;
     assert.ok(propToken, `Proposal sem token: ${JSON.stringify(propCreate.json.proposal)}`);
 
+    // Duvida na proposta: vira uma linha nova nas notas do paciente.
+    const notasAntes = (await db.one("SELECT notes FROM patients WHERE id = ?", [patientId])).notes;
+    const propQuestion = await httpJson(`/api/public/proposal/${propToken}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "question", question: "Posso parcelar em 3x?" }),
+    });
+    assert.equal(propQuestion.status, 200, JSON.stringify(propQuestion.json));
+    assert.equal(propQuestion.json.action, "question");
+    const notasDepois = (await db.one("SELECT notes FROM patients WHERE id = ?", [patientId])).notes;
+    assert.ok(notasDepois.startsWith(notasAntes.trim()), "as notas antigas ficam");
+    const ultimaLinha = notasDepois.split("\n").pop();
+    assert.match(ultimaLinha, /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\] Duvida na proposta "Plano Completo E2E": Posso parcelar em 3x\?$/);
+    if (notasAntes.trim()) assert.ok(notasDepois.includes("\n"), "linha nova separada por quebra de linha");
+
     const propAccept = await httpJson(`/api/public/proposal/${propToken}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
