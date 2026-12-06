@@ -37,7 +37,7 @@ import { seedDatabase } from "../server/seed.mjs";
 import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
 import { MSG_SEM_PG, PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
-import { origemPublica } from "../server/security.mjs";
+import { origemDoApp } from "../server/security.mjs";
 import crypto from "node:crypto";
 
 // A suite roda em Postgres (M2-T7): sem a env, para aqui com a instrucao de como subir o banco.
@@ -2671,7 +2671,7 @@ try {
     });
     assert.equal(book.status, 201, JSON.stringify(book.json));
     assert.ok(!JSON.stringify(book.json).includes("site-falso"), "link não pode usar o Host do pedido");
-    assert.ok(!(await origemPublica(db)).includes("site-falso"));
+    assert.ok(!(await origemDoApp(db)).includes("site-falso"));
     const ficha = { ...await db.one("SELECT name, cpf, email FROM patients WHERE id = ?", [pac.id]) };
     assert.deepEqual(ficha, { name: "Maria Original", cpf: "111.111.111-11", email: "maria@real.test" });
     // O link da triagem vai para quem agendou: nada da ficha antiga.
