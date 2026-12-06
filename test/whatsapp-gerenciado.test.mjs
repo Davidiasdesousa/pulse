@@ -148,7 +148,10 @@ test("M5-T2: webhook só com o token da clínica; token velho para de valer ao r
   assert.equal(evo.chamadas.filter((x) => x.path === `/webhook/set/${INSTANCIA}`).length, 1);
   const novo = tokenDoWebhook();
   assert.notEqual(novo, velho);
-  assert.equal((await postar(`?token=${velho}`)).status, 401, "token velho não vale mais");
+  // Revisão do M5a (I-4): o token anterior vale mais 5 min (eventos já na fila da Evolution).
+  assert.equal((await postar(`?token=${velho}`, { ...ev, instance: "pulso_outra" })).status, 200, "token anterior ainda na janela");
+  await app.db.run("UPDATE wa_connections SET managed_token_prev_until = ? WHERE clinic_id = ?", [Date.now() - 1, CLI]);
+  assert.equal((await postar(`?token=${velho}`)).status, 401, "token velho não vale mais depois da janela");
   // Evento de outra instância com o token desta clínica: ignorado.
   const outra = await postar(`?token=${novo}`, { ...ev, instance: "pulso_outra" });
   assert.deepEqual(await outra.json(), { ok: true, queued: 0 });
@@ -435,4 +438,24 @@ test("revisão do M5a, I-3: instância fora do ar falha na hora, sem chamar a Ev
   assert.equal(linha.status, "failed");
   assert.match(linha.error, /WhatsApp desconectado/);
   assert.equal(evo.chamadas.slice(antes).filter((c) => c.path.startsWith("/message/")).length, 0);
+});
+
+test("revisão do M5a, I-4: dois connects juntos: um passa, o outro recebe 409; o hash gravado é o do webhook na Evolution", async () => {
+  await app.db.run("UPDATE wa_connections SET managed_connect_until = NULL WHERE clinic_id = ?", [CLI]);
+  evo.ctl.atrasoConnectMs = 300;
+  let r;
+  try {
+    r = await Promise.all([api("/connect", "POST", {}), api("/connect", "POST", {})]);
+  } finally {
+    evo.ctl.atrasoConnectMs = 0;
+  }
+  assert.deepEqual(r.map((x) => x.status).sort(), [200, 409]);
+  const perdeu = await r.find((x) => x.status === 409).json();
+  assert.equal(perdeu.code, "WA_CONNECT_IN_PROGRESS");
+  const c = await conexao();
+  assert.equal(c.managed_token_hash, sha(tokenDoWebhook()), "hash e webhook do mesmo connect");
+  assert.equal(c.managed_connect_until, null, "a concessão sai no fim");
+  // Concessão vencida (processo caiu no meio) não trava a clínica.
+  await app.db.run("UPDATE wa_connections SET managed_connect_until = ? WHERE clinic_id = ?", [Date.now() - 1000, CLI]);
+  assert.equal((await api("/connect", "POST", {})).status, 200);
 });

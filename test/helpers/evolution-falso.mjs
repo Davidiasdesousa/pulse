@@ -18,7 +18,8 @@ export async function criarEvolutionFalsa({ apiKey = API_KEY_FALSA } = {}) {
   const chamadas = [];
   /** @type {Array<{ instancia: string, number: string, text?: string, media?: any, t: number }>} */
   const enviados = [];
-  const ctl = { falhasDeEnvio: 0, atrasoEnvioMs: 0, seq: 0 };
+  // atrasoConnectMs: create/webhook/connect demoram (connects simultâneos, revisão do M5a I-4).
+  const ctl = { falhasDeEnvio: 0, atrasoEnvioMs: 0, atrasoConnectMs: 0, seq: 0 };
 
   const responder = (res, status, json) => {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -38,6 +39,7 @@ export async function criarEvolutionFalsa({ apiKey = API_KEY_FALSA } = {}) {
       } catch {}
       chamadas.push({ method: req.method || "", path: url.pathname, body, t: Date.now() });
       if (req.headers.apikey !== apiKey) return responder(res, 401, { status: 401, error: "Unauthorized", response: { message: "Unauthorized" } });
+      if (ctl.atrasoConnectMs && /^\/(instance\/create|instance\/connect|webhook\/set)/.test(url.pathname)) await new Promise((r) => setTimeout(r, ctl.atrasoConnectMs));
       const [, a, b, nome] = url.pathname.split("/").map(decodeURIComponent);
       const rota = `${req.method} /${a}/${b}`;
       const i = nome ? instancias.get(nome) : null;

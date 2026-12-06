@@ -390,6 +390,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // -------------------------------------------------------------------------
 
   const agoraIso = () => new Date().toISOString();
+  // Relogio do banco em ms: o mesmo para a API (que reserva a vez) e para o worker (que envia).
+  const AGORA_MS = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint";
   const lerJson = (v) => {
     try {
       return v ? JSON.parse(v) : null;
@@ -451,6 +453,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * webhook do Pulso (ou so o webhook novo, se a instancia ja existe) e o primeiro QR.
    * `webhookBase`: origem que a Evolution alcanca (PULSO_EVOLUTION_WEBHOOK_BASE, PULSO_PUBLIC_URL...).
    */
+  /** Concessao do connect (I-4): cobre create + webhook + connect na Evolution (15 s cada). */
+  const CONNECT_CONCESSAO_MS = 90_000;
+  /** Quanto tempo o token anterior ainda vale depois de um connect novo (I-4). */
+  const TOKEN_ANTERIOR_MS = 5 * 60_000;
+
   async function connectManaged(clinicId, { webhookBase, accountId = null }) {
     if (!evolution) throw semEvolution();
     conferirPermitido(MANAGED);
@@ -461,16 +468,33 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // duas clinicas da conta conectando juntas no ultimo lugar nao passam as duas). A conexao
     // conta quando `config_enc` tem algo (regra da M7-T3): o gerenciado grava `{ instancia }`.
     // Hash antes de falar com a Evolution: o primeiro evento da instancia ja confere.
+    // Revisao do M5a (I-4): um connect por clinica por vez (concessao em managed_connect_until; o
+    // segundo recebe 409), senao o hash gravado e o webhook da Evolution podiam ficar de connects
+    // diferentes. O hash anterior vale mais 5 min (eventos ja na fila da Evolution).
     await db.tx(async (tx) => {
       await limite(tx, accountId, "whatsapp_numbers", { clinicId });
-      const conn = await tx.one(`SELECT config_enc FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
-      const all = decryptJson(conn?.config_enc, {});
+      const conn = await tx.one(
+        `UPDATE wa_connections SET managed_connect_until = ${AGORA_MS} + ? WHERE clinic_id = ? AND (managed_connect_until IS NULL OR managed_connect_until < ${AGORA_MS}) RETURNING config_enc, managed_token_hash`,
+        [CONNECT_CONCESSAO_MS, clinicId],
+      );
+      if (!conn) throw Object.assign(new Error("Já tem uma conexão em andamento. Aguarde o QR aparecer."), { status: 409, code: "WA_CONNECT_IN_PROGRESS" });
+      const all = decryptJson(conn.config_enc, {});
       all[MANAGED] = { instancia: nome };
       await tx.run(
-        "UPDATE wa_connections SET provider = ?, config_enc = ?, managed_token_hash = ?, managed_state = 'connecting', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, updated_at = ? WHERE clinic_id = ?",
-        [MANAGED, encryptJson(all), hashDoToken(token), agoraIso(), agoraIso(), clinicId],
+        `UPDATE wa_connections SET provider = ?, config_enc = ?, managed_token_hash = ?, managed_token_hash_prev = ?, managed_token_prev_until = CASE WHEN ?::text IS NULL THEN NULL ELSE ${AGORA_MS} + ? END,
+           managed_state = 'connecting', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, updated_at = ? WHERE clinic_id = ?`,
+        [MANAGED, encryptJson(all), hashDoToken(token), conn.managed_token_hash || null, conn.managed_token_hash || null, TOKEN_ANTERIOR_MS, agoraIso(), agoraIso(), clinicId],
       );
     });
+    try {
+      return await falarComEvolutionNoConnect(clinicId, nome, token, webhookBase);
+    } finally {
+      await db.run("UPDATE wa_connections SET managed_connect_until = NULL WHERE clinic_id = ?", [clinicId]).catch((e) => log.error?.(`[whatsapp] concessao do connect: ${e?.message || e}`));
+    }
+  }
+
+  /** Parte de rede do connect (fora de tx): cria a instancia ou troca o webhook, e o primeiro QR. */
+  async function falarComEvolutionNoConnect(clinicId, nome, token, webhookBase) {
     const url = `${String(webhookBase || "").replace(/\/+$/, "")}/api/public/whatsapp/${encodeURIComponent(clinicId)}/webhook?token=${token}`;
     try {
       let qr = null;
@@ -539,7 +563,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         const conn = await tx.one(`SELECT config_enc FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
         const all = decryptJson(conn?.config_enc, {});
         delete all[MANAGED];
-        await tx.run("UPDATE wa_connections SET managed_token_hash = NULL, config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
+        await tx.run("UPDATE wa_connections SET managed_token_hash = NULL, managed_token_hash_prev = NULL, managed_token_prev_until = NULL, config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
           Object.keys(all).length ? encryptJson(all) : "",
           agoraIso(),
           clinicId,
@@ -913,8 +937,6 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   // Envio pela fila wa.send (M5-T4, WhatsApp gerenciado)
   // -------------------------------------------------------------------------
 
-  // Relogio do banco em ms: o mesmo para a API (que reserva a vez) e para o worker (que envia).
-  const AGORA_MS = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint";
 
   /**
    * A mensagem entra na conversa como "enviando" (`queued`) e o job sai com startAfter na vez
@@ -1289,6 +1311,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Instancia gerenciada (M5): token da clinica conferido pelo hash, em tempo constante.
     const tokenRecebido = String(req.query?.token || req.headers["x-pulso-token"] || "");
     if (conn.managed_token_hash && tokenRecebido && tokenConfere(tokenRecebido, conn.managed_token_hash)) return { ok: true, conn, managed: true };
+    // Token do connect anterior, ainda na janela de 5 min (revisao do M5a, I-4).
+    if (conn.managed_token_hash_prev && tokenRecebido && Number(conn.managed_token_prev_until || 0) > Date.now() && tokenConfere(tokenRecebido, conn.managed_token_hash_prev)) {
+      return { ok: true, conn, managed: true };
+    }
     const meta = await getProviderConfig(clinicId, "meta");
     const sig = String(req.headers["x-hub-signature-256"] || "");
     if (meta.appSecret && sig && req.rawBody) {
