@@ -9,6 +9,7 @@
  *   para a equipe quando nao sabe. Para a IA vai so o necessario (nada de prontuario).
  */
 import crypto from "node:crypto";
+import { ordemMensagem } from "./db.mjs";
 import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
@@ -684,7 +685,7 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   async function buildHistory(contactId) {
     const rows = (
       await db.all(
-        "SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, rowid DESC LIMIT 16",
+        `SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 16`,
         [contactId],
       )
     ).reverse();

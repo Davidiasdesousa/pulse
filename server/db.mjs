@@ -109,6 +109,13 @@ export function getDummyPasswordHash() {
   return dummyHash;
 }
 
+/**
+ * Desempate de mensagens do WhatsApp com o mesmo created_at: `seq` no Postgres (migracao
+ * 20261206T0100_wa_messages_seq), `rowid` no SQLite. M2-T7: remover ramo sqlite (fica `seq`).
+ * @param {{dialect: string}} db
+ */
+export const ordemMensagem = (db) => (db.dialect === "postgres" ? "seq" : "rowid");
+
 export function safeJsonParse(raw, fallback) {
   if (raw == null || raw === "") return fallback;
   if (typeof raw === "object") return raw;

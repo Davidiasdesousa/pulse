@@ -11,6 +11,14 @@ const BIGINT_ESPERADOS = [
   "ai_usage.input_tokens", "ai_usage.output_tokens", "ai_usage.cost_usd_micros",
   "webhook_logs.duration_ms", "anexos.size_bytes", "contracts.total_cents", "contracts.monthly_cap_cents",
 ];
+// Diferencas esperadas enquanto o SQLite existir (M2-T7: remover junto com o SQLite):
+// wa_messages.seq (migracao 20261206T0100) desempata a ordem das mensagens no Postgres; o
+// SQLite usa o rowid e fica sem a coluna (ADD COLUMN nao cria autoincremento no SQLite).
+export const DIFERENCAS_ESPERADAS = [
+  "wa_messages.seq: so no Postgres",
+  "indice wa_messages.idx_wa_messages_contact: so no SQLite",
+  "indice wa_messages.idx_wa_messages_contact_seq: so no Postgres",
+];
 const ON_DELETE_PG = { a: "NO ACTION", c: "CASCADE", n: "SET NULL", r: "RESTRICT", d: "SET DEFAULT" };
 
 /** Default normalizado: sem parenteses externos, sem cast ::tipo, sem aspas; NULL vira null. */
@@ -122,8 +130,13 @@ async function estruturaPg(db) {
   return out;
 }
 
-/** @returns {string[]} lista de diferencas (vazia = iguais) */
+/** @returns {string[]} lista de diferencas, sem as esperadas (vazia = iguais) */
 export function comparar(sqlite, pg) {
+  return compararTudo(sqlite, pg).filter((d) => !DIFERENCAS_ESPERADAS.includes(d));
+}
+
+/** @returns {string[]} todas as diferencas, inclusive as esperadas */
+function compararTudo(sqlite, pg) {
   const dif = [];
   for (const t of Object.keys(sqlite)) if (!pg[t]) dif.push(`tabela ${t}: so no SQLite`);
   for (const t of Object.keys(pg)) if (!sqlite[t]) dif.push(`tabela ${t}: so no Postgres`);
@@ -153,10 +166,12 @@ export function comparar(sqlite, pg) {
 
 /**
  * @param {import("../server/data/db.mjs").Db} pgDb Postgres ja migrado
+ * @param {{todas?: boolean}} [opts] `todas`: inclui as DIFERENCAS_ESPERADAS
  * @returns {Promise<string[]>}
  */
-export async function schemaDiff(pgDb) {
-  return comparar(await estruturaSqlite(), await estruturaPg(pgDb));
+export async function schemaDiff(pgDb, { todas = false } = {}) {
+  const [a, b] = [await estruturaSqlite(), await estruturaPg(pgDb)];
+  return todas ? compararTudo(a, b) : comparar(a, b);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -168,6 +183,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const dif = await schemaDiff(db);
     for (const d of dif) console.log(d);
     console.log(`${dif.length} diferenças`);
+    console.log(`(esperadas, ignoradas: ${DIFERENCAS_ESPERADAS.join("; ")})`);
     process.exitCode = dif.length ? 1 : 0;
   } catch (e) {
     console.error(e instanceof Error ? e.message : e);

@@ -5,11 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { createPgDb } from "../server/data/pg.mjs";
 import { wrapSqlite } from "../server/data/db.mjs";
-import { migrate } from "../server/migrate.mjs";
-import { schemaDiff } from "../scripts/schema-diff.mjs";
+import { MIGRATIONS_DIR, migrate } from "../server/migrate.mjs";
+import { DIFERENCAS_ESPERADAS, schemaDiff } from "../scripts/schema-diff.mjs";
 import { criarBancoDeTeste, PG_SKIP } from "./helpers/pg.mjs";
 
 const opts = PG_SKIP ? { skip: PG_SKIP } : {};
+/** Todas as migracoes do app, em ordem (baseline e as seguintes). */
+const TODAS = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort().map((f) => f.replace(/\.sql$/, ""));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-migrate-"));
 const bancos = [];
 const dbs = [];
@@ -36,11 +38,12 @@ test("migrate recusa SQLite", async () => {
 test("baseline aplica uma vez e a segunda execucao nao faz nada", opts, async () => {
   const db = await novoBanco();
   const r1 = await migrate(db);
-  assert.deepEqual(r1.applied, ["20261206T0000_baseline"]);
+  assert.equal(r1.applied[0], "20261206T0000_baseline");
+  assert.deepEqual(r1.applied, TODAS);
   const r2 = await migrate(db);
   assert.deepEqual(r2.applied, []);
   const reg = await db.all("SELECT id FROM schema_migrations");
-  assert.equal(reg.length, 1);
+  assert.equal(reg.length, TODAS.length);
   assert.ok((await db.one("SELECT COUNT(*) AS n FROM clinics")).n === 0);
 });
 
@@ -48,8 +51,8 @@ test("duas migrate concorrentes aplicam a baseline uma so vez", opts, async () =
   const db = await novoBanco();
   const rs = await Promise.all([migrate(db), migrate(db), migrate(db)]);
   const total = rs.flatMap((r) => r.applied);
-  assert.deepEqual(total, ["20261206T0000_baseline"]);
-  assert.equal((await db.all("SELECT id FROM schema_migrations")).length, 1);
+  assert.deepEqual(total, TODAS);
+  assert.equal((await db.all("SELECT id FROM schema_migrations")).length, TODAS.length);
 });
 
 test("SQL invalido nao deixa registro nem tabela parcial", opts, async () => {
@@ -68,6 +71,9 @@ test("schema-diff: Postgres migrado igual ao SQLite do app (0 diferencas)", opts
   const db = await novoBanco();
   await migrate(db);
   assert.deepEqual(await schemaDiff(db), []);
+  // As diferencas esperadas (wa_messages.seq so no Postgres) existem de fato: a lista nao
+  // esconde nada alem delas.
+  assert.deepEqual((await schemaDiff(db, { todas: true })).sort(), [...DIFERENCAS_ESPERADAS].sort());
 });
 
 test("schema-diff detecta divergencia", opts, async () => {
