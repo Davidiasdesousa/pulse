@@ -140,3 +140,21 @@ test("secrets.reencrypt: recifra wa_connections e clinic_ai em lotes, uma vez so
     await banco.drop();
   }
 });
+
+test("revisao M10y, menor 1: PULSO_SECRETS_V1_RECUSAR=1 recusa enc1 lido como segredo de clinica (o da plataforma continua)", () => {
+  const antigo = encryptSecret("segredo-antigo");
+  const antes = process.env.PULSO_SECRETS_V1_RECUSAR;
+  try {
+    delete process.env.PULSO_SECRETS_V1_RECUSAR;
+    assert.equal(decryptSecret(antigo, { clinicId: "cli_x" }), "segredo-antigo", "desligado por padrao");
+    process.env.PULSO_SECRETS_V1_RECUSAR = "1";
+    assert.equal(decryptSecret(antigo, { clinicId: "cli_x" }), "", "com clinicId: enc1 recusado");
+    assert.equal(decryptSecret(antigo), "segredo-antigo", "sem clinicId (plataforma, recifragem): continua");
+    assert.equal(recifrarParaClinica(antigo, "cli_x")?.startsWith("v2:cli_x:"), true, "a recifragem ainda le o enc1");
+    const v2 = encryptSecret("novo", { clinicId: "cli_x" });
+    assert.equal(decryptSecret(v2, { clinicId: "cli_x" }), "novo");
+  } finally {
+    if (antes === undefined) delete process.env.PULSO_SECRETS_V1_RECUSAR;
+    else process.env.PULSO_SECRETS_V1_RECUSAR = antes;
+  }
+});
