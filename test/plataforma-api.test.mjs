@@ -147,9 +147,52 @@ test("suspender e reativar: motivo obrigatorio, efeito e auditoria com o motivo"
   assert.equal((await post("/api/platform/accounts/acc_sol/reactivate", { reason: "nada a fazer" })).status, 409);
   assert.equal((await post("/api/platform/accounts/nao-existe/suspend", { reason: "xyz" })).status, 404);
 
-  // Com plano: reativar ativa.
+  // Com plano e assinatura viva no Asaas: reativar ativa.
+  const agoraIso = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_mar', 'acc_mar', 'essencial', 'active', 'sub_asaas_mar', ?, ?)",
+    [agoraIso, agoraIso],
+  );
   await post("/api/platform/accounts/acc_mar/suspend", { reason: "teste de plano" });
   assert.equal((await post("/api/platform/accounts/acc_mar/reactivate", { reason: "pagou" })).json.account.status, "active");
+});
+
+test("reativar ou forcar active sem assinatura viva: volta para teste de 7 dias (revisao M11, contas M1)", async () => {
+  const dona = await A.criarUsuario("dona@vento.com");
+  await A.criarClinicaComDono("cli_vento", dona, { accountId: "acc_vento" });
+  const agoraIso = new Date().toISOString();
+  // Cancelada, com a assinatura do Asaas ja cancelada: nada mais a cobraria.
+  await A.db.run("UPDATE accounts SET status = 'cancelled', plan_id = 'essencial', cancelled_at = ? WHERE id = 'acc_vento'", [agoraIso]);
+  await A.db.run(
+    "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_vento', 'acc_vento', 'essencial', 'cancelled', 'sub_asaas_vento', ?, ?)",
+    [agoraIso, agoraIso],
+  );
+  const antes = Date.now();
+  const re = await post("/api/platform/accounts/acc_vento/reactivate", { reason: "cliente voltou" });
+  assert.equal(re.status, 200, JSON.stringify(re.json));
+  assert.equal(re.json.account.status, "trial");
+  const fim = new Date((await A.db.one("SELECT trial_ends_at FROM accounts WHERE id = 'acc_vento'")).trial_ends_at).getTime();
+  assert.ok(Math.abs(fim - (antes + 7 * DIA)) < 60_000, "prazo de 7 dias");
+  const meta = JSON.parse((await ultimaAuditoria("account.reactivate")).meta_json);
+  assert.equal(meta.para, "trial");
+  assert.equal(meta.semAssinatura, true);
+  assert.ok(meta.trialEndsAt);
+
+  // Forcar active sem assinatura viva: tambem teste de 7 dias, e a resposta diz.
+  await A.db.run("UPDATE accounts SET status = 'read_only', trial_ends_at = ? WHERE id = 'acc_vento'", [new Date(antes - DIA).toISOString()]);
+  const f = await post("/api/platform/accounts/acc_vento/billing-status", { status: "active", reason: "teste manual" });
+  assert.equal(f.status, 200, JSON.stringify(f.json));
+  assert.equal(f.json.status, "trial");
+  assert.ok(f.json.trialEndsAt);
+  assert.equal((await A.db.one("SELECT status FROM accounts WHERE id = 'acc_vento'")).status, "trial");
+  const aud = JSON.parse((await ultimaAuditoria("account.billing_status")).meta_json);
+  assert.deepEqual([aud.pedido, aud.para, aud.semAssinatura], ["active", "trial", true]);
+
+  // Com assinatura viva, forcar active ativa.
+  await A.db.run("UPDATE subscriptions SET status = 'active' WHERE id = 'sub_vento'");
+  await A.db.run("UPDATE accounts SET status = 'suspended' WHERE id = 'acc_vento'");
+  const g = await post("/api/platform/accounts/acc_vento/billing-status", { status: "active", reason: "pagou" });
+  assert.equal(g.json.status, "active");
 });
 
 test("estender teste: dias validos, soma a partir do fim atual, tira do somente leitura; auditado", async () => {

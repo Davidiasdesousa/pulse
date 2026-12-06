@@ -164,6 +164,10 @@ const FormForcar: React.FC<{ contaId?: string; statusAtual?: Status; onFeito: ()
       if (r.asaasCancel === "failed" || r.asaasCancel === "not_configured") {
         window.alert("A conta foi cancelada aqui, mas a assinatura no Asaas NÃO foi cancelada. Force \"cancelled\" de novo para tentar outra vez, ou cancele no painel do Asaas para não cobrar o cliente.");
       }
+      if (status === "active" && r.status === "trial") {
+        const fim = r.trialEndsAt ? new Date(r.trialEndsAt).toLocaleDateString("pt-BR") : "daqui a 7 dias";
+        window.alert(`A conta não tem assinatura viva no Asaas, então foi para teste grátis até ${fim}, não para ativa. Para ativar, o cliente contrata um plano.`);
+      }
       onFeito();
     } catch (err) {
       setErro(err instanceof ApiError || err instanceof Error ? err.message : "Não deu para forçar o status.");

@@ -11,6 +11,7 @@ import { clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, lerCooki
 import { LIMITES, estimarMrr, lerEvolution, lerFilas, planoExiste } from "./sistema.mjs";
 import { montarRotasPlanos } from "../billing/planos.mjs";
 import { montarRotasCobranca } from "../billing/plataforma.mjs";
+import { DIAS_TESTE_REATIVACAO, temAssinaturaViva } from "../billing/estado.mjs";
 import { formatarExportacao } from "../lgpd/exportacao.mjs";
 import { montarRotasExportacaoPlataforma } from "../lgpd/rotas.mjs";
 
@@ -254,17 +255,21 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
     }),
   );
 
-  // Volta para o teste se ele ainda vale e a conta nunca teve plano; senao, ativa.
+  // Volta para o teste se ele ainda vale e a conta nunca teve plano; com assinatura viva no
+  // Asaas, ativa; sem ela (revisao M11, contas M1), teste de 7 dias: nada cobraria a conta ativa.
   router.post(
     "/accounts/:id/reactivate",
-    ...acao("account.reactivate", async (_tx, conta) => {
+    ...acao("account.reactivate", async (tx, conta) => {
       if (!["suspended", "read_only", "overdue", "cancelled"].includes(conta.status)) {
         return { erro: [409, "A conta não está suspensa nem bloqueada.", "NOT_BLOCKED"] };
       }
       const testeVale = !conta.plan_id && conta.trial_ends_at && new Date(conta.trial_ends_at).getTime() > Date.now();
-      const status = testeVale ? "trial" : "active";
       // Revisao M8 (I-3): reativar zera as cobrancas em atraso.
-      return { set: { status, grace_until: null, overdue_payment_ids: "[]" }, meta: { de: conta.status, para: status } };
+      const zera = { grace_until: null, overdue_payment_ids: "[]" };
+      if (testeVale) return { set: { status: "trial", ...zera }, meta: { de: conta.status, para: "trial" } };
+      if (await temAssinaturaViva(tx, conta.id)) return { set: { status: "active", ...zera }, meta: { de: conta.status, para: "active" } };
+      const fim = new Date(Date.now() + DIAS_TESTE_REATIVACAO * DIA).toISOString();
+      return { set: { status: "trial", trial_ends_at: fim, ...zera }, meta: { de: conta.status, para: "trial", semAssinatura: true, trialEndsAt: fim } };
     }),
   );
 

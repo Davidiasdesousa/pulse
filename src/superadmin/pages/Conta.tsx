@@ -19,7 +19,7 @@ const ACOES: { id: Acao; label: string; ajuda: string }[] = [
   { id: "extend-trial", label: "Estender teste", ajuda: "Soma dias ao fim do teste (de 1 a 90). Tira do somente leitura." },
   { id: "change-plan", label: "Trocar plano", ajuda: "Plano do catálogo. \"Sem plano\" usa o plano padrão da plataforma." },
   { id: "suspend", label: "Suspender", ajuda: "A conta fica só leitura: lê e exporta, mas não grava nada." },
-  { id: "reactivate", label: "Reativar", ajuda: "Volta para o teste se ele ainda vale; senão, ativa." },
+  { id: "reactivate", label: "Reativar", ajuda: "Volta para o teste se ele ainda vale. Com assinatura viva no Asaas, ativa; sem ela, 7 dias de teste." },
   { id: "overrides", label: "Recursos e limites", ajuda: "Sobrescreve o plano só nesta conta. Limite vazio segue o plano." },
   { id: "export", label: "Exportar dados", ajuda: "Gera um pacote por clínica. O link vai só para o e-mail do dono da conta." },
 ];

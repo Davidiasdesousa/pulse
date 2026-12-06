@@ -178,6 +178,22 @@ export async function assinaturaAtual(db, accountId) {
   );
 }
 
+/** Prazo do teste quando o superadmin reativa uma conta que nada cobra (revisao M11, contas M1). */
+export const DIAS_TESTE_REATIVACAO = 7;
+
+/**
+ * Revisao M11 (contas M1): a conta tem assinatura viva no Asaas (criada la e nao cancelada)? Sem
+ * ela, nenhum evento nem cron volta a cobrar a conta: reativar ou forcar `active` vira teste com
+ * prazo, nao `active` sem fim.
+ * @param {import("../data/types.mjs").Db} db
+ * @param {string} accountId
+ */
+export async function temAssinaturaViva(db, accountId) {
+  return Boolean(
+    await db.one("SELECT 1 AS ok FROM subscriptions WHERE account_id = ? AND asaas_subscription_id IS NOT NULL AND status <> 'cancelled' LIMIT 1", [accountId]),
+  );
+}
+
 /**
  * Conta do evento: pela assinatura do Asaas, depois pelo cliente, depois pela referencia externa
  * (o id da conta que o checkout manda). Leitura sem trava (a trava vem depois, pela conta).

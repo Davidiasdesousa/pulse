@@ -125,7 +125,7 @@ export const apiBilling = {
     }),
   painel: () => chamar<PainelCobranca>("/api/platform/billing"),
   forcarStatus: (accountId: string, status: StatusConta, reason: string, graceDays?: number) =>
-    chamar<{ ok: boolean; asaasCancel?: "none" | "done" | "failed" | "not_configured" }>(`/api/platform/accounts/${encodeURIComponent(accountId)}/billing-status`, {
+    chamar<{ ok: boolean; asaasCancel?: "none" | "done" | "failed" | "not_configured"; status?: StatusConta; trialEndsAt?: string }>(`/api/platform/accounts/${encodeURIComponent(accountId)}/billing-status`, {
       method: "POST",
       body: { status, reason, ...(graceDays !== undefined ? { graceDays } : {}) },
     }),

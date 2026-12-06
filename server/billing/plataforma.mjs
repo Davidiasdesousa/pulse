@@ -6,6 +6,7 @@ import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
 import { asaasConfigurado, ambienteDe, createAsaasClient } from "./asaas.mjs";
 import { STATUS_CONTA } from "./entitlements.mjs";
+import { DIAS_TESTE_REATIVACAO, temAssinaturaViva } from "./estado.mjs";
 
 const DIA = 86_400_000;
 
@@ -102,7 +103,12 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       if (conta.status === status) return { erro: [409, "A conta já está nesse status.", "SAME_STATUS"] };
       const agora = new Date();
       const iso = agora.toISOString();
-      const set = { status, updated_at: iso };
+      // Revisao M11 (contas M1): `active` sem assinatura viva no Asaas vira teste de 7 dias (nada
+      // cobraria a conta); a resposta e a auditoria dizem o status que ficou.
+      const semAssinatura = status === "active" && !(await temAssinaturaViva(tx, id));
+      const final = semAssinatura ? "trial" : status;
+      const set = { status: final, updated_at: iso };
+      if (semAssinatura) set.trial_ends_at = new Date(agora.getTime() + DIAS_TESTE_REATIVACAO * DIA).toISOString();
       // Atrasada precisa de prazo (dias negativos = carencia ja vencida, para testar o cron).
       if (status === "overdue") set.grace_until = new Date(agora.getTime() + dias * DIA).toISOString();
       // Revisao M8 (I-3): ativar na mao zera as cobrancas em atraso (senao a proxima fatura paga
@@ -115,8 +121,14 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       if (status === "trial" && !conta.trial_ends_at) set.trial_ends_at = new Date(agora.getTime() + 14 * DIA).toISOString();
       const cols = Object.keys(set);
       await tx.run(`UPDATE accounts SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => set[c]), id]);
-      await auditarPlataforma(tx, req, { action: "account.billing_status", targetType: "account", targetId: id, reason, meta: { de: conta.status, para: status, ...(set.grace_until ? { graceUntil: set.grace_until } : {}) } });
-      return {};
+      await auditarPlataforma(tx, req, {
+        action: "account.billing_status",
+        targetType: "account",
+        targetId: id,
+        reason,
+        meta: { de: conta.status, para: final, ...(semAssinatura ? { pedido: status, semAssinatura: true, trialEndsAt: set.trial_ends_at } : {}), ...(set.grace_until ? { graceUntil: set.grace_until } : {}) },
+      });
+      return { final, trialEndsAt: semAssinatura ? set.trial_ends_at : null };
     });
     if (out.erro) return erro(res, out.erro[0], out.erro[1], out.erro[2]);
     // Revisao M7b (Minor 3): forcar `cancelled` cancela tambem a assinatura no Asaas (fora da tx,
@@ -167,6 +179,6 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
         }).catch(() => {});
       }
     }
-    return res.json({ ok: true, asaasCancel });
+    return res.json({ ok: true, asaasCancel, status: out.final || status, ...(out.trialEndsAt ? { trialEndsAt: out.trialEndsAt } : {}) });
   });
 }
