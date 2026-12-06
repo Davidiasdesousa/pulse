@@ -150,7 +150,7 @@ export async function createApp({
     wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage }); // [trilha A] midia no storage (M4)
     ai = createAiService(db, wa, { log, jobs });
     team = createAtendimentoService(db, wa, { ai });
-    registrarHandlers(jobs, { db, wa, ai, log, susDbPath, datasusDir }); // [trilha A]
+    registrarHandlers(jobs, { db, wa, ai, storage, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
     if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
   } catch (e) {
     // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.

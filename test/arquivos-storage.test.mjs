@@ -9,6 +9,8 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { createLocalStorage } from "../server/storage/index.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { createStorageDelHandler } from "../server/jobs/handlers/storage-del.mjs";
+import { GUARDA_UPLOAD_S } from "../server/storage/limpeza.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-arquivos-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -19,6 +21,7 @@ const examesDir = path.join(tmpDir, "exames-antigos");
 const real = createLocalStorage({ dir: path.join(tmpDir, "storage") });
 const chamadas = { put: [], del: [] };
 let falhar = false;
+let falharDel = false;
 const storage = {
   driver: "local",
   async put(key, buf, opts) {
@@ -31,6 +34,7 @@ const storage = {
     return real.getStream(key);
   },
   async del(key) {
+    if (falharDel) throw new Error("storage fora do ar ao apagar (teste)");
     chamadas.del.push(key);
     return real.del(key);
   },
@@ -41,6 +45,7 @@ let server;
 let db;
 let base;
 let cookie;
+let jobs;
 
 before(async () => {
   const created = await createApp({
@@ -48,6 +53,7 @@ before(async () => {
     autoSeed: false, silent: true, whatsappDir: tmpDir, examesDir, midiaDir: path.join(tmpDir, "midia"), storage,
   });
   db = created.db;
+  jobs = created.jobs;
   server = created.app.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -179,4 +185,52 @@ test("revisão do M4, I2: chamadas simultâneas de /chegou não deixam arquivo �
   const pasta = path.join(tmpDir, "storage", "clinics", "cli_a", "exames");
   const sobra = fs.readdirSync(pasta).filter((n) => n.startsWith(id));
   assert.deepEqual(sobra, [path.basename(e.file_path)], "só o arquivo que o banco aponta fica no storage");
+});
+
+async function ate(cond, ms = 15_000) {
+  const limite = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > limite) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return true;
+}
+
+test("revisão do M4, M1: del que falha depois do commit vira job storage.del e a fila apaga depois", async () => {
+  const id = await novoExame();
+  assert.equal((await api(`/exames/${id}/chegou`, "POST", { file: pdf("um") })).status, 200);
+  const antigo = (await db.one("SELECT file_path FROM exames WHERE id = ?", [id])).file_path;
+  falharDel = true;
+  try {
+    assert.equal((await api(`/exames/${id}/chegou`, "POST", { file: pdf("dois") })).status, 200);
+  } finally {
+    falharDel = false;
+  }
+  const job = await db.one("SELECT id FROM pgboss.job WHERE name = 'storage.del' AND data->>'key' = ? AND data->>'seSemUso' IS NULL", [antigo]);
+  assert.ok(job, "o del que falhou virou job");
+  assert.ok(await ate(async () => !(await real.exists(antigo))), "a fila apagou o arquivo trocado");
+});
+
+test("revisão do M4, M1: cada upload agenda a guarda; ela só apaga objeto que nada no banco referencia", async () => {
+  const id = await novoExame();
+  assert.equal((await api(`/exames/${id}/chegou`, "POST", { file: pdf("guarda") })).status, 200);
+  const key = (await db.one("SELECT file_path FROM exames WHERE id = ?", [id])).file_path;
+  const guarda = await db.one("SELECT start_after FROM pgboss.job WHERE name = 'storage.del' AND data->>'key' = ? AND (data->>'seSemUso')::boolean", [key]);
+  assert.ok(guarda, "guarda agendada");
+  assert.ok(new Date(guarda.start_after).getTime() > Date.now() + (GUARDA_UPLOAD_S - 60) * 1000, "para daqui a ~15 min");
+  const handler = createStorageDelHandler({ db, storage: real });
+  assert.deepEqual(await handler({ key, seSemUso: true }), { emUso: true });
+  assert.equal(await real.exists(key), true);
+  // Objeto subido cuja tx não chegou ao commit (processo caiu): ninguém aponta para ele.
+  const orfao = "clinics/cli_a/exames/orfao_1.pdf";
+  await real.put(orfao, Buffer.from("%PDF-1.4 orfao"));
+  assert.deepEqual(await handler({ key: orfao, seSemUso: true }), { apagado: true });
+  assert.equal(await real.exists(orfao), false);
+  // Mídia do site e do WhatsApp: referência pela URL / pelo meta_json.
+  await db.run("UPDATE clinics SET logo_url = '/midia/cli_a/img_logo1.png' WHERE id = 'cli_a'");
+  assert.deepEqual(await handler({ key: "clinics/cli_a/site/img_logo1.png", seSemUso: true }), { emUso: true });
+  assert.deepEqual(await handler({ key: "clinics/cli_a/site/img_outra.png", seSemUso: true }), { apagado: true });
+  assert.deepEqual(await handler({ key: "clinics/cli_a/whatsapp/wa_X1.jpg", seSemUso: true }), { apagado: true });
+  await assert.rejects(handler({ key: "../fora" }), TypeError);
+  void jobs;
 });

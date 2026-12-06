@@ -21,6 +21,9 @@ export const QUEUES = Object.freeze({
   WA_INBOUND: "wa.inbound",
   SUS_SYNC: "sus.sync",
   HOUSEKEEPING: "housekeeping",
+  // Revisão do M4 (M1): objeto do storage a apagar (del que falhou depois do commit, ou guarda
+  // de upload que só apaga se nada no banco aponta para a chave).
+  STORAGE_DEL: "storage.del",
 });
 
 /**
@@ -34,6 +37,11 @@ export const DEAD_LETTER = Object.freeze({
 
 const NOMES = new Set(Object.values(QUEUES));
 const MORTAS = new Set(Object.values(DEAD_LETTER));
+/**
+ * Fora do `drain` sem lista explícita: `storage.del` tem a guarda de cada upload agendada para
+ * daqui a 15 min (o drain esperaria por ela). Quem quer esperar pede a fila pelo nome.
+ */
+const FORA_DO_DRAIN = new Set([QUEUES.STORAGE_DEL]);
 
 /**
  * Política por fila (spec §4.3). retryLimit conta as novas tentativas: 4 = 5 tentativas.
@@ -53,6 +61,8 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.SUS_SYNC]: { retryLimit: 1, retryDelay: 60, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
   // Limpeza de hora em hora: se falhar, a próxima apaga o mesmo e mais.
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
+  // Storage fora do ar: tenta por umas horas (30 s, 1 min ... até 1 h). Payload é só a chave.
+  [QUEUES.STORAGE_DEL]: { retryLimit: 8, retryDelay: 30, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },
 });
 
 /**
@@ -78,6 +88,7 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.WA_INBOUND]: 4,
   [QUEUES.SUS_SYNC]: 1,
   [QUEUES.HOUSEKEEPING]: 1,
+  [QUEUES.STORAGE_DEL]: 2,
 });
 
 /**
@@ -261,7 +272,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
         });
       registros.push(p);
     },
-    async drain({ queues = [...NOMES], timeoutMs = 15_000 } = {}) {
+    async drain({ queues = [...NOMES].filter((q) => !FORA_DO_DRAIN.has(q)), timeoutMs = 15_000 } = {}) {
       queues = queues.filter((q) => !MORTAS.has(q));
       await Promise.all(registros);
       const limite = Date.now() + timeoutMs;

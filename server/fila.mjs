@@ -17,6 +17,7 @@ import { forNoKeyUpdate, forUpdate, lockResource } from "./data/locks.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 import { createStorage, isNotFound, isStorageKey, pipeToResponse, storageKey } from "./storage/index.mjs";
+import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 
 export const RISKS = ["", "azul", "verde", "amarelo", "vermelho"];
 const RISK_ORDER = { vermelho: 0, amarelo: 1, verde: 2, azul: 3, "": 4 };
@@ -764,10 +765,11 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     }
   }
 
-  // Apaga o arquivo (depois do commit); falha so vai para o log (o registro ja saiu).
+  // Apaga o arquivo (depois do commit). No storage, falha vira job `storage.del` com retentativa
+  // (revisao do M4, M1); arquivo antigo em disco, so log (o registro ja saiu).
   async function apagarArquivo(ref, raizAntiga) {
     try {
-      if (isStorageKey(ref)) return await storage.del(ref);
+      if (isStorageKey(ref)) return await apagarOuAgendar(storage, db, ref, log);
       const root = path.resolve(raizAntiga);
       const fp = path.resolve(String(ref || ""));
       if (fp.startsWith(root + path.sep)) await fs.promises.rm(fp, { force: true });
@@ -816,6 +818,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         log.error?.(`[arquivos] storage falhou ao gravar ${key}: ${err?.message || err}`);
         return res.status(503).json(ARQUIVO_FORA);
       }
+      // Se o processo cair antes do commit, a guarda apaga o objeto que ninguem referencia.
+      await guardarUpload(db, key, log);
       upload = { name: cleanText(f.name || `resultado${ext}`, 120), key, mime: f.mime };
     }
     let out;
@@ -899,6 +903,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       log.error?.(`[arquivos] storage falhou ao gravar ${key}: ${err?.message || err}`);
       return res.status(503).json(ARQUIVO_FORA);
     }
+    await guardarUpload(db, key, log);
     const name = cleanText(String(f.name || "").replace(/[\u0000-\u001f\\/]/g, ""), 120) || `anexo${ext}`;
     try {
       await db.run(`

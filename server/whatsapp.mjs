@@ -18,6 +18,7 @@ import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
 import { createStorage, isNotFound, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data", "whatsapp");
@@ -670,9 +671,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     await storage.put(key, buffer, { contentType: MEDIA_EXT[mimetype] ? mimetype : "application/octet-stream" });
     if (controle.cancelado) {
       // O timeout venceu durante o envio ao storage: a mensagem ja entrou sem midia.
-      await storage.del(key).catch(() => {});
+      await apagarOuAgendar(storage, db, key, log);
       return null;
     }
+    // A mensagem que aponta para o arquivo e gravada depois: se isso nao acontecer, a guarda apaga.
+    await guardarUpload(db, key, log);
     const caption = String(part.caption || "").trim();
     if (kind === "audio") return { text: "🎤 Áudio", meta: { media: { kind, file, mimetype } } };
     if (kind === "image") return { text: caption || "📷 Imagem", meta: { media: { kind, file, mimetype, caption } } };

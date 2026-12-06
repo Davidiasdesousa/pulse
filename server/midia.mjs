@@ -6,6 +6,7 @@ import { makeId, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
 import { createStorage, isNotFound, pipeToResponse, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate } from "./data/locks.mjs";
+import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 
 /*
  * Fotos públicas da clínica: logo, capa do site, galeria e foto dos profissionais,
@@ -126,16 +127,21 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
       res.status(503).json({ error: "Não deu para guardar a foto agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" });
       return null;
     }
+    // Se o processo cair antes do commit, a guarda apaga a foto que ninguém referencia (revisão do M4, M1).
+    await guardarUpload(db, key, log);
     return `/midia/${pasta}/${nome}`;
   };
 
-  /** Apaga uma foto antiga desta clínica (nunca as fotos padrão em /clinica); falha só vai para o log. */
+  /**
+   * Apaga uma foto antiga desta clínica (nunca as fotos padrão em /clinica). Falha do storage vira
+   * job `storage.del` com retentativa (revisão do M4, M1); a do disco antigo só vai para o log.
+   */
   const apagarAntiga = async (req, url) => {
     const pasta = pastaDa(req);
     if (!url || !String(url).startsWith(`/midia/${pasta}/`)) return;
     try {
       const key = chaveDaUrl(url, pasta);
-      if (key) await storage.del(key);
+      if (key) await apagarOuAgendar(storage, db, key, log);
       // Foto gravada em disco antes do M4.
       if (midiaDir) {
         const fp = path.resolve(midiaDir, String(url).replace(/^\/midia\//, ""));

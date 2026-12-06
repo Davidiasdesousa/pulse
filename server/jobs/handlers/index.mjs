@@ -4,6 +4,7 @@ import { QUEUES } from "../boss.mjs";
 import { createAiReplyHandler } from "./ai-reply.mjs";
 import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs";
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
+import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 
@@ -12,7 +13,7 @@ export const CRON_TZ = "America/Sao_Paulo";
 
 /**
  * @param {import("../boss.mjs").Jobs} jobs
- * @param {{ db: import("../../data/types.mjs").Db, wa: any, ai: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
+ * @param {{ db: import("../../data/types.mjs").Db, wa: any, ai: any, storage?: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
@@ -23,6 +24,7 @@ export function registrarHandlers(jobs, deps) {
   // SIGTERM: a thread da importação termina e o job volta para a fila (revisão do M3b, I2).
   jobs.aoParar?.(susSync.parar);
   jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
+  if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
 }
 
 /**
