@@ -196,17 +196,19 @@ export function createMailer(db, { driver = driverFromEnv(), log = console } = {
     /**
      * Grava o e-mail na outbox e despacha. Lanca so se o template ou o destinatario forem
      * invalidos ou se a gravacao falhar; falha de envio fica registrada na linha.
-     * @param {{to: string, template: keyof typeof TEMPLATES, data?: Record<string, any>}} p
+     * `accountId` (revisao M10y, menor 5): e-mail de uma conta (cobranca, exclusao, exportacao);
+     * o purge apaga os da conta por ele.
+     * @param {{to: string, template: keyof typeof TEMPLATES, data?: Record<string, any>, accountId?: string|null}} p
      * @returns {Promise<string>} id na email_outbox
      */
-    async sendEmail({ to, template, data = {} }) {
+    async sendEmail({ to, template, data = {}, accountId = null }) {
       const para = String(to || "").trim();
       if (!EMAIL_VALIDO.test(para)) throw new Error("destinatario de e-mail invalido");
       const { subject } = renderEmail(template, data);
       const id = makeId("eml");
       await db.run(
-        "INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-        [id, para, template, subject.slice(0, 300), JSON.stringify(data), new Date().toISOString()],
+        "INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, created_at, account_id) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+        [id, para, template, subject.slice(0, 300), JSON.stringify(data), new Date().toISOString(), accountId ? String(accountId) : null],
       );
       await despachar(id);
       return id;

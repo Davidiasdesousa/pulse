@@ -417,6 +417,7 @@
   },
   "email_outbox": {
     "colunas": {
+      "account_id": {"tipo":"text","notnull":false,"def":null},
       "attempts": {"tipo":"integer","notnull":true,"def":"0"},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "error": {"tipo":"text","notnull":false,"def":null},
@@ -431,6 +432,7 @@
     },
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_email_outbox_account": {"cols":"account_id","unico":false,"pred":"account_id is not null"},
       "idx_email_outbox_status": {"cols":"status,created_at","unico":false,"pred":null}
     },
     "fks": [
