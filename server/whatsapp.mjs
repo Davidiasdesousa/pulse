@@ -276,6 +276,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function saveConfig(clinicId, provider, input = {}, { accountId = null } = {}) {
     const def = WA_PROVIDERS[provider];
     if (!def) throw Object.assign(new Error("Provedor de WhatsApp desconhecido."), { status: 400 });
+    // Revisao da M5b (M-5): o gerenciado nao tem campos e so entra pelo Conectar (concessao, token
+    // e instancia na Evolution); gravar por aqui ativaria o provedor sem nada disso.
+    if (def.managed) throw Object.assign(new Error("Para o WhatsApp por QR Code, use Conectar."), { status: 400, code: "USE_CONNECT" });
     conferirPermitido(provider);
     const antes = (await getConnection(clinicId)).provider;
     // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.

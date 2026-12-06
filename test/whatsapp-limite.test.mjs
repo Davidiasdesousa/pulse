@@ -250,3 +250,7 @@ test("revisão da M5b, I-1: queda entre a tx e a Evolution não derruba o token 
   // O próximo connect da clínica que caiu funciona e confirma.
   assert.equal((await conectar("cli_tok_b", null)).status, "qr");
 });
+
+test("revisão da M5b, M-5: salvar config do gerenciado é recusado (só pelo Conectar)", async () => {
+  await assert.rejects(wa.saveConfig("cli_lim_f", "evolution_managed", {}), (e) => e.status === 400 && e.code === "USE_CONNECT");
+});
