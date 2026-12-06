@@ -26,7 +26,7 @@ Legenda: **OK** pronto e conferido · **PARCIAL** parte feita, o que falta está
 | # | Item | Como verificar | Dono | Estado (06/12/2026) |
 |---|---|---|---|---|
 | 2.1 | VPS e Coolify conferidos (M9a-T1) | `docs/saas/runbooks/vps-coolify.md` com `free -h`, `df -h`, `docker ps`, versão do Coolify, ssh só com chave, ufw | Davi (acesso) e agente | **PENDENTE** |
-| 2.2 | Imagem nos três papéis (M9a-T2) | `docker build` e `docker run` com `PULSO_ROLE=api`, `worker` e `migrate`; `HEALTHCHECK` | agente | **PARCIAL.** O `Dockerfile` já é multi-stage, sem root, com `scripts/healthcheck.mjs` ciente do papel e o profile `stack` do compose de dev sobe os três papéis. A ficha não foi fechada e o `HEALTHCHECK` usa `/api/health`, não `/api/ready` |
+| 2.2 | Imagem nos três papéis (M9a-T2) | `docker build` e `docker run` com `PULSO_ROLE=api`, `worker` e `migrate`; `HEALTHCHECK` | agente | **PARCIAL.** O `Dockerfile` já é multi-stage, sem root, com `scripts/healthcheck.mjs` ciente do papel e o profile `stack` do compose de dev sobe os três papéis. O `HEALTHCHECK` da API usa `/api/ready` (M11a). Falta fechar a ficha com `docker build` e `docker run` nos três papéis |
 | 2.3 | Recursos no Coolify e orçamento de RAM (M9a-T3) | `/api/ready` 200 em produção; `docs/saas/orcamento-ram.md` | Davi e agente | **PENDENTE** |
 | 2.4 | Certificados: app, subdomínio wildcard e domínio próprio (M9a-T4) | certificado válido nos três em staging; YAML do `domains.sync` lido pelo Traefik | Davi e agente | **PENDENTE** (depende do domínio raiz, DUVIDAS Q1, e da Cloudflare, Q13) |
 | 2.5 | Segredos só no Coolify (M9a-T5) | variáveis secretas no Coolify; `grep` sem segredo no repositório; `PULSO_SECRET_KEY` com cópia fora do backup | Davi | **PENDENTE** |
