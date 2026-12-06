@@ -2,10 +2,17 @@
 // suporte (M6-T9) e o espaco da assinatura (M7-T5). So o dono da conta ve.
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
+import { montarRotasExportacaoConta } from "./lgpd/rotas.mjs";
+import { prazoDoPurge } from "./lgpd/purge.mjs";
 
-/** @param {import("./data/types.mjs").Db} db */
-export function createMinhaContaRouter(db) {
+/**
+ * @param {import("./data/types.mjs").Db} db
+ * @param {{ jobs?: any }} [opts] fila do app (M10-T3: exportacao total pelo job tenant.export)
+ */
+export function createMinhaContaRouter(db, { jobs = null } = {}) {
   const router = express.Router();
+  // M10-T3: exportacao total (pedido e lista com o link), so o dono da conta.
+  montarRotasExportacaoConta(router, db, { jobs, middlewares: [createRequireAuth(db), createActiveClinicMiddleware(db)] });
   // Gestao da clinica ativa (roleGuard barra recepcao, enfermagem, consultorio e o suporte).
   router.get("/", createRequireAuth(db), createActiveClinicMiddleware(db), async (req, res) => {
     const conta = req.clinic?.account_id ? await db.one("SELECT * FROM accounts WHERE id = ?", [req.clinic.account_id]) : null;
@@ -40,6 +47,8 @@ export function createMinhaContaRouter(db) {
         trialEndsAt: conta.trial_ends_at || null,
         graceUntil: conta.grace_until || null,
         createdAt: conta.created_at,
+        // M10-T4: conta cancelada le e exporta ate esta data; depois os dados sao apagados.
+        purgeAt: conta.status === "cancelled" && conta.cancelled_at ? prazoDoPurge(conta.cancelled_at)?.toISOString() || null : null,
       },
       owner: { name: dono?.name || "", email: dono?.email || "", emailVerified: Boolean(dono?.email_verified_at) },
       clinics: clinicas.map((c) => ({

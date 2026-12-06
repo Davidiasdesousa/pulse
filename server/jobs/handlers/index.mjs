@@ -5,10 +5,13 @@ import { createAiReplyHandler } from "./ai-reply.mjs";
 import { createEmailSendHandler } from "./email-send.mjs";
 import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs";
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
+import { SECRETS_REENCRYPT_KEY, createSecretsReencryptHandler } from "./secrets-reencrypt.mjs";
 import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWaSendHandler } from "./wa-send.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
+import { createTenantExportHandler } from "../../lgpd/exportacao.mjs";
+import { createTenantPurgeHandler } from "../../lgpd/purge.mjs";
 
 /** Fuso dos crons: o horário da clínica, não o do servidor (UTC no container). */
 export const CRON_TZ = "America/Sao_Paulo";
@@ -29,6 +32,11 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
   if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
   if (deps.mailer) jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(deps.mailer));
+  jobs.handle(QUEUES.SECRETS_REENCRYPT, createSecretsReencryptHandler(deps));
+  // M10-T3: exportacao total da conta (pacote no storage + link por e-mail).
+  if (deps.storage) jobs.handle(QUEUES.TENANT_EXPORT, createTenantExportHandler(/** @type {any} */ (deps)));
+  // M10-T4: purge da conta cancelada (ensaio e real); adiar = enfileirar de novo com startAfter.
+  if (deps.storage) jobs.handle(QUEUES.TENANT_PURGE, createTenantPurgeHandler({ ...deps, enfileirar: (f, d, o) => jobs.enqueue(f, d, o) }));
 }
 
 /**
@@ -46,6 +54,9 @@ export async function registrarCrons(jobs, { log = console } = {}) {
     // Era diária (M3-T8); de hora em hora a tabela rate_limits não acumula chaves de um dia
     // inteiro (revisão do M3b, menor 2). Só apaga o vencido, com índice: barato.
     [QUEUES.HOUSEKEEPING, "30 * * * *", {}, { singletonKey: HOUSEKEEPING_KEY }],
+    // M10-T2: segredo de clinica ainda no formato antigo vira o da chave da clinica (04:45).
+    // Idempotente e barato quando nao ha nada a recifrar.
+    [QUEUES.SECRETS_REENCRYPT, "45 4 * * *", {}, { singletonKey: SECRETS_REENCRYPT_KEY }],
   ];
   for (const [name, cron, data, opts] of crons) {
     try {

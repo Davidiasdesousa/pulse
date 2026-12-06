@@ -12,7 +12,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-fila-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
 
 let banco = null;
-/** API (`role: api`, só enfileira) e worker (`role: worker`) separados. */
+/** API (`role: api`, só enfileira) e worker (`role: worker`) separados. O worker só sobe dentro do
+ * teste, depois dos POSTs: assim "a rota não processa" se confere pelo banco, sem cronômetro. */
 let api;
 let worker;
 let server;
@@ -25,7 +26,6 @@ const dirs = (n) => ({ silent: true, whatsappDir: tmpDir, examesDir: path.join(t
 before(async () => {
   banco = await criarBancoDeTeste();
   api = await createApp({ databaseUrl: banco.url, role: "api", ...dirs("api") });
-  worker = await createApp({ databaseUrl: banco.url, role: "worker", autoSeed: false, ...dirs("w"), jobsOptions: { pollingIntervalSeconds: 0.5 } });
   clinicId = (await api.db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
   token = (await api.wa.getConnection(clinicId)).webhook_token;
   server = api.app.listen(0, "127.0.0.1");
@@ -47,17 +47,20 @@ const postar = (body, q = `?token=${token}`) =>
 
 test("webhook do WhatsApp responde na hora e o worker grava pela fila wa.inbound", async () => {
   const evo = (id, texto) => ({ data: { key: { remoteJid: "5511944440001@s.whatsapp.net", id }, message: { conversation: texto } }, pushName: "Dora" });
-  const t0 = Date.now();
   const r = await postar(evo("FILA-1", "Oi, tem horário amanhã?"));
-  const ms = Date.now() - t0;
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { ok: true, queued: 1 });
-  assert.ok(ms < 2000, `resposta rápida (${ms} ms)`);
   // Reentrega e grupo: a rota não lê o banco; o grupo nem entra na fila.
   assert.deepEqual(await (await postar(evo("FILA-1", "Oi, tem horário amanhã?"))).json(), { ok: true, queued: 1 });
   assert.deepEqual(await (await postar({ data: { key: { remoteJid: "1203@g.us", id: "G" }, message: { conversation: "grupo" } } })).json(), { ok: true, queued: 0 });
   assert.equal((await postar(evo("FILA-2", "x"), "?token=errado")).status, 401, "sem token válido nada entra");
 
+  // "Responde na hora": sem worker de pé, a rota respondeu e só enfileirou; nada foi gravado no
+  // pedido (antes era um limite de 2 s, que falhava com o Postgres compartilhado carregado).
+  const contato = "SELECT COUNT(*) AS n FROM wa_messages m JOIN wa_contacts c ON c.id = m.contact_id WHERE c.clinic_id = ? AND c.phone = '5511944440001'";
+  assert.equal(Number((await api.db.one(contato, [clinicId])).n), 0, "a rota não grava a mensagem");
+  assert.ok(Number((await api.db.one("SELECT COUNT(*) AS n FROM pgboss.job WHERE name = ? AND state = 'created'", [QUEUES.WA_INBOUND])).n) >= 1, "o job ficou na fila");
+  worker = await createApp({ databaseUrl: banco.url, role: "worker", autoSeed: false, ...dirs("w"), jobsOptions: { pollingIntervalSeconds: 0.5 } });
   await worker.jobs.drain({ queues: [QUEUES.WA_INBOUND, QUEUES.AI_REPLY], timeoutMs: 20_000 });
   const msgs = await api.db.all("SELECT m.body, m.wa_id FROM wa_messages m JOIN wa_contacts c ON c.id = m.contact_id WHERE c.clinic_id = ? AND c.phone = '5511944440001'", [clinicId]);
   assert.deepEqual(msgs.map((m) => m.wa_id), ["FILA-1"], "uma mensagem, sem duplicar a reentrega");

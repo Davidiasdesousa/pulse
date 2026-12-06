@@ -13,6 +13,8 @@
       "overdue_payment_ids": {"tipo":"text","notnull":true,"def":"[]"},
       "owner_user_id": {"tipo":"text","notnull":false,"def":null},
       "plan_id": {"tipo":"text","notnull":false,"def":null},
+      "purge_started_at": {"tipo":"text","notnull":false,"def":null},
+      "purged_at": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"trial"},
       "trial_ends_at": {"tipo":"text","notnull":false,"def":null},
       "updated_at": {"tipo":"text","notnull":true,"def":null}
@@ -829,6 +831,36 @@
     "fks": [
       "account_id -> accounts.id ON DELETE CASCADE",
       "plan_id -> plans.id ON DELETE NO ACTION"
+    ]
+  },
+  "tenant_exports": {
+    "colunas": {
+      "account_id": {"tipo":"text","notnull":true,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "downloads": {"tipo":"integer","notnull":true,"def":"0"},
+      "error": {"tipo":"text","notnull":false,"def":null},
+      "expires_at": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "last_download_at": {"tipo":"text","notnull":false,"def":null},
+      "notified_at": {"tipo":"text","notnull":false,"def":null},
+      "origin": {"tipo":"text","notnull":true,"def":null},
+      "ready_at": {"tipo":"text","notnull":false,"def":null},
+      "reason": {"tipo":"text","notnull":true,"def":""},
+      "requested_by": {"tipo":"text","notnull":false,"def":null},
+      "sha256": {"tipo":"text","notnull":false,"def":null},
+      "size_bytes": {"tipo":"bigint","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pending"},
+      "storage_key": {"tipo":"text","notnull":false,"def":null},
+      "summary_json": {"tipo":"text","notnull":true,"def":"{}"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_tenant_exports_account": {"cols":"account_id,created_at","unico":false,"pred":null},
+      "idx_tenant_exports_clinic": {"cols":"clinic_id,status","unico":false,"pred":null}
+    },
+    "fks": [
+      "account_id -> accounts.id ON DELETE CASCADE"
     ]
   },
   "transactions": {

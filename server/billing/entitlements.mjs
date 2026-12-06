@@ -14,8 +14,11 @@ import { featuresDaRota } from "./feature-map.mjs";
 export const STATUS_CONTA = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const STATUS_SO_LEITURA = new Set(["read_only", "suspended", "cancelled"]);
 const LEITURA = new Set(["GET", "HEAD", "OPTIONS"]);
-/** Rotas que funcionam mesmo em somente leitura (pagar a assinatura). */
-const LIVRES_EM_SO_LEITURA = [/^\/api\/admin\/billing(\/|$)/];
+/**
+ * Rotas que funcionam mesmo em somente leitura: pagar a assinatura e pedir a exportacao total
+ * (M10-T3; Q7: cancelada exporta por 90 dias).
+ */
+const LIVRES_EM_SO_LEITURA = [/^\/api\/admin\/billing(\/|$)/, /^\/api\/admin\/conta\/exportacao$/];
 
 /**
  * Caminho para a isencao do somente leitura (revisao M7b, Minor 5): so caixa e barra final, sem

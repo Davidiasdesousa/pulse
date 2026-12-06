@@ -30,12 +30,14 @@ export const QUEUES = Object.freeze({
   EMAIL_SEND: "email.send",
   // M7-T7 (trilha B): cron diário da cobrança (avisos, somente leitura, reconciliação, purge).
   BILLING_DAILY: "billing.daily",
-  // M7-T7/M10-T3/T4: exportação e purge da conta cancelada. O cron enfileira; os handlers são da
-  // M10 (até lá os jobs ficam na fila, em ensaio: o purge vai com dryRun).
+  // M7-T7/M10-T3/T4: exportação total (pedido do dono, do superadmin e do offboarding) e purge da
+  // conta cancelada (ensaio com dryRun e o real). Handlers em server/lgpd/.
   TENANT_EXPORT: "tenant.export",
   TENANT_PURGE: "tenant.purge",
   // M8-T3 (trilha B): regrava o YAML do Traefik com os domínios próprios ativos.
   DOMAINS_SYNC: "domains.sync",
+  // M10-T2: segredos de clinica do formato antigo (chave mestra) para a chave da clinica (HKDF).
+  SECRETS_REENCRYPT: "secrets.reencrypt",
 });
 
 /**
@@ -88,12 +90,14 @@ export const QUEUE_OPTIONS = Object.freeze({
   // Cron diário: uma retentativa 10 min depois (cada etapa já é idempotente pelo ledger em
   // billing_events). O resultado (contagens) fica 7 dias para o /system.
   [QUEUES.BILLING_DAILY]: { retryLimit: 1, retryDelay: 600, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
-  // Sem handler até a M10: o job espera na fila (retenção de 180 dias, acima dos 14 do padrão do
-  // pg-boss, para o handler da M10 ainda achar o que o cron enfileirou).
+  // Retenção de 180 dias (acima dos 14 do padrão do pg-boss): o purge real sai com startAfter de
+  // dias depois do aviso (M10-T4). Pacote pronto não é refeito na retentativa.
   [QUEUES.TENANT_EXPORT]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   [QUEUES.TENANT_PURGE]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   // Regravar o YAML é idempotente: 2 retentativas e o cron de 10 min cobre o resto.
   [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
+  // Idempotente (so mexe no que ainda esta no formato antigo): 2 retentativas; o cron diario cobre o resto.
+  [QUEUES.SECRETS_REENCRYPT]: { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
 });
 
 /**
@@ -108,6 +112,8 @@ const QUEUE_POLICY = Object.freeze({
   // Um sync rodando e no máximo um esperando (por chave): mudanças durante o sync não se perdem
   // e dois workers nunca gravam o YAML ao mesmo tempo.
   [QUEUES.DOMAINS_SYNC]: "stately",
+  // Uma recifragem por vez (na fila ou rodando).
+  [QUEUES.SECRETS_REENCRYPT]: "exclusive",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
@@ -129,6 +135,7 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.EMAIL_SEND]: 4,
   [QUEUES.BILLING_DAILY]: 1,
   [QUEUES.DOMAINS_SYNC]: 1,
+  [QUEUES.SECRETS_REENCRYPT]: 1,
 });
 
 /**

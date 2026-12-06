@@ -237,14 +237,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   async function getProviderConfig(clinicId, provider) {
-    const all = decryptJson((await getConnection(clinicId)).config_enc, {});
+    const all = decryptJson((await getConnection(clinicId)).config_enc, {}, { clinicId });
     return all[provider] || {};
   }
 
   /** Configuracao para a tela: segredos nunca saem, so "configurado: sim/nao". */
   async function getPublicConfig(clinicId) {
     const conn = await getConnection(clinicId);
-    const all = decryptJson(conn.config_enc, {});
+    const all = decryptJson(conn.config_enc, {}, { clinicId });
     const providers = {};
     const ok = permitidos();
     for (const [id, def] of Object.entries(WA_PROVIDERS)) {
@@ -285,7 +285,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Trava consultiva do limite (dentro do assertLimit) antes da trava da linha.
     await limite(tx, accountId, "whatsapp_numbers", { clinicId });
     const conn = await tx.one(`SELECT * FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
-    const all = decryptJson(conn.config_enc, {});
+    const all = decryptJson(conn.config_enc, {}, { clinicId });
     const current = all[provider] || {};
     const next = { ...current };
     for (const f of def.fields) {
@@ -316,7 +316,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     all[provider] = next;
     await tx.run("UPDATE wa_connections SET provider = ?, config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
       provider,
-      encryptJson(all),
+      encryptJson(all, { clinicId }),
       new Date().toISOString(),
       clinicId,
     ]);
@@ -494,14 +494,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       );
       if (!conn) throw Object.assign(new Error("Já tem uma conexão em andamento. Aguarde o QR aparecer."), { status: 409, code: "WA_CONNECT_IN_PROGRESS" });
       jaNoGerenciado = conn.provider === MANAGED;
-      const all = decryptJson(conn.config_enc, {});
+      const all = decryptJson(conn.config_enc, {}, { clinicId });
       all[MANAGED] = { instancia: nome };
       const anteriorPendente = Boolean(conn.managed_token_hash_prev) && conn.managed_token_prev_until == null;
       const anterior = anteriorPendente ? conn.managed_token_hash_prev : conn.managed_token_hash || null;
       await tx.run(
         `UPDATE wa_connections SET config_enc = ?, managed_token_hash = ?, managed_token_hash_prev = ?, managed_token_prev_until = NULL,
            managed_state = 'connecting', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, updated_at = ? WHERE clinic_id = ?`,
-        [encryptJson(all), hashDoToken(token), anterior, agoraIso(), agoraIso(), clinicId],
+        [encryptJson(all, { clinicId }), hashDoToken(token), anterior, agoraIso(), agoraIso(), clinicId],
       );
     });
     try {
@@ -536,10 +536,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         const sets = ["managed_connect_until = NULL"];
         const params = [];
         if (conn.provider !== MANAGED) {
-          const all = decryptJson(conn.config_enc, {});
+          const all = decryptJson(conn.config_enc, {}, { clinicId });
           delete all[MANAGED];
           sets.push("config_enc = ?", "managed_state = 'close'", "managed_error = ?");
-          params.push(Object.keys(all).length ? encryptJson(all) : "", "A conexão anterior não terminou. Clique em Conectar.");
+          params.push(Object.keys(all).length ? encryptJson(all, { clinicId }) : "", "A conexão anterior não terminou. Clique em Conectar.");
         }
         await tx.run(`UPDATE wa_connections SET ${sets.join(", ")} WHERE clinic_id = ?`, [...params, clinicId]);
         return true;
@@ -606,11 +606,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   async function tirarMarcaDoGerenciado(clinicId, { token = false } = {}) {
     await db.tx(async (tx) => {
       const conn = await tx.one(`SELECT config_enc FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
-      const all = decryptJson(conn?.config_enc, {});
+      const all = decryptJson(conn?.config_enc, {}, { clinicId });
       delete all[MANAGED];
       await tx.run(
         `UPDATE wa_connections SET config_enc = ?, updated_at = ?${token ? ", managed_token_hash = NULL, managed_token_hash_prev = NULL, managed_token_prev_until = NULL" : ""} WHERE clinic_id = ?`,
-        [Object.keys(all).length ? encryptJson(all) : "", agoraIso(), clinicId],
+        [Object.keys(all).length ? encryptJson(all, { clinicId }) : "", agoraIso(), clinicId],
       );
     });
   }

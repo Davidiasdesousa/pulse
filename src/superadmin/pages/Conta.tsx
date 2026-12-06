@@ -10,9 +10,10 @@ import {
   quando,
   type AccountDetail,
 } from "../../lib/api-platform";
+import { apiExportacao, STATUS_EXPORTACAO, tamanho } from "../../lib/api-exportacao";
 import { Cabecalho, Carregando, Erro, Ir, StatusConta, useCarregar, useSuperadmin } from "../comum";
 
-type Acao = "suspend" | "reactivate" | "extend-trial" | "change-plan" | "overrides";
+type Acao = "suspend" | "reactivate" | "extend-trial" | "change-plan" | "overrides" | "export";
 
 const ACOES: { id: Acao; label: string; ajuda: string }[] = [
   { id: "extend-trial", label: "Estender teste", ajuda: "Soma dias ao fim do teste (de 1 a 90). Tira do somente leitura." },
@@ -20,6 +21,7 @@ const ACOES: { id: Acao; label: string; ajuda: string }[] = [
   { id: "suspend", label: "Suspender", ajuda: "A conta fica só leitura: lê e exporta, mas não grava nada." },
   { id: "reactivate", label: "Reativar", ajuda: "Volta para o teste se ele ainda vale; senão, ativa." },
   { id: "overrides", label: "Recursos e limites", ajuda: "Sobrescreve o plano só nesta conta. Limite vazio segue o plano." },
+  { id: "export", label: "Exportar dados", ajuda: "Gera um pacote por clínica. O link vai só para o e-mail do dono da conta." },
 ];
 
 /** Conta: clínicas com uso à esquerda (8), ações com motivo obrigatório à direita (4). */
@@ -53,6 +55,28 @@ export const Conta: React.FC<{ id: string }> = ({ id }) => {
               <div><dt>Cliente Asaas</dt><dd className="sa-mono">{dados.subscription.asaasCustomerId || "—"}</dd></div>
             </dl>
           </section>
+
+          {(dados.exports?.length || dados.purge?.startedAt || dados.purge?.purgedAt) ? (
+            <section className="panel" aria-labelledby="sa-exportacoes">
+              <h2 id="sa-exportacoes" className="panel-title">Exportações e exclusão</h2>
+              {dados.purge?.purgedAt ? (
+                <p className="panel-sub">Dados apagados em {quando(dados.purge.purgedAt)}.</p>
+              ) : dados.purge?.startedAt ? (
+                <p className="panel-sub">Exclusão começou em {quando(dados.purge.startedAt)}.</p>
+              ) : null}
+              <ul className="sa-dl-lista">
+                {(dados.exports || []).map((e) => (
+                  <li key={e.id}>
+                    <span>
+                      <strong>{e.clinicName || e.clinicId}</strong>
+                      <small className="sa-mudo"> · {STATUS_EXPORTACAO[e.status]} · {e.origin} · {quando(e.createdAt)}</small>
+                    </span>
+                    <span className="sa-mudo">{e.sizeBytes != null ? tamanho(e.sizeBytes) : ""}{e.downloads ? ` · baixada ${e.downloads}x` : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
 
           <section aria-labelledby="sa-clinicas">
             <h2 id="sa-clinicas" className="sa-secao-titulo">Clínicas ({dados.clinics.length})</h2>
@@ -211,6 +235,8 @@ const FormAcao: React.FC<{ detalhe: AccountDetail; onFeito: () => void }> = ({ d
         const l: Record<string, number | null> = {};
         for (const k of LIMITES) l[k] = limites[k] === "" ? null : Number(limites[k]);
         await apiPlatform.overrides(id, { reason, features: f, limits: l });
+      } else if (acao === "export") {
+        await apiExportacao.pedirPelaPlataforma(id, reason);
       } else if (acao === "extend-trial") {
         await apiPlatform.acao(id, acao, { reason, days: Number(dias) });
       } else if (acao === "change-plan") {
