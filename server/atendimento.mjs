@@ -55,34 +55,37 @@ export function conversationScope(req, alias = "c") {
 }
 
 export function createAtendimentoService(db, wa, { ai = null } = {}) {
-  db.raw.exec(`
-    CREATE TABLE IF NOT EXISTS wa_departments (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      color TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS wa_department_members (
-      department_id TEXT NOT NULL REFERENCES wa_departments(id) ON DELETE CASCADE,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      PRIMARY KEY (department_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS wa_agent_status (
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      available INTEGER NOT NULL DEFAULT 1,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (clinic_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS wa_team_settings (
-      clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
-      settings_json TEXT NOT NULL DEFAULT '{}',
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_wa_contacts_assigned ON wa_contacts (clinic_id, conv_status, assigned_user_id);
-  `);
+  if (db.dialect === "sqlite") {
+    // M2-T7: remover ramo sqlite (Postgres: o schema vem das migracoes)
+    db.raw.exec(`
+      CREATE TABLE IF NOT EXISTS wa_departments (
+        id TEXT PRIMARY KEY,
+        clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wa_department_members (
+        department_id TEXT NOT NULL REFERENCES wa_departments(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (department_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS wa_agent_status (
+        clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        available INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (clinic_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS wa_team_settings (
+        clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_wa_contacts_assigned ON wa_contacts (clinic_id, conv_status, assigned_user_id);
+    `);
+  }
 
   /** contactId -> Map(userId -> { name, at }) : quem esta com a conversa aberta. */
   const viewers = new Map();

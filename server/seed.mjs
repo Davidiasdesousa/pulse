@@ -330,7 +330,11 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       )
     `;
 
-    for (const c of clinics) {
+    // created_at distinto por clinica (1 ms, na ordem da lista): "ORDER BY created_at" nao
+    // depende da ordem fisica das linhas para desempatar (o SQLite devolve na ordem de
+    // insercao; o Postgres nao garante ordem nenhuma no empate).
+    const criadaEm = (i) => new Date(now.getTime() - (clinics.length - i)).toISOString();
+    for (const [i, c] of clinics.entries()) {
       await tx.run(insertClinic, [
         c.id, c.slug, c.name, c.specialty, c.tagline, c.hero_headline, c.hero_subheadline,
         c.palette, c.primary_color, c.phone, c.whatsapp, c.email, c.address, c.city, c.state,
@@ -338,7 +342,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         c.pix_merchant_name, c.pix_merchant_city, c.deposit_policy, c.deposit_required,
         c.avg_ticket_cents, c.opening_hours_json, c.opening_hours_label, c.hero_image,
         c.gallery_json, c.testimonials_json, c.faqs_json, c.tv_notice, c.is_demo,
-        nowIso, nowIso
+        criadaEm(i), nowIso
 ]);
     }
 
@@ -1739,6 +1743,20 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       nowIso
 ]);
 
+    if (tx.dialect === "postgres") {
+      // No SQLite as colunas `exemplo`/`onboarding_done_at` nascem depois do seed, e o
+      // ensurePrimeiroAcessoSchema marca as clinicas que ja existiam (exemplo e "primeiro
+      // acesso feito"). No Postgres as colunas vem da migracao: o seed faz o mesmo aqui.
+      // M2-T7: quando o SQLite sair, isto fica so (sem o if).
+      const ids = clinics.map((c) => c.id);
+      await tx.run(
+        `UPDATE clinics SET exemplo = CASE WHEN id IN ('cli_helena', 'cli_odontoprime') THEN 1 ELSE exemplo END,
+           onboarding_done_at = COALESCE(onboarding_done_at, created_at)
+         WHERE id IN (${ids.map(() => "?").join(", ")})`,
+        ids,
+      );
+    }
+
     return {
       seeded: true,
       counts: {
@@ -1758,7 +1776,16 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
 const isDirectRun = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isDirectRun) {
   const force = process.argv.includes("--force");
-  const db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+  let db;
+  if (process.env.DATABASE_URL) {
+    const { createPgDb } = await import("./data/pg.mjs");
+    const { migrate } = await import("./migrate.mjs");
+    db = createPgDb(process.env.DATABASE_URL, { max: 2 });
+    await migrate(db);
+  } else {
+    // M2-T7: remover ramo sqlite
+    db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+  }
   try {
     const result = await seedDatabase(db, { force });
     console.log(JSON.stringify(result, null, 2));

@@ -102,7 +102,7 @@ async function backfill(db, clinicId, patientId) {
 }
 
 export function createProblemasRouter(db) {
-  ensureProblemSchema(db.raw);
+  if (db.dialect === "sqlite") ensureProblemSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
 
   const whoIs = async (req) => (await db.one("SELECT name FROM users WHERE id = ?", [req.user?.id]))?.name || "Equipe";

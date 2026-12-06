@@ -9,6 +9,8 @@ import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, crea
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
 import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
 import { wrapSqlite } from "./data/db.mjs";
+import { createPgDb } from "./data/pg.mjs";
+import { migrate } from "./migrate.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
 import { createGrowthAdminRouter, createPublicApiV1Router } from "./routes-growth.mjs";
 import { createPublicRouter } from "./routes-public.mjs";
@@ -36,9 +38,38 @@ const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
 const CLINICA_ASSETS_DIR = path.join(PUBLIC_DIR, "clinica");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
 
+/** Numero inteiro positivo de uma env, ou o padrao. */
+function envInt(name, padrao) {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : padrao;
+}
+
+/**
+ * Pool do Postgres do app. Padroes de producao (D20): 10 conexoes por processo, 10 s de espera
+ * por conexao livre, conexao ociosa fecha em 30 s e tx parada ha 60 s e derrubada pelo banco.
+ */
+export function pgPoolOptions(log = console) {
+  return {
+    max: envInt("PULSO_PG_POOL_MAX", 10),
+    connectionTimeoutMillis: envInt("PULSO_PG_CONNECTION_TIMEOUT_MS", 10_000),
+    idleTimeoutMillis: envInt("PULSO_PG_IDLE_TIMEOUT_MS", 30_000),
+    idle_in_transaction_session_timeout: envInt("PULSO_PG_IDLE_IN_TX_TIMEOUT_MS", 60_000),
+    onIdleError: (err) => log.error?.(`[pg] conexao ociosa do pool caiu: ${err?.message || err}`),
+  };
+}
+
+/**
+ * Banco do app, por ordem: `db` pronto; `databaseUrl` explicito; `dbPath` explicito (SQLite);
+ * `DATABASE_URL` do ambiente (Postgres); `PULSO_DB_PATH`/arquivo padrao (SQLite).
+ * Um `dbPath` explicito vence o `DATABASE_URL` do ambiente: testes e scripts que pedem um
+ * arquivo SQLite nunca caem no banco de verdade por causa da env. `databaseUrl: ""` desliga
+ * o Postgres. Com Postgres o schema vem das migracoes (`migrate` no boot; a M2-T7 restringe
+ * a dev) e nenhuma `ensure*`/PRAGMA roda.
+ */
 export async function createApp({
   db: providedDb = null,
-  dbPath = process.env.PULSO_DB_PATH,
+  databaseUrl = undefined,
+  dbPath = undefined,
   susDbPath = process.env.PULSO_SUS_DB_PATH,
   datasusDir = process.env.PULSO_DATASUS_DIR,
   autoSeed = true,
@@ -48,20 +79,39 @@ export async function createApp({
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
-  // Todos os routers recebem o Db embrulhado (getDb() ja devolve embrulhado; db cru e embrulhado aqui).
-  const baseDb = providedDb || (dbPath ? openDatabase(dbPath) : getDb());
-  const db = typeof baseDb.one === "function" ? baseDb : wrapSqlite(baseDb);
+  const log = silent ? {} : console;
+  const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
+  let db;
+  if (providedDb) {
+    // Todos os routers recebem o Db embrulhado (db cru e embrulhado aqui).
+    db = typeof providedDb.one === "function" ? providedDb : wrapSqlite(providedDb);
+  } else if (url) {
+    db = createPgDb(url, pgPoolOptions(log));
+    try {
+      await migrate(db);
+    } catch (e) {
+      await db.close().catch(() => {});
+      throw e;
+    }
+  } else {
+    // getDb() ja devolve embrulhado. M2-T7: remover ramo sqlite
+    const caminho = dbPath || process.env.PULSO_DB_PATH;
+    db = caminho ? wrapSqlite(openDatabase(caminho)) : getDb();
+  }
+  const sqlite = db.dialect === "sqlite"; // M2-T7: remover ramo sqlite (DDL de boot)
   if (autoSeed) {
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
     await seedDatabase(db, { withDemoUser: isDemoEnabled() });
   }
   await backfillClinicMembers(db);
-  ensurePrimeiroAcessoSchema(db.raw);
-  ensureMidiaSchema(db.raw);
-  ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
-  await hardenInstallation(db, { log: silent ? {} : console });
-  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log: silent ? {} : console });
-  const ai = createAiService(db, wa, { log: silent ? {} : console });
+  if (sqlite) {
+    ensurePrimeiroAcessoSchema(db.raw);
+    ensureMidiaSchema(db.raw);
+    ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
+  }
+  await hardenInstallation(db, { log });
+  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
+  const ai = createAiService(db, wa, { log });
   const team = createAtendimentoService(db, wa, { ai });
 
   const app = express();

@@ -4,22 +4,27 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
+import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-unit-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
 
 let server;
 let db;
+let banco = null;
 
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db?.close?.(); } catch {}
+  if (banco) await banco.apagar();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 test("createApp sobe e /api/health responde ok", async () => {
+  // Com Postgres: banco vazio, o boot roda as migracoes (caminho do `npm start` com DATABASE_URL).
+  if (PG_TEST_URL) banco = await criarBancoDeTeste();
   const created = await createApp({
-    dbPath: path.join(tmpDir, "unit.sqlite"),
+    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "unit.sqlite") }),
     silent: true,
     whatsappDir: tmpDir,
     examesDir: path.join(tmpDir, "exames"),

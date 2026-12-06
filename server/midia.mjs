@@ -51,7 +51,7 @@ export function createMidiaStatic(midiaDir) {
 }
 
 export function createMidiaRouter(db, { midiaDir }) {
-  ensureMidiaSchema(db.raw);
+  if (db.dialect === "sqlite") ensureMidiaSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(express.json({ limit: "8mb" }));
   router.use(createRequireAuth(db));

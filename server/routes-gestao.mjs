@@ -506,7 +506,7 @@ async function createInstallments(db, clinic, c) {
 }
 
 export function createGestaoRouter(db) {
-  ensureGestaoSchema(db.raw);
+  if (db.dialect === "sqlite") ensureGestaoSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));

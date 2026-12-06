@@ -124,7 +124,8 @@ const tiposDoPool = {
  *
  * Conexao: um client quebrado durante a tx nao derruba o processo (ha listener de erro
  * enquanto ele esta emprestado); se o ROLLBACK falhar, o client e descartado
- * (`release(err)`). Erros de clients ociosos do pool sao ignorados (o pool ja os descarta).
+ * (`release(err)`). Erros de clients ociosos do pool vao para `opts.onIdleError` (o app liga
+ * ao logger); sem ele sao ignorados (o pool ja descarta o client).
  *
  * Pool e contexto perdido: uma operacao do `db` externo sem tx viva no contexto (contexto
  * assincrono perdido, ou vinda de outra requisicao) vai para OUTRA conexao do pool. Uma tx
@@ -138,7 +139,12 @@ const tiposDoPool = {
  * parametros); `script` usa o simples (varios comandos, sem parametros).
  *
  * @param {string} url  connection string (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)
- * @param {{max?: number, connectionTimeoutMillis?: number, idleTimeoutMillis?: number}} [opts]
+ * `idle_in_transaction_session_timeout` (ms) vai para a sessao de cada conexao: o Postgres
+ * derruba uma conexao que fica parada no meio de uma tx por mais que isso (rede de seguranca
+ * contra tx esquecida aberta segurando locks).
+ *
+ * @param {{max?: number, connectionTimeoutMillis?: number, idleTimeoutMillis?: number,
+ *   idle_in_transaction_session_timeout?: number, onIdleError?: (err: Error) => void}} [opts]
  * @returns {Db}
  */
 export function createPgDb(url, opts = {}) {
@@ -146,10 +152,16 @@ export function createPgDb(url, opts = {}) {
   const config = { connectionString: url, max: opts.max ?? 10, types: tiposDoPool };
   if (opts.connectionTimeoutMillis !== undefined) config.connectionTimeoutMillis = opts.connectionTimeoutMillis;
   if (opts.idleTimeoutMillis !== undefined) config.idleTimeoutMillis = opts.idleTimeoutMillis;
+  if (opts.idle_in_transaction_session_timeout !== undefined) {
+    config.idle_in_transaction_session_timeout = opts.idle_in_transaction_session_timeout;
+  }
   const pool = new pg.Pool(config);
   // Client ocioso que cai (ex.: Postgres reiniciou) emite "error" no pool; sem listener o
   // processo cairia. O pool ja remove o client; a proxima consulta abre outro.
-  pool.on("error", () => {});
+  const onIdleError = typeof opts.onIdleError === "function" ? opts.onIdleError : () => {};
+  pool.on("error", (err) => {
+    try { onIdleError(err); } catch { /* o log nunca derruba o processo */ }
+  });
   const als = new AsyncLocalStorage();
 
   /** Protocolo estendido sempre: um comando so por chamada, mesmo sem parametros. */

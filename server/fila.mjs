@@ -295,7 +295,7 @@ export function ensureFilaTables(raw) {
 }
 
 export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai = null }) {
-  ensureFilaTables(db.raw);
+  if (db.dialect === "sqlite") ensureFilaTables(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(requireAuth, activeClinic);
 

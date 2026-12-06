@@ -139,37 +139,40 @@ function allowPrivateAiUrl() {
 }
 
 export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
-  db.raw.exec(`
-    CREATE TABLE IF NOT EXISTS clinic_ai (
-      clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
-      config_enc TEXT NOT NULL DEFAULT '',
-      settings_json TEXT NOT NULL DEFAULT '{}',
-      updated_at TEXT NOT NULL
-    )
-  `);
+  if (db.dialect === "sqlite") {
+    // M2-T7: remover ramo sqlite (Postgres: o schema vem das migracoes)
+    db.raw.exec(`
+      CREATE TABLE IF NOT EXISTS clinic_ai (
+        clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
+        config_enc TEXT NOT NULL DEFAULT '',
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      )
+    `);
 
-  // Agentes de IA: cada um com nome, instruções e setor. Entram na distribuição como um atendente.
-  db.raw.exec(`
-    CREATE TABLE IF NOT EXISTS wa_ai_agents (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      instructions TEXT NOT NULL DEFAULT '',
-      department_id TEXT DEFAULT NULL,
-      active INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
-    )
-  `);
-  ensureIaUsageTable(db.raw);
-  try {
-    db.raw.prepare("SELECT model FROM wa_ai_agents LIMIT 1").get();
-  } catch {
-    db.raw.exec("ALTER TABLE wa_ai_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''");
-  }
-  try {
-    db.raw.prepare("SELECT assigned_agent_id FROM wa_contacts LIMIT 1").get();
-  } catch {
-    db.raw.exec("ALTER TABLE wa_contacts ADD COLUMN assigned_agent_id TEXT DEFAULT NULL");
+    // Agentes de IA: cada um com nome, instruções e setor. Entram na distribuição como um atendente.
+    db.raw.exec(`
+      CREATE TABLE IF NOT EXISTS wa_ai_agents (
+        id TEXT PRIMARY KEY,
+        clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        instructions TEXT NOT NULL DEFAULT '',
+        department_id TEXT DEFAULT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      )
+    `);
+    ensureIaUsageTable(db.raw);
+    try {
+      db.raw.prepare("SELECT model FROM wa_ai_agents LIMIT 1").get();
+    } catch {
+      db.raw.exec("ALTER TABLE wa_ai_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+    }
+    try {
+      db.raw.prepare("SELECT assigned_agent_id FROM wa_contacts LIMIT 1").get();
+    } catch {
+      db.raw.exec("ALTER TABLE wa_contacts ADD COLUMN assigned_agent_id TEXT DEFAULT NULL");
+    }
   }
 
   /** Ponte com o multiatendimento (atendimento.mjs liga isto): passar para a equipe e trocar de setor. */

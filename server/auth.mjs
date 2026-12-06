@@ -612,7 +612,7 @@ async function ensureDemoMember(db, key) {
 }
 
 export async function hardenInstallation(db, { log = console } = {}) {
-  ensureOrigemTabela(db.raw);
+  if (db.dialect === "sqlite") ensureOrigemTabela(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   if (!isDemoEnabled()) {
     // Equipe da demo fora do ar quando a demo está desligada.
     for (const p of Object.values(DEMO_TEAM)) {
