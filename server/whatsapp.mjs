@@ -1059,8 +1059,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * Job `wa.send`: espera o intervalo desde o ultimo envio da instancia (o grupo garante um envio
    * por instancia por vez, entre workers), envia pela Evolution (fora de tx) e marca a mensagem.
    * Revisao do M5a (I-3):
-   *  - instancia que nao esta aberta: "nao enviada" na hora (a Evolution seguraria a requisicao
-   *    por mais de 60 s e o grupo da instancia ficaria parado);
+   *  - instancia fechada: "nao enviada" na hora (a Evolution seguraria a requisicao por mais de
+   *    60 s e o grupo da instancia ficaria parado); reconectando: volta para a fila (M-4 da M5b);
    *  - prazo estourado (EVOLUTION_TIMEOUT): a Evolution pode ter aceitado. Nao retenta (duplicaria):
    *    a mensagem fica `uncertain` com o aviso, e o eco `fromMe` (I-2) grava o wa_id e a marca
    *    como enviada se ela saiu;
@@ -1080,6 +1080,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const conn = await getConnection(clinicId);
     if (!contact) return await falhar("Conversa não encontrada.");
     if (!evolution || conn.provider !== MANAGED) return await falhar("WhatsApp gerenciado desligado nesta clínica.");
+    // Revisao da M5b (M-4): fechada (ou nunca aberta) falha na hora; reconectando (`connecting`,
+    // queda curta) volta para a fila e tenta de novo, e so a ultima tentativa marca "nao enviada".
+    if (conn.managed_state === "connecting") {
+      if (ultima) return await falhar("Não enviada: WhatsApp desconectado. Leia o QR em Conexões.");
+      throw Object.assign(new Error("instancia reconectando; a fila tenta de novo"), { code: "WA_MANAGED_CONNECTING" });
+    }
     if (conn.managed_state !== "open") return await falhar("Não enviada: WhatsApp desconectado. Leia o QR em Conexões.");
     const espera = await db.one(`SELECT managed_last_send_at AS ultimo, ${AGORA_MS} AS agora FROM wa_connections WHERE clinic_id = ?`, [clinicId]);
     const falta = Number(espera?.ultimo || 0) + intervaloEnvioMs - Number(espera?.agora || 0);

@@ -578,3 +578,21 @@ test("revisão da M5b, M-2: eco que confirma antes da resposta do sendText dispa
   await drenar();
   assert.ok(enviadas.includes(inc.id));
 });
+
+test("revisão da M5b, M-4: instância reconectando volta para a fila; só fechada falha na hora", async () => {
+  const contato = await conversaAberta();
+  await app.db.run("UPDATE wa_connections SET managed_state = 'connecting' WHERE clinic_id = ?", [CLI]);
+  const antes = evo.chamadas.length;
+  const m = await msgNaFila(contato, "Durante a reconexão");
+  await assert.rejects(app.wa.processarEnvio(CLI, m.id, { ultima: false }), (e) => e.code === "WA_MANAGED_CONNECTING");
+  assert.equal((await app.db.one("SELECT status FROM wa_messages WHERE id = ?", [m.id])).status, "queued");
+  // A instância voltou: a próxima tentativa envia.
+  await app.db.run("UPDATE wa_connections SET managed_state = 'open' WHERE clinic_id = ?", [CLI]);
+  assert.equal((await app.wa.processarEnvio(CLI, m.id, { ultima: false })).enviada, true);
+  // Reconectando até a última tentativa: aí sim "não enviada".
+  await app.db.run("UPDATE wa_connections SET managed_state = 'connecting' WHERE clinic_id = ?", [CLI]);
+  const m2 = await msgNaFila(contato, "Não voltou");
+  assert.equal((await app.wa.processarEnvio(CLI, m2.id, { ultima: true })).falhou, true);
+  assert.equal(evo.chamadas.slice(antes).filter((c) => c.path.startsWith("/message/") && c.body?.text === "Não voltou").length, 0);
+  await app.db.run("UPDATE wa_connections SET managed_state = 'open' WHERE clinic_id = ?", [CLI]);
+});
