@@ -65,6 +65,17 @@ SELECT status, count(*) FROM wa_messages WHERE created_at::timestamptz > now() -
 - O intervalo entre envios da mesma instância é `PULSO_WA_SEND_INTERVAL_MS` (padrão 1000 ms). Uma clínica com disparo grande enfileira e espera: é normal.
 - Mensagem `queued` sem job vivo vira "não enviada" na limpeza de hora em hora.
 
+## 4b. Instância de conta apagada ainda na Evolution
+
+O purge da conta (offboarding) tira a instância `pulso_<clinicId>` de cada clínica apagada. A que não sai na hora (Evolution fora, rede, worker sem `PULSO_EVOLUTION_URL`) vira o job `wa.instance.del` (payload `{ instance }`, 9 tentativas em ~6 h). Para ver as que esgotaram:
+
+```sql
+SELECT data->>'instance' AS instancia, output, completed_on FROM pgboss.job
+ WHERE name = 'wa.instance.del' AND state = 'failed' ORDER BY completed_on DESC;
+```
+
+Com a Evolution de volta, reenfileire pela [fila acumulada](fila-acumulada.md#5-reprocessar-e-cancelar) (fila `wa.instance.del`), ou apague à mão: `curl -X DELETE -H "apikey: $PULSO_EVOLUTION_API_KEY" "$PULSO_EVOLUTION_URL/instance/delete/<instancia>"`.
+
 ## 5. Depois
 
 - Anote o incidente ([runbook de incidente](incidente.md)): começo, fim, clínicas afetadas e a causa.

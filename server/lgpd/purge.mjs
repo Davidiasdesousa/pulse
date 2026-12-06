@@ -31,12 +31,18 @@
 // Revisao M11 (filas):
 //   menor 4  na tx do passo 5 saem do `pgboss.job` os jobs com `data->>'clinicId'` das clinicas
 //        apagadas, em todas as filas (inclusive `*.dead` e os concluidos): o payload do
-//        `wa.inbound`, `webhook.deliver`, `ai.reply` e `wa.send` tem telefone, nome e texto.
+//        `wa.inbound`, `webhook.deliver`, `ai.reply` e `wa.send` tem telefone, nome e texto;
+//   menor 5  a instancia `pulso_<clinica>` da Evolution (provedor gerenciado ou com o token do
+//        gerenciado ainda gravado, ex.: `sairDoGerenciado` que falhou) que nao sai no passo 4
+//        (rede, Evolution fora, worker sem PULSO_EVOLUTION_URL) vira o job `wa.instance.del`, com
+//        retentativa; o payload e so o nome.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { diasAtePurge } from "../billing/crons.mjs";
 import { QUEUES } from "../jobs/boss.mjs";
+import { chaveWaInstanceDel, removerInstancia } from "../jobs/handlers/wa-instance-del.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
 import { prefixoDaClinica } from "../storage/index.mjs";
+import { nomeDaInstancia } from "../wa/evolution-client.mjs";
 import {
   ERRO_GRANDE_DEMAIS,
   EXPORTACAO_EM_CURSO_MS,
@@ -144,6 +150,43 @@ function bloqueio(conta, { agora, env, cancelledAt }) {
 
 const auditar = (db, action, conta, motivo, meta) =>
   auditarPlataforma(db, null, { action, targetType: "account", targetId: conta?.id || "", reason: motivo, meta, adminUserId: null });
+
+/**
+ * Revisao M11 (filas, menor 5): tira da Evolution a instancia de cada clinica gerenciada (ou que
+ * ainda tem o token do gerenciado). A que nao sai agora vai para a fila `wa.instance.del` (com
+ * retentativa). Devolve quantas ficaram para a fila (ou so no log, sem fila).
+ * @param {import("../data/types.mjs").Db} db
+ * @param {{ wa?: any, enfileirar?: any, log?: any }} deps
+ * @param {string[]} ids
+ */
+async function tirarInstancias(db, { wa, enfileirar, log }, ids) {
+  if (!ids.length) return 0;
+  const gerenciadas = await db.all(
+    `SELECT clinic_id FROM wa_connections WHERE (provider = 'evolution_managed' OR managed_token_hash IS NOT NULL) AND clinic_id IN (${marcas(ids.length)}) ORDER BY clinic_id`,
+    ids,
+  );
+  let pendentes = 0;
+  for (const g of gerenciadas) {
+    const nome = nomeDaInstancia(g.clinic_id);
+    if (wa?.evolution) {
+      try {
+        await removerInstancia(wa.evolution, nome);
+        continue;
+      } catch (e) {
+        log.error?.(`[purge] instancia ${nome} nao saiu da Evolution agora: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    pendentes += 1;
+    if (!enfileirar) {
+      log.error?.(`[purge] instancia ${nome} ficou na Evolution (sem fila para tentar de novo): apague pelo runbook do Evolution travado`);
+      continue;
+    }
+    await enfileirar(QUEUES.WA_INSTANCE_DEL, { instance: nome }, { singletonKey: chaveWaInstanceDel(nome) }).catch((e) =>
+      log.error?.(`[purge] wa.instance.del de ${nome} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`),
+    );
+  }
+  return pendentes;
+}
 
 async function apagarStorage(storage, ids, log) {
   let n = 0;
@@ -281,12 +324,7 @@ export async function purgarConta(db, deps, data) {
   const ids = relatorio.clinicas.map((c) => c.id);
 
   // 4. Fora de tx: WhatsApp gerenciado e storage.
-  if (wa?.disconnectManaged && ids.length) {
-    const gerenciadas = await db.all(`SELECT clinic_id FROM wa_connections WHERE provider = 'evolution_managed' AND clinic_id IN (${marcas(ids.length)})`, ids);
-    for (const g of gerenciadas) {
-      await wa.disconnectManaged(g.clinic_id, { wipe: true }).catch((e) => log.error?.(`[purge] whatsapp de ${g.clinic_id}: ${/** @type {any} */ (e)?.message || e}`));
-    }
-  }
+  const instanciasPendentes = await tirarInstancias(db, { wa, enfileirar, log }, ids);
   let objetos = await apagarStorage(storage, ids, log);
 
   // 5. Banco, numa tx.
@@ -321,7 +359,7 @@ export async function purgarConta(db, deps, data) {
   // 6. Pacote gravado entre o passo 4 e o 5 (exportacao que estava rodando): sai tambem.
   objetos += await apagarStorage(storage, ids, log);
   log.info?.(`[purge] conta ${conta.id} apagada: ${JSON.stringify(apagado.n)}, ${objetos} objetos`);
-  return { purgada: true, apagado: { ...apagado.n, objetos }, relatorio };
+  return { purgada: true, apagado: { ...apagado.n, objetos, instanciasPendentes }, relatorio };
 }
 
 /**

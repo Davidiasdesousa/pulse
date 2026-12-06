@@ -38,6 +38,8 @@ export const QUEUES = Object.freeze({
   DOMAINS_SYNC: "domains.sync",
   // M10-T2: segredos de clinica do formato antigo (chave mestra) para a chave da clinica (HKDF).
   SECRETS_REENCRYPT: "secrets.reencrypt",
+  // Revisao M11 (filas, menor 5): instancia da Evolution que nao saiu no purge da conta.
+  WA_INSTANCE_DEL: "wa.instance.del",
 });
 
 /**
@@ -100,6 +102,8 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
   // Idempotente (so mexe no que ainda esta no formato antigo): 2 retentativas; o cron diario cobre o resto.
   [QUEUES.SECRETS_REENCRYPT]: { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
+  // Evolution fora: 9 tentativas (1 min, 2 min ... ate 1 h, ~6 h no total). Payload e so o nome.
+  [QUEUES.WA_INSTANCE_DEL]: { retryLimit: 8, retryDelay: 60, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },
 });
 
 /**
@@ -120,6 +124,8 @@ const QUEUE_POLICY = Object.freeze({
   // no maximo uma esperando; o job pega todos os pedidos pendentes da conta. A politica so vale em
   // fila nova (o pg-boss nao troca a politica de fila existente).
   [QUEUES.TENANT_EXPORT]: "stately",
+  // Um job por instancia (singletonKey `wa-instance-del:<nome>`) na fila ou rodando.
+  [QUEUES.WA_INSTANCE_DEL]: "exclusive",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
