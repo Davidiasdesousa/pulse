@@ -96,6 +96,25 @@ test("raiz: site da plataforma; API so /api/public/site; painel vai para o app e
   assert.equal(r.headers.get("location"), "http://clinica-a.localhost:4320/");
 });
 
+test("site da plataforma (M8-T6): so planos publicos e ativos, na ordem, sem dados internos", async () => {
+  const agora = new Date().toISOString();
+  await A.db.run(
+    `INSERT INTO plans (id, code, name, description, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at) VALUES
+       ('pl_privado', 'privado', 'Privado', '', 100, 'month', '["site"]', '{}', 1, 0, 0, ?, ?),
+       ('pl_inativo', 'inativo', 'Inativo', '', 100, 'month', '["site"]', '{}', 0, 1, 0, ?, ?)`,
+    [agora, agora, agora, agora],
+  );
+  const site = await ir(RAIZ, "/api/public/site");
+  const ids = site.json.plans.map((p) => p.id);
+  assert.ok(ids.length >= 1);
+  assert.ok(!ids.includes("pl_privado") && !ids.includes("pl_inativo"), ids.join(","));
+  const esperados = (await A.db.all("SELECT id FROM plans WHERE public = 1 AND active = 1 ORDER BY sort_order, price_cents, id")).map((r) => r.id);
+  assert.deepEqual(ids, esperados);
+  const p = site.json.plans[0];
+  assert.deepEqual(Object.keys(p).sort(), ["billingInterval", "description", "features", "id", "limits", "name", "priceCents"]);
+  assert.ok(Array.isArray(p.features));
+});
+
 test("htmlDaPlataforma: titulo da Bio Leitura e a marca pulso-host=root para a SPA", () => {
   const html = htmlDaPlataforma('<head><title>Pulso</title><meta name="description" content="x" /></head>');
   assert.match(html, /<title>Bio Leitura/);

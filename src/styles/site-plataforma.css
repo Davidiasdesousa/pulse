@@ -1,0 +1,184 @@
+/* Site da plataforma na raiz do dominio (M8-T6). */
+
+.sp-pagina {
+  min-height: 100vh;
+  background-color: var(--fundo);
+  color: var(--tinta-1);
+  font-family: var(--fonte-texto);
+}
+
+.sp-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--sp-4) var(--sp-6);
+}
+
+.sp-marca {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--tinta-1);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.sp-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.sp-nav a {
+  color: var(--tinta-2);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+}
+
+.sp-botao,
+.sp-nav a.sp-botao {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--raio-pilula);
+  background-color: var(--acao);
+  color: var(--acao-texto);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sp-botao:hover {
+  background-color: var(--acao-hover);
+}
+
+.sp-botao-grande {
+  padding: var(--sp-3) var(--sp-6);
+  font-size: var(--fs-md);
+}
+
+.sp-heroi,
+.sp-destaques,
+.sp-planos,
+.sp-legal,
+.sp-rodape {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--sp-8) var(--sp-6);
+}
+
+.sp-heroi h1 {
+  font-family: var(--fonte-titulo);
+  font-size: var(--fs-4xl);
+  line-height: 1.1;
+  max-width: 18ch;
+  margin: 0 0 var(--sp-4);
+}
+
+.sp-heroi p {
+  color: var(--tinta-2);
+  font-size: var(--fs-lg);
+  max-width: 56ch;
+  margin: 0 0 var(--sp-6);
+}
+
+.sp-destaques,
+.sp-grade {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--sp-4);
+}
+
+.sp-card {
+  padding: var(--sp-5);
+  border: 1px solid var(--linha);
+  border-radius: var(--raio-card);
+  background-color: var(--superficie);
+  box-shadow: var(--sombra-sm);
+}
+
+.sp-card h2,
+.sp-card h3 {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-lg);
+}
+
+.sp-card p {
+  margin: 0;
+  color: var(--tinta-2);
+}
+
+.sp-planos > h2,
+.sp-legal h2 {
+  font-family: var(--fonte-titulo);
+  font-size: var(--fs-2xl);
+  margin: 0 0 var(--sp-4);
+}
+
+.sp-plano {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.sp-preco {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  color: var(--tinta-1);
+}
+
+.sp-plano ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+  flex: 1;
+}
+
+.sp-plano li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.sp-plano li svg {
+  color: var(--ok);
+}
+
+.sp-limite {
+  color: var(--tinta-3);
+}
+
+.sp-aviso {
+  color: var(--tinta-2);
+}
+
+.sp-legal p {
+  color: var(--tinta-2);
+}
+
+.sp-rodape {
+  display: flex;
+  gap: var(--sp-4);
+  border-top: 1px solid var(--linha);
+  color: var(--tinta-3);
+  font-size: var(--fs-sm);
+}
+
+.sp-rodape a {
+  color: var(--tinta-2);
+}
+
+@media (max-width: 640px) {
+  .sp-heroi h1 {
+    font-size: var(--fs-3xl);
+  }
+  .sp-nav a:not(.sp-botao) {
+    display: none;
+  }
+}

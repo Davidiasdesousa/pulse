@@ -10,6 +10,7 @@ import {
   type OverviewResponse,
 } from "./lib/api";
 import { navigate, useRoute } from "./lib/router";
+import { ehSiteDaPlataforma } from "./lib/host-da-pagina"; // [trilha B] M8-T6
 import { SPACES, accessesOf, professionalIdOf, readSpace, saveSpace, sectionAllowed, type Access } from "./lib/spaces";
 import { AdminShell, type AdminShellBadges } from "./components/AdminShell";
 import { AuthGate } from "./components/AuthGate";
@@ -27,6 +28,7 @@ import { SuporteEncerrado } from "./components/SuporteEncerrado"; // [trilha B] 
 import { FaixaCobranca } from "./components/FaixaCobranca"; // [trilha B] M7-T8
 const MinhaConta = lazy(() => import("./pages/MinhaConta").then((m) => ({ default: m.MinhaConta }))); // [trilha B] M6-T10
 const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
+const SitePlataforma = lazy(() => import("./pages/SitePlataforma").then((m) => ({ default: m.SitePlataforma }))); // [trilha B] M8-T6
 
 const ConfirmPage = lazy(() =>
   import("./pages/ConfirmPage").then((m) => ({ default: m.ConfirmPage })),
@@ -296,6 +298,14 @@ export const App: React.FC = () => {
     return (
       <Suspense fallback={<ModuleFallback />}>
         <SuperadminApp theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
+  // [trilha B] M8-T6: na raiz do dominio (marca pulso-host=root no HTML), o site da plataforma.
+  if (route.kind === "landing" && ehSiteDaPlataforma()) {
+    return (
+      <Suspense fallback={<ModuleFallback />}>
+        <SitePlataforma />
       </Suspense>
     );
   }
