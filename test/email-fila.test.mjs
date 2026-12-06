@@ -127,6 +127,9 @@ test("e-mail pending órfão (processo caiu entre o INSERT e o enqueue): o house
     for (let i = 0; i < 200 && (await banco.db.one("SELECT status FROM email_outbox WHERE id = 'eml_orfao'")).status !== "sent"; i += 1) await new Promise((ok) => setTimeout(ok, 50));
     assert.deepEqual(transporte.enviados.map((m) => m.to), ["orfao@exemplo.com"]);
     assert.equal((await banco.db.one("SELECT status FROM email_outbox WHERE id = 'eml_orfao'")).status, "sent");
+    // O status vira `sent` dentro do handler, antes de o pg-boss fechar o job: espera o job acabar.
+    const jobVivo = () => banco.db.one("SELECT 1 AS x FROM pgboss.job WHERE name = ? AND data->>'id' = 'eml_orfao' AND state IN ('created', 'retry', 'active')", [QUEUES.EMAIL_SEND]);
+    for (let i = 0; i < 200 && (await jobVivo()); i += 1) await new Promise((ok) => setTimeout(ok, 50));
     // Segunda limpeza: o órfão já saiu; os outros continuam como estavam.
     assert.equal((await hk()).emails_reenfileirados, 0);
     const vivos = await banco.db.all("SELECT data->>'id' AS id FROM pgboss.job WHERE name = ? AND state IN ('created', 'retry', 'active') ORDER BY 1", [QUEUES.EMAIL_SEND]);
