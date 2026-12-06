@@ -235,6 +235,25 @@ test("revisão do M4, M1: cada upload agenda a guarda; ela só apaga objeto que 
   void jobs;
 });
 
+test("revisão do M5a, I-1: a guarda da mídia do WhatsApp não apaga enquanto o wa.inbound não gravou (reagenda)", async () => {
+  const key = "clinics/cli_a/whatsapp/wa_PENDENTE1.jpg";
+  await real.put(key, Buffer.from("jpg"));
+  // wa.inbound ainda na fila (em retentativa, por exemplo): a mensagem com a mídia não foi gravada.
+  const msg = { phone: "5511988887777", text: "📷 Imagem", waId: "PENDENTE1", meta: { media: { kind: "image", file: "wa_PENDENTE1.jpg", mimetype: "image/jpeg" } } };
+  const idJob = await jobs.enqueue("wa.inbound", { clinicId: "cli_a", messages: [msg] }, { startAfter: 3600 });
+  const handler = createStorageDelHandler({ db, storage: real });
+  assert.deepEqual(await handler({ key, seSemUso: true }), { adiado: true });
+  assert.equal(await real.exists(key), true);
+  const nova = await db.all("SELECT start_after FROM pgboss.job WHERE name = 'storage.del' AND data->>'key' = ? AND state = 'created'", [key]);
+  assert.equal(nova.length, 1, "a guarda foi reagendada");
+  // Outra clínica com o mesmo nome de arquivo não segura a chave desta.
+  assert.deepEqual(await handler({ key: "clinics/cli_b/whatsapp/wa_PENDENTE1.jpg", seSemUso: true }), { apagado: true });
+  // O job saiu da fila sem gravar (ex.: foi para a fila de falhas): a guarda seguinte apaga.
+  await db.run("DELETE FROM pgboss.job WHERE id = ?", [idJob]);
+  assert.deepEqual(await handler({ key, seSemUso: true }), { apagado: true });
+  assert.equal(await real.exists(key), false);
+});
+
 test("revisão do M4, M7: download só abre chave com o prefixo da clínica ativa", async () => {
   const id = await novoExame();
   const alheia = "clinics/cli_b/exames/exm_alheio.pdf";

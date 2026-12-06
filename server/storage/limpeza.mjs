@@ -4,7 +4,8 @@
  *  - `apagarOuAgendar`: o `del` depois do commit falhou (storage fora do ar): a fila tenta de novo.
  *  - `guardarUpload`: o objeto subiu ANTES da tx (regra: nada de I/O externo dentro dela); se o
  *    processo cair antes do commit, ninguem apaga. Cada upload agenda um `storage.del` condicional
- *    para daqui a 15 min, que so apaga se nenhuma linha do banco aponta para a chave.
+ *    para daqui a 15 min, que so apaga se nenhuma linha do banco aponta para a chave (midia do
+ *    WhatsApp com `wa.inbound` pendente: reagenda, revisao do M5a I-1).
  * A fila do app vem do vinculo db -> jobs (`jobsDoDb`); sem fila (scripts), so log.
  */
 import { jobsDoDb, QUEUES } from "../jobs/boss.mjs";
