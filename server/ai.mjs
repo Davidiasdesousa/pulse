@@ -887,7 +887,8 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   /** Enfileira `ai.reply`; se a fila falhar, a conversa nao fica sem ninguem: vai para a equipe. */
   async function enfileirarOuEscalar(contactId, data, opts = {}) {
     try {
-      await fila.enqueue(QUEUES.AI_REPLY, data, opts);
+      // Grupo do contato: regra e resposta da mesma conversa saem uma depois da outra, na ordem.
+      await fila.enqueue(QUEUES.AI_REPLY, data, { ...opts, group: { id: contactId } });
     } catch (err) {
       log.error?.("[ia] falha ao agendar a resposta:", err?.message || err);
       await escalar(contactId, "A resposta automática não pôde ser agendada.");

@@ -79,9 +79,13 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.HOUSEKEEPING]: 1,
 });
 
-/** Filas em que um job por grupo (`opts.group.id`) roda por vez. */
+/**
+ * Filas em que um job por grupo (`opts.group.id`) roda por vez, na ordem de envio. `ai.reply`
+ * por contato: a mensagem de regra (boas-vindas) sai antes da resposta da IA da mesma conversa.
+ */
 export const QUEUE_GROUP_CONCURRENCY = Object.freeze({
   [QUEUES.WA_INBOUND]: 1,
+  [QUEUES.AI_REPLY]: 1,
 });
 
 /** Campos de política que valem por job (o resto é opção de envio). */
