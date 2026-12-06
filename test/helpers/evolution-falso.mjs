@@ -19,7 +19,8 @@ export async function criarEvolutionFalsa({ apiKey = API_KEY_FALSA } = {}) {
   /** @type {Array<{ instancia: string, number: string, text?: string, media?: any, t: number }>} */
   const enviados = [];
   // atrasoConnectMs: create/webhook/connect demoram (connects simultâneos, revisão do M5a I-4).
-  const ctl = { falhasDeEnvio: 0, atrasoEnvioMs: 0, atrasoConnectMs: 0, seq: 0 };
+  // falharSetWebhook: o /webhook/set responde 500 (revisão da M5b, I-1).
+  const ctl = { falhasDeEnvio: 0, atrasoEnvioMs: 0, atrasoConnectMs: 0, falharSetWebhook: false, seq: 0 };
 
   const responder = (res, status, json) => {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -62,6 +63,7 @@ export async function criarEvolutionFalsa({ apiKey = API_KEY_FALSA } = {}) {
       }
       if (!i) return naoExiste(res, nome);
       if (rota === "POST /webhook/set") {
+        if (ctl.falharSetWebhook) return responder(res, 500, { status: 500, error: "Internal Server Error", response: { message: "falha simulada" } });
         i.webhook = body?.webhook?.url || null;
         return responder(res, 201, { url: i.webhook, enabled: true, events: body?.webhook?.events || [], webhookByEvents: false, webhookBase64: true });
       }

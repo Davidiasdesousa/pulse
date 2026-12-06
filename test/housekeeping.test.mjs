@@ -114,3 +114,13 @@ test("revisão do M5a, menor 1: mensagem queued há mais de 10 min sem job wa.se
   const st = Object.fromEntries((await app.db.all("SELECT id, status FROM wa_messages WHERE id LIKE 'wam_hk_%'")).map((x) => [x.id, x.status]));
   assert.deepEqual(st, { wam_hk_presa: "failed", wam_hk_nova: "queued", wam_hk_com_job: "queued" });
 });
+
+test("revisão da M5b, I-1: a limpeza arruma os connects do WhatsApp gerenciado interrompidos", async () => {
+  let chamou = 0;
+  const wa = { limparConnectsInterrompidos: async () => ((chamou += 1), 2) };
+  const r = await createHousekeepingHandler({ db: app.db, wa, log: {} })();
+  assert.equal(chamou, 1);
+  assert.equal(r.connects_interrompidos, 2);
+  // Pela fila: o handler registrado recebe o serviço do app.
+  assert.equal(typeof app.wa.limparConnectsInterrompidos, "function");
+});
