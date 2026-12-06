@@ -213,19 +213,26 @@ export async function sincronizarDominios(db, { env = process.env, log = console
   const reverificacao = reverificar ? await reverificarAtivos(db, { resolverTxt, verificarHttp, log, agora }) : undefined;
   const cfg = configTraefik(env);
   if (!cfg) return { gravado: false, dominios: 0, motivo: "sem PULSO_TRAEFIK_DYNAMIC_DIR", ...(reverificacao ? { reverificacao } : {}) };
-  const rows = await db.all("SELECT domain, status FROM clinic_domains WHERE status IN ('active', 'pending') ORDER BY domain");
-  const yaml = renderTraefikDomains(rows, cfg.serviceUrl, cfg);
-  const gravado = await gravarAtomico(cfg.dir, ARQUIVO_TRAEFIK, yaml);
-  const ativos = [...new Set(rows.filter((r) => r.status === "active").map((r) => r.domain))];
+  // Serializado (revisao M8, menor 4): dois syncs ao mesmo tempo (disparo + cron, dois workers)
+  // nao gravam fora de ordem. A leitura do banco vem DEPOIS da trava, entao quem grava por ultimo
+  // grava o estado mais novo. A escrita e local (volume do worker) e curta; nada de rede na tx.
+  const { gravado, ativos } = await db.tx(async (tx) => {
+    await lockResource(tx, "domains-sync", ARQUIVO_TRAEFIK);
+    const rows = await tx.all("SELECT domain, status FROM clinic_domains WHERE status IN ('active', 'pending') ORDER BY domain");
+    const yaml = renderTraefikDomains(rows, cfg.serviceUrl, cfg);
+    const escreveu = await gravarAtomico(cfg.dir, ARQUIVO_TRAEFIK, yaml);
+    const lista = [...new Set(rows.filter((r) => r.status === "active").map((r) => r.domain))];
+    // O arquivo (novo ou igual) tem o router HTTPS desses: ja podem ir para os links.
+    if (lista.length) {
+      const iso = agora().toISOString();
+      await tx.run(
+        `UPDATE clinic_domains SET routed_at = ?, updated_at = ? WHERE status = 'active' AND routed_at IS NULL AND domain IN (${lista.map(() => "?").join(", ")})`,
+        [iso, iso, ...lista],
+      );
+    }
+    return { gravado: escreveu, ativos: lista };
+  });
   if (gravado) log?.info?.(`[dominios] ${ARQUIVO_TRAEFIK} regravado com ${ativos.length} dominio(s) ativo(s)`);
-  // O arquivo (novo ou igual) tem o router HTTPS desses: ja podem ir para os links.
-  if (ativos.length) {
-    const iso = agora().toISOString();
-    await db.run(
-      `UPDATE clinic_domains SET routed_at = ?, updated_at = ? WHERE status = 'active' AND routed_at IS NULL AND domain IN (${ativos.map(() => "?").join(", ")})`,
-      [iso, iso, ...ativos],
-    );
-  }
   return { gravado, dominios: ativos.length, ...(reverificacao ? { reverificacao } : {}) };
 }
 
@@ -251,7 +258,7 @@ export function criarDisparoSync(db, { env = process.env, log = console, enfilei
 
 /**
  * Registro no pg-boss do worker (integracao com a trilha A): fila `domains.sync`, cron a cada
- * 10 minutos e o handler.
+ * 10 minutos (que tambem reverifica os ativos), o handler e um sync no boot.
  * @param {any} boss instancia do pg-boss ja iniciada
  * @param {{db: import("./data/types.mjs").Db, env?: Record<string, string|undefined>, log?: any}} deps
  */
@@ -264,4 +271,7 @@ export async function registerDomainJobs(boss, { db, env = process.env, log = co
     const reverificar = lista.some((j) => !j?.data?.motivo);
     return sincronizarDominios(db, { env, log, reverificar });
   });
+  // Sync no boot do worker (revisao M8, menor 4): o arquivo nasce/volta ao estado do banco logo
+  // que o worker sobe, sem esperar o cron.
+  await boss.send(FILA_DOMINIOS, { motivo: "boot" }, { singletonKey: FILA_DOMINIOS });
 }

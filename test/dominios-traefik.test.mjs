@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ARQUIVO_TRAEFIK, gravarAtomico, nomeDoRouter, registerDomainJobs, renderTraefikDomains, sincronizarDominios } from "../server/dominios-traefik.mjs";
+import { lockResource } from "../server/data/locks.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
 const dirTraefik = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-traefik-"));
@@ -149,11 +150,55 @@ test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a ca
     createQueue: async (f) => chamadas.push(["createQueue", f]),
     schedule: async (f, cron) => chamadas.push(["schedule", f, cron]),
     work: async (f, h) => chamadas.push(["work", f, typeof h]),
+    send: async (f, dados, opts) => chamadas.push(["send", f, dados.motivo, opts.singletonKey]),
   };
   await registerDomainJobs(boss, { db: A.db, log: {} });
   assert.deepEqual(chamadas, [
     ["createQueue", "domains.sync"],
     ["schedule", "domains.sync", "*/10 * * * *"],
     ["work", "domains.sync", "function"],
+    ["send", "domains.sync", "boot", "domains.sync"],
   ]);
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'job.com.br'");
+});
+
+test("sync serializado (revisao M8, menor 4): espera a trava domains-sync e le o banco depois dela", async () => {
+  const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
+  await sincronizarDominios(A.db, { log: {} });
+  let soltar;
+  const segurando = new Promise((r) => (soltar = r));
+  let travou;
+  const travado = new Promise((r) => (travou = r));
+  const outro = A.db.tx(async (tx) => {
+    await lockResource(tx, "domains-sync", ARQUIVO_TRAEFIK);
+    travou();
+    await segurando;
+  });
+  await travado;
+  const sync = sincronizarDominios(A.db, { log: {} });
+  await new Promise((r) => setTimeout(r, 200));
+  // Enquanto a trava esta com o outro, nada foi gravado; o dominio entra no banco nesse meio tempo.
+  const agora = new Date().toISOString();
+  await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('serial.com.br', 'cli_tr', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
+  assert.ok(!fs.readFileSync(arquivo, "utf8").includes("serial.com.br"));
+  soltar();
+  await outro;
+  assert.equal((await sync).dominios, 1);
+  assert.ok(fs.readFileSync(arquivo, "utf8").includes('rule: "Host(`serial.com.br`)"'), "leu o banco depois da trava");
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'serial.com.br'");
+});
+
+test("remover a clinica dispara o sync: os routers dos dominios dela saem (revisao M8, menor 4)", async () => {
+  const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
+  const conta = (await A.db.one("SELECT account_id FROM clinics WHERE id = 'cli_tr'")).account_id;
+  const u = (await A.db.one("SELECT user_id FROM clinic_members WHERE clinic_id = 'cli_tr'")).user_id;
+  await A.criarClinicaComDono("cli_tr2", u, { accountId: conta });
+  const agora = new Date().toISOString();
+  await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('removida.com.br', 'cli_tr2', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
+  await sincronizarDominios(A.db, { log: {} });
+  assert.ok(fs.readFileSync(arquivo, "utf8").includes("removida.com.br"));
+  const r = await A.http("DELETE", "/api/admin/agency/clinics/cli_tr2", { cookie: dona });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  for (let i = 0; i < 100 && fs.readFileSync(arquivo, "utf8").includes("removida.com.br"); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.ok(!fs.readFileSync(arquivo, "utf8").includes("removida.com.br"));
 });
