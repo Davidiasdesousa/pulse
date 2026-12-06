@@ -10,8 +10,9 @@ import {
 import { api, type AdminContextResponse } from "../lib/api";
 import { navigate } from "../lib/router";
 import { FotosDoSite } from "../components/FotosDoSite";
+import { DominiosDoSite } from "../components/DominiosDoSite"; // [trilha B] M8-T2
 
-type StudioTab = "identidade" | "fotos" | "pix" | "servicos" | "equipe" | "faqs";
+type StudioTab = "identidade" | "fotos" | "pix" | "servicos" | "equipe" | "faqs" | "endereco";
 
 interface StudioPayload {
   clinic: Record<string, unknown>;
@@ -186,6 +187,7 @@ export const AdminSiteStudio: React.FC<{
                 ["servicos", "Serviços"],
                 ["equipe", "Equipe"],
                 ["faqs", "FAQs"],
+                ["endereco", "Endereço"],
               ] as Array<[StudioTab, string]>
             ).map(([k, lbl]) => (
               <button
@@ -256,6 +258,8 @@ export const AdminSiteStudio: React.FC<{
               </button>
             </form>
           )}
+
+          {tab === "endereco" && <DominiosDoSite />}
 
           {tab === "fotos" && (
             <FotosDoSite

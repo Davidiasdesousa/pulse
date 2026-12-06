@@ -36,6 +36,8 @@ export const FEATURE_MAP = [
   { re: /^\/api\/admin\/sus(\/|$)/, features: ["sus"] },
   { re: /^\/api\/admin\/agency(\/|$)/, features: ["agencia"], metodos: ["POST", "PUT", "PATCH", "DELETE"] },
   { re: /^\/api\/admin\/(api-keys|webhooks)(\/|$)/, features: ["api"] },
+  // Dominio proprio (M8-T2) e do site: cadastrar e verificar exigem o recurso; ler e remover, nao.
+  { re: /^\/api\/admin\/domains(\/|$)/, features: ["site"], metodos: ["POST"] },
   // API v1: a chave exige `api` e o modulo que a rota usa.
   { re: /^\/api\/v1\/recovery(\/|$)/, features: ["api", "crm"] },
   { re: /^\/api\/v1\/(finance|pix)(\/|$)/, features: ["api", "financeiro"] },

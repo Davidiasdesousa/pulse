@@ -30,6 +30,7 @@ import { createBillingRouter } from "./billing/checkout.mjs"; // [trilha B]
 import { createSitePublicoGuard } from "./billing/site-publico.mjs"; // [trilha B]
 import { validarConfigHosts } from "./hosts.mjs"; // [trilha B]
 import { createHostGate } from "./host-gate.mjs"; // [trilha B]
+import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -90,6 +91,7 @@ export async function createApp({
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
   billingAsaas = null, // [trilha B] M7-T5: fabrica do cliente Asaas (os testes injetam um servidor falso)
+  resolverTxt = undefined, // [trilha B] M8-T2: resolvedor de TXT (os testes injetam um falso)
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
@@ -198,6 +200,8 @@ export async function createApp({
   app.use("/api/admin/billing", createBillingRouter(db, { asaas: billingAsaas, log }));
   // Site publico e agendamento fora do ar com a conta em somente leitura (M7-T8).
   app.use("/api/public", createSitePublicoGuard(db));
+  // Dominio proprio da clinica (M8-T2): cadastro, verificacao por TXT e remocao.
+  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas

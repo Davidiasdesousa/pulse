@@ -188,6 +188,7 @@ const RECURSO_DO_PARAM = {
   depId: "department",
   agentId: "agent",
   file: "mediaFile",
+  domain: "domain",
 };
 /** Parametros que nao sao dado de clinica (tabela global do SUS): so a passada 1 vale. */
 const PARAMS_GLOBAIS = new Set(Object.keys(ALLOWLIST.parametrosGlobais || {}));
@@ -247,6 +248,7 @@ const CORPO_GERAL = {
   names: ["Hemograma"],
 };
 const CORPO_POR_ROTA = {
+  "POST /api/admin/domains": { domain: () => `iso-${unico()}.com.br` },
   "POST /api/admin/fila/:id/finalizar": { tipo: "liberar", cobrar: false },
   "POST /api/admin/appointments/:id/status": { status: "confirmed" },
   "POST /api/admin/patients/:id/stage": { stage: "lead_site" },
@@ -462,6 +464,9 @@ async function montarClinica(lado, ctx) {
   const key = await ok("POST", "/api/admin/api-keys", ctx, { name: `Chave ${marca}` });
   ids.apiKey = key.key?.id || key.apiKeyInfo?.id || (await db.one("SELECT id FROM api_keys WHERE clinic_id = ? LIMIT 1", [ctx.clinicId])).id;
   const apiKey = key.apiKey;
+  // Dominio proprio (M8-T2), pendente: so a clinica dona le, verifica e remove.
+  ids.domain = `dominio-${lado.toLowerCase()}-${rand}.com.br`;
+  await ok("POST", "/api/admin/domains", ctx, { domain: ids.domain });
 
   // Direto no banco: o que nao tem rota de criacao simples (ou que sairia para a rede).
   const agora = new Date().toISOString();
