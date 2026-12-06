@@ -29,6 +29,15 @@ jobs:
         with:
           node-version: 24.x
           cache: npm
+      # Service container do Actions nao aceita "command": max_connections sobe por ALTER SYSTEM
+      # e restart. A suite roda os arquivos em paralelo, cada um com o proprio banco e pool
+      # (o dev usa 400; 200 da folga sobre o pico da suite, que passa do padrao de 100).
+      - name: Postgres com max_connections=200
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U pulso -d pulso -c "ALTER SYSTEM SET max_connections = 200"
+          docker restart ${{ job.services.postgres.id }}
+          for i in $(seq 1 30); do docker exec ${{ job.services.postgres.id }} pg_isready -U pulso -d pulso && break; sleep 1; done
+          test "$(docker exec ${{ job.services.postgres.id }} psql -U pulso -d pulso -tAc 'SHOW max_connections')" = "200"
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
