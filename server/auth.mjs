@@ -917,6 +917,16 @@ function tooMany(res, retryAfterSec, message) {
   });
 }
 
+/**
+ * Revisao M11 (contas menor 4): toda troca de senha (pela pessoa, pela gestao ou pela CLI) gasta
+ * o link de redefinicao ainda pendente: ele foi pedido antes e nao pode trocar a senha nova.
+ * @param {import("./data/types.mjs").Db} h
+ * @param {string} userId
+ */
+export async function invalidarLinksDeRedefinicao(h, userId) {
+  await h.run("UPDATE auth_tokens SET used_at = ? WHERE user_id = ? AND kind = 'reset_password' AND used_at IS NULL", [new Date().toISOString(), userId]);
+}
+
 export const SUPORTE_NEGADO = { error: "Acesso de suporte: encerre o acesso para mexer na sua conta.", code: "SUPPORT_SESSION" };
 
 export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, scope: "demo" }) } = {}) {
@@ -1228,6 +1238,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(next), row.id]);
     // Troca de senha derruba todas as outras sessoes (ex.: celular roubado).
     await db.run("DELETE FROM sessions WHERE user_id = ? AND id != ?", [row.id, session.sessionId]);
+    // Revisao M11 (contas menor 4): e o link de redefinicao pendente (pedido por quem tinha a senha antiga).
+    await invalidarLinksDeRedefinicao(db, row.id);
     await audit(db, req, "auth.password_changed", { userId: row.id, status: 200 });
     return res.json({ ok: true });
   });

@@ -360,3 +360,33 @@ test("redefinir a senha de conta nao verificada revoga as chaves de API criadas 
   assert.equal((await post("/api/auth/reset", { token, password: "senha-nova-123456" })).status, 200);
   assert.equal((await db.one("SELECT active FROM api_keys WHERE id = 'key_rev'")).active, 0);
 });
+
+test("trocar a senha (pela pessoa ou pela gestao) invalida o link de redefinicao pendente (revisao M11, contas menor 4)", async () => {
+  const { emitirToken } = await import("../server/auth-conta.mjs");
+  // Pela propria pessoa.
+  const email = "troca-propria@exemplo.com";
+  const { user, cookie } = await cadastrar(email, "senha-antiga-12345");
+  const token = await emitirToken(db, user.id, "reset_password");
+  const troca = await post("/api/auth/password", { currentPassword: "senha-antiga-12345", newPassword: "senha-nova-123456" }, cookie);
+  assert.equal(troca.status, 200, JSON.stringify(await troca.clone().json()));
+  const r = await post("/api/auth/reset", { token, password: "senha-do-atacante-123" });
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).code, "TOKEN_USED");
+
+  // Pela gestao (dono troca a senha de um funcionario).
+  const dono = await cadastrar("dono-troca@exemplo.com");
+  await db.run("UPDATE users SET email_verified_at = ? WHERE id = ?", [new Date().toISOString(), dono.user.id]);
+  const cria = await post("/api/admin/acessos", { name: "Func", email: "func-troca@exemplo.com", password: "senha-inicial-123", accesses: ["recepcao"] }, dono.cookie);
+  assert.equal(cria.status, 201, JSON.stringify(await cria.clone().json()));
+  const funcId = (await cria.json()).id;
+  const tokenFunc = await emitirToken(db, funcId, "reset_password");
+  const res = await fetch(`${base}/api/admin/acessos/${funcId}/senha`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Cookie: dono.cookie },
+    body: JSON.stringify({ password: "senha-da-gestao-123" }),
+  });
+  assert.equal(res.status, 200);
+  const r2 = await post("/api/auth/reset", { token: tokenFunc, password: "senha-do-atacante-123" });
+  assert.equal(r2.status, 400);
+  assert.equal((await r2.json()).code, "TOKEN_USED");
+});

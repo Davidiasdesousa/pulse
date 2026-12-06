@@ -72,6 +72,8 @@ if (existing) {
     userId,
   ]);
   await db.run("DELETE FROM sessions WHERE user_id = ?", [userId]);
+  // Revisao M11 (contas menor 4): o link de redefinicao pendente nao vale depois da troca.
+  await db.run("UPDATE auth_tokens SET used_at = ? WHERE user_id = ? AND kind = 'reset_password' AND used_at IS NULL", [now, userId]);
 } else {
   userId = makeId("usr");
   await db.run(`

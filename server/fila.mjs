@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { hasAccess, hasClinicalAccess, parseAccesses, ACCESSES } from "./auth.mjs";
+import { hasAccess, hasClinicalAccess, invalidarLinksDeRedefinicao, parseAccesses, ACCESSES } from "./auth.mjs";
 import { hashPassword, makeId, normalizePhoneDigits, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
 import { EMAIL_INDISPONIVEL, bloqueioEmailNaoVerificado, isSaasMode, usuarioSoDestaConta } from "./contas.mjs";
@@ -1260,6 +1260,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       }
       await tx.run("UPDATE users SET password_hash = ? WHERE id = ?", [novoHash, req.params.userId]);
       await tx.run("DELETE FROM sessions WHERE user_id = ?", [req.params.userId]);
+      await invalidarLinksDeRedefinicao(tx, req.params.userId); // revisao M11, contas menor 4
       return { status: 200 };
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
