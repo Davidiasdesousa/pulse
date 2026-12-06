@@ -85,8 +85,10 @@ services:
   # buckets privados `pulso` (app) e `pulso-test` (teste de contrato) e sai. URLs em .env.example.
   minio:
     # A MinIO parou de publicar a imagem comunitaria no Docker Hub (minio/minio e minio/mc
-    # nao existem mais); a do Coolify (mesma infra do D15) traz o servidor e o `mc`.
-    image: coollabsio/minio:latest
+    # nao existem mais); a do Coolify (mesma infra do D15) traz o servidor e o `mc`. Fixada pelo
+    # digest (revisao do M4, M9): `latest` de terceiro pode mudar sem aviso. Alternativa futura
+    # com imagem oficial: rustfs/rustfs (S3-compativel).
+    image: coollabsio/minio@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
     profiles: ["storage"]
     command: ["server", "/data", "--console-address", ":9001"]
     container_name: pulso-minio-dev
@@ -106,7 +108,7 @@ services:
     restart: unless-stopped
 
   minio-init:
-    image: coollabsio/minio:latest
+    image: coollabsio/minio@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
     profiles: ["storage"]
     depends_on:
       minio:
