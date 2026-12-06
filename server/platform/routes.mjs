@@ -61,7 +61,7 @@ const SELECT_CONTA = `
  * @param {import("../data/types.mjs").Db} db
  * @param {{log?: any, mfaLimiter?: any}} [opts]
  */
-export function createPlatformRouter(db, { mfaLimiter } = {}) {
+export function createPlatformRouter(db, { mfaLimiter, asaas = null, log = console } = {}) {
   const router = express.Router();
   router.use("/auth", createPlatformAuthRouter(db, mfaLimiter ? { mfaLimiter } : {}));
 
@@ -311,7 +311,7 @@ export function createPlatformRouter(db, { mfaLimiter } = {}) {
   // Catalogo de planos (M7-T1).
   montarRotasPlanos(router, db, { soDono, motivoDe });
   // Cobranca (M7-T8): painel e forcar status.
-  montarRotasCobranca(router, db, { soDono, motivoDe });
+  montarRotasCobranca(router, db, { soDono, motivoDe, asaas, log });
 
   // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
   router.post("/impersonate", async (req, res) => {

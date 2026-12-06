@@ -160,7 +160,10 @@ const FormForcar: React.FC<{ contaId?: string; statusAtual?: Status; onFeito: ()
     setEnviando(true);
     setErro("");
     try {
-      await apiBilling.forcarStatus(id.trim(), status, motivo, status === "overdue" ? dias : undefined);
+      const r = await apiBilling.forcarStatus(id.trim(), status, motivo, status === "overdue" ? dias : undefined);
+      if (r.asaasCancel === "failed" || r.asaasCancel === "not_configured") {
+        window.alert("A conta foi cancelada aqui, mas a assinatura no Asaas NÃO foi cancelada. Cancele no painel do Asaas para não cobrar o cliente.");
+      }
       onFeito();
     } catch (err) {
       setErro(err instanceof ApiError || err instanceof Error ? err.message : "Não deu para forçar o status.");
@@ -191,6 +194,7 @@ const FormForcar: React.FC<{ contaId?: string; statusAtual?: Status; onFeito: ()
           title="Dias de carência (negativo = já vencida)"
         />
       )}
+      {status === "cancelled" && <span className="auth-error">Cancelar também cancela a assinatura no Asaas (a cobrança para).</span>}
       <input className="input" value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Motivo" required minLength={3} aria-label="Motivo" />
       <button type="submit" className="btn btn-sm btn-primary" disabled={enviando || motivo.trim().length < 3 || !id.trim()}>
         {enviando ? "Salvando…" : "Forçar"}

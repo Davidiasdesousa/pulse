@@ -4,7 +4,8 @@
 // todo admin; forcar status so o dono da plataforma, com motivo e auditoria na mesma tx.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
-import { asaasConfigurado, ambienteDe } from "./asaas.mjs";
+import { asaasConfigurado, ambienteDe, createAsaasClient } from "./asaas.mjs";
+import { assinaturaAtual } from "./estado.mjs";
 import { STATUS_CONTA } from "./entitlements.mjs";
 
 const DIA = 86_400_000;
@@ -44,7 +45,9 @@ function formatConta(c) {
  * @param {import("../data/types.mjs").Db} db
  * @param {{soDono: any, motivoDe: (req: any) => string, env?: Record<string, string|undefined>}} deps
  */
-export function montarRotasCobranca(router, db, { soDono, motivoDe, env = process.env }) {
+export function montarRotasCobranca(router, db, { soDono, motivoDe, env = process.env, asaas = null, log = console }) {
+  // Fabrica do cliente do Asaas (os testes injetam um falso); sem configuracao, nada vai ao Asaas.
+  const clienteAsaas = asaas || (asaasConfigurado(env) ? () => createAsaasClient({ env, log }) : null);
   const erro = (res, status, error, code) => res.status(status).json({ error, code });
 
   router.get("/billing", async (req, res) => {
@@ -107,6 +110,28 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       return {};
     });
     if (out.erro) return erro(res, out.erro[0], out.erro[1], out.erro[2]);
-    return res.json({ ok: true });
+    // Revisao M7b (Minor 3): forcar `cancelled` cancela tambem a assinatura no Asaas (fora da tx,
+    // melhor esforco), senao o Asaas segue cobrando uma conta cancelada. O resultado vai para a
+    // auditoria e para a resposta (a tela avisa quando falha).
+    let asaasCancel = "none";
+    if (status === "cancelled") {
+      const sub = await assinaturaAtual(db, id);
+      if (sub?.asaas_subscription_id && !clienteAsaas) asaasCancel = "not_configured";
+      else if (sub?.asaas_subscription_id) {
+        try {
+          await clienteAsaas().cancelSubscription(sub.asaas_subscription_id);
+          asaasCancel = "done";
+          const iso = new Date().toISOString();
+          await db.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND status <> 'cancelled'", [iso, iso, sub.id]);
+        } catch (e) {
+          asaasCancel = "failed";
+          log?.error?.(`[cobranca] cancelar a assinatura ${sub.asaas_subscription_id} da conta ${id} no Asaas falhou: ${/** @type {any} */ (e)?.code || e}`);
+        }
+      }
+      if (asaasCancel !== "none") {
+        await auditarPlataforma(db, req, { action: "account.asaas_cancel", targetType: "account", targetId: id, reason, meta: { resultado: asaasCancel, assinatura: sub?.asaas_subscription_id || null } }).catch(() => {});
+      }
+    }
+    return res.json({ ok: true, asaasCancel });
   });
 }

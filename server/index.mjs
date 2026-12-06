@@ -191,7 +191,7 @@ export async function createApp({
   app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
   // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
   app.use("/api/platform", csrfGuard);
-  app.use("/api/platform", createPlatformRouter(db, { log }));
+  app.use("/api/platform", createPlatformRouter(db, { log, asaas: billingAsaas }));
   // "Minha conta" do dono no painel (M6-T10).
   app.use("/api/admin/conta", createMinhaContaRouter(db));
   // Webhook do Asaas (M7-T6): token proprio no header, fora do CSRF (nao usa cookie).

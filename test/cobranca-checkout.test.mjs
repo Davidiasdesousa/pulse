@@ -44,6 +44,10 @@ before(async () => {
           if (comportamento.travarDepoisDeCriar) return setTimeout(() => responder(200, sub), 1500);
           return responder(200, sub);
         }
+        if (req.method === "DELETE" && u.pathname.startsWith("/v3/subscriptions/")) {
+          if (comportamento.falharCancelamento) return responder(500, { errors: [] });
+          return responder(200, { deleted: true, id: u.pathname.split("/").pop() });
+        }
         const filtrar = (lista) => lista.filter((x) => Object.entries(Object.fromEntries(u.searchParams)).every(([k, v]) => ["limit", "offset"].includes(k) || String(x[k]) === v));
         if (req.method === "GET" && u.pathname === "/v3/customers") return responder(200, { hasMore: false, data: filtrar(criados.customers) });
         if (req.method === "GET" && u.pathname === "/v3/subscriptions") return responder(200, { hasMore: false, data: filtrar(criados.subscriptions) });
@@ -314,6 +318,24 @@ test("I4 sobe, desce, paga, sobe: o Premium nunca sai pelo preco do Essencial", 
   } finally {
     delete process.env.ASAAS_WEBHOOK_TOKEN;
   }
+});
+
+test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); falha do Asaas vira aviso e auditoria (Minor 3)", async () => {
+  const dono = await A.superadmin("dono-cancel@checkout.com", "owner");
+  const sub = await A.db.one("SELECT asaas_subscription_id FROM subscriptions WHERE account_id = 'acc_i3_1'");
+  const antes = pedidos.length;
+  const r = await A.http("POST", "/api/platform/accounts/acc_i3_1/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "teste do cancelamento" } });
+  assert.deepEqual([r.status, r.json.asaasCancel], [200, "done"], JSON.stringify(r.json));
+  assert.ok(pedidos.slice(antes).some((p) => p.method === "DELETE" && p.path === `/v3/subscriptions/${sub.asaas_subscription_id}`));
+  assert.equal((await A.db.one("SELECT status FROM subscriptions WHERE account_id = 'acc_i3_1' AND asaas_subscription_id = ?", [sub.asaas_subscription_id])).status, "cancelled");
+  // Asaas fora: a conta cancela mesmo assim, a resposta avisa e a auditoria registra.
+  comportamento.falharCancelamento = true;
+  const r2 = await A.http("POST", "/api/platform/accounts/acc_i3_2/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "teste da falha" } });
+  comportamento.falharCancelamento = false;
+  assert.deepEqual([r2.status, r2.json.asaasCancel], [200, "failed"]);
+  assert.equal((await A.db.one("SELECT status FROM accounts WHERE id = 'acc_i3_2'")).status, "cancelled");
+  const aud = await A.db.one("SELECT meta_json FROM platform_audit WHERE action = 'account.asaas_cancel' AND target_id = 'acc_i3_2'");
+  assert.match(aud.meta_json, /failed/);
 });
 
 test("primeiro vencimento: fim do teste se ainda vale; senao hoje (Brasilia)", () => {
