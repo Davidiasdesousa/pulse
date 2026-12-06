@@ -38,10 +38,12 @@ const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
 const CLINICA_ASSETS_DIR = path.join(PUBLIC_DIR, "clinica");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
 
-/** Numero inteiro positivo de uma env, ou o padrao. */
-function envInt(name, padrao) {
-  const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : padrao;
+/** Numero inteiro positivo de uma env, ou o padrao. Com `aceitaZero`, 0 vale (ex.: desligado). */
+function envInt(name, padrao, { aceitaZero = false } = {}) {
+  const bruto = process.env[name];
+  if (bruto === undefined || String(bruto).trim() === "") return padrao;
+  const n = Number(bruto);
+  return Number.isInteger(n) && (n > 0 || (aceitaZero && n === 0)) ? n : padrao;
 }
 
 /**
@@ -53,7 +55,8 @@ export function pgPoolOptions(log = console) {
     max: envInt("PULSO_PG_POOL_MAX", 10),
     connectionTimeoutMillis: envInt("PULSO_PG_CONNECTION_TIMEOUT_MS", 10_000),
     idleTimeoutMillis: envInt("PULSO_PG_IDLE_TIMEOUT_MS", 30_000),
-    idle_in_transaction_session_timeout: envInt("PULSO_PG_IDLE_IN_TX_TIMEOUT_MS", 60_000),
+    // 0 desliga o limite no Postgres.
+    idle_in_transaction_session_timeout: envInt("PULSO_PG_IDLE_IN_TX_TIMEOUT_MS", 60_000, { aceitaZero: true }),
     onIdleError: (err) => log.error?.(`[pg] conexao ociosa do pool caiu: ${err?.message || err}`),
   };
 }
@@ -99,20 +102,29 @@ export async function createApp({
     db = caminho ? wrapSqlite(openDatabase(caminho)) : getDb();
   }
   const sqlite = db.dialect === "sqlite"; // M2-T7: remover ramo sqlite (DDL de boot)
-  if (autoSeed) {
-    // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
-    await seedDatabase(db, { withDemoUser: isDemoEnabled() });
+  let wa;
+  let ai;
+  let team;
+  try {
+    if (autoSeed) {
+      // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
+      await seedDatabase(db, { withDemoUser: isDemoEnabled() });
+    }
+    await backfillClinicMembers(db);
+    if (sqlite) {
+      ensurePrimeiroAcessoSchema(db.raw);
+      ensureMidiaSchema(db.raw);
+      ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
+    }
+    await hardenInstallation(db, { log });
+    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
+    ai = createAiService(db, wa, { log });
+    team = createAtendimentoService(db, wa, { ai });
+  } catch (e) {
+    // Boot falhou depois do migrate: o pool aberto aqui nao pode ficar pendurado.
+    if (url) await db.close().catch(() => {});
+    throw e;
   }
-  await backfillClinicMembers(db);
-  if (sqlite) {
-    ensurePrimeiroAcessoSchema(db.raw);
-    ensureMidiaSchema(db.raw);
-    ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
-  }
-  await hardenInstallation(db, { log });
-  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
-  const ai = createAiService(db, wa, { log });
-  const team = createAtendimentoService(db, wa, { ai });
 
   const app = express();
   app.disable("x-powered-by");
