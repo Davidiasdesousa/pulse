@@ -197,6 +197,15 @@ export function isCorsOriginAllowed(origin, extraOrigins) {
   return extraOrigins.has(origin);
 }
 
+/** Origem canonica do host do pedido ja classificado pelo portao (server/host-gate.mjs), ou null. */
+function origemDoHostDoPedido(cfg, req) {
+  const info = req.hostInfo;
+  if (!info || info.kind === "unknown") return null;
+  if (info.kind === "app") return cfg.appOrigin;
+  if (info.kind === "platform") return cfg.platformOrigin;
+  return info.host ? cfg.origem(info.host) : null;
+}
+
 function sameHost(origin, req) {
   try {
     return new URL(origin).host === String(req.headers.host || "");
@@ -211,14 +220,18 @@ function sameHost(origin, req) {
  * Sec-Fetch-Site; clientes sem navegador (curl, testes, integracoes) nao carregam cookie
  * de vitima, entao passam.
  */
-export function createCsrfGuard(extraOrigins) {
+export function createCsrfGuard(extraOrigins, { env = process.env } = {}) {
   return function csrfGuard(req, res, next) {
     if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
     const origin = req.headers.origin;
     const fetchSite = String(req.headers["sec-fetch-site"] || "");
+    const cfg = req.hostCfg || configDeHosts(env);
     let ok;
     if (origin && origin !== "null") {
-      ok = sameHost(origin, req) || isCorsOriginAllowed(origin, extraOrigins);
+      // Com a raiz (M8-T7), a origem tem de ser exatamente a do host classificado (esquema e porta
+      // da PULSO_PUBLIC_URL), nunca so "o mesmo Host": os subdominios das clinicas sao same-site
+      // com o app, e o cookie SameSite=Strict iria junto num POST vindo de um deles.
+      ok = (cfg ? origin === origemDoHostDoPedido(cfg, req) : sameHost(origin, req)) || isCorsOriginAllowed(origin, extraOrigins);
     } else if (origin === "null") {
       ok = false;
     } else if (fetchSite) {
