@@ -105,3 +105,31 @@ test("superadmin: painel da cobranca (todo admin, auditado) e forcar status (so 
   assert.deepEqual([JSON.parse(aud.meta_json).de, JSON.parse(aud.meta_json).para], ["active", "overdue"]);
   await conta("");
 });
+
+test("acoes antigas do superadmin (suspender) pegam a trava billing-account antes da linha (revisao M7b, Minor 8)", async () => {
+  const dono = await A.superadmin("dono-trava@pulso.app", "owner");
+  await conta("");
+  let soltar;
+  const segurando = new Promise((r) => (soltar = r));
+  let travou;
+  const travado = new Promise((r) => (travou = r));
+  const tx = A.db.tx(async (t) => {
+    await t.one("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?)) AS ok", ["billing-account", "acc_ui"]);
+    travou();
+    await segurando;
+  });
+  await travado;
+  let terminou = false;
+  const pedido = A.http("POST", "/api/platform/accounts/acc_ui/suspend", { cookie: dono.cookie, body: { reason: "teste da trava" } }).then((r) => {
+    terminou = true;
+    return r;
+  });
+  await new Promise((r) => setTimeout(r, 400));
+  const terminouAntes = terminou;
+  soltar();
+  await tx;
+  assert.equal(terminouAntes, false, "esperou a trava da cobranca");
+  assert.equal((await pedido).status, 200);
+  assert.equal((await A.db.one("SELECT status FROM accounts WHERE id = 'acc_ui'")).status, "suspended");
+  await conta("");
+});
