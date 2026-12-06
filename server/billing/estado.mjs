@@ -23,7 +23,8 @@
 // PAYMENT_RECEIVED de uma cobranca cujo PAYMENT_CONFIRMED ja foi processado nao tem efeito.
 //
 // Upgrade pendente (I4): `subscriptions.pending_plan_id` so vira o plano no PAGO de uma cobranca
-// com valor >= o preco do plano novo. Downgrade vale na hora (checkout).
+// com valor >= o preco do plano novo. Downgrade vale na hora (checkout). Sem upgrade pendente, o
+// PAGO nao mexe no plano da conta que ja tem um (revisao M8, menor 7).
 //
 // Idempotencia: `billing_events.event_id` e unico; o mesmo evento ja processado nao tem efeito.
 // A linha de uma tentativa que falhou (processed_at nulo) e retomada (revisao M8, I-4).
@@ -289,8 +290,10 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     const setConta = t.aplicar ? { ...t.set } : {};
     if (novosAtrasos !== atrasos) setConta.overdue_payment_ids = JSON.stringify(novosAtrasos);
     if (pago && t.aplicar && t.para === "active") {
-      // Pagou: o plano da assinatura (ou o upgrade promovido) passa a valer na conta.
-      const planoConta = promover || subAlvo?.plan_id;
+      // Pagou (revisao M8, menor 7): o upgrade promovido passa a valer; sem upgrade, a conta
+      // mantem o plano dela (o sob medida do superadmin nao e revertido) e so a conta sem plano
+      // (primeira assinatura) recebe o plano da assinatura.
+      const planoConta = promover || (conta.plan_id ? null : subAlvo?.plan_id);
       if (planoConta) setConta.plan_id = planoConta;
     }
     if (Object.keys(setConta).length) {

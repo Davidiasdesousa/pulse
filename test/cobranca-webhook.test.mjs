@@ -396,6 +396,22 @@ test("I-4 / Minor 10: falha ao gravar o reenvio de um evento ja processado nao s
   assert.deepEqual([depois.processed_at, depois.error, depois.attempts], [antes.processed_at, antes.error, antes.attempts]);
 });
 
+test("menor 7 (revisao M8): o pagamento nao reverte o plano sob medida do superadmin; sem plano na conta, vale o da assinatura", async () => {
+  const agora = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO plans (id, code, name, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at) VALUES ('sob_medida_wh', 'sob_medida_wh', 'Sob medida', 50000, 'month', '[\"site\"]', '{}', 1, 0, 9, ?, ?) ON CONFLICT (id) DO NOTHING",
+    [agora, agora],
+  );
+  await estado("active");
+  await A.db.run("UPDATE accounts SET plan_id = 'sob_medida_wh' WHERE id = 'acc_wh'");
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: 1 }))).json.applied, true);
+  assert.equal((await conta()).plan_id, "sob_medida_wh");
+  // Conta sem plano (teste): o pagamento poe o plano da assinatura.
+  await estado("trial");
+  await enviar(evento("PAYMENT_CONFIRMED", { minutos: 2 }));
+  assert.equal((await conta()).plan_id, "profissional");
+});
+
 test("payload grande demais vira JSON valido com truncated e os campos principais (Minor 6)", async () => {
   await estado("active");
   const ev = evento("PAYMENT_CREATED", { extra: { description: "x".repeat(30_000) } });

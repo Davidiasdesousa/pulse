@@ -352,6 +352,30 @@ test("I4 sobe, desce, paga, sobe: o Premium nunca sai pelo preco do Essencial", 
   }
 });
 
+test("menor 7 (revisao M8): a troca compara o preco com o plano da conta (sob medida), nao com o da assinatura", async () => {
+  const ir = await contaNova(7);
+  const agora = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO plans (id, code, name, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at) VALUES ('sob_medida_ck', 'sob_medida_ck', 'Sob medida', 50000, 'month', '[\"site\"]', '{}', 1, 0, 9, ?, ?)",
+    [agora, agora],
+  );
+  await A.db.run("UPDATE plans SET price_cents = 29900 WHERE id = 'agencia'");
+  try {
+    await A.db.run("UPDATE accounts SET plan_id = 'sob_medida_ck' WHERE id = 'acc_i3_7'");
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_m7', 'acc_i3_7', 'profissional', 'active', 'sub_asaas_m7', ?, ?)",
+      [agora, agora],
+    );
+    // Agencia (299) e mais cara que a da assinatura (199), mas mais barata que a da conta (500): desce na hora.
+    const r = await ir({ planId: "agencia" });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.pending, false);
+    assert.equal((await A.db.one("SELECT plan_id FROM accounts WHERE id = 'acc_i3_7'")).plan_id, "agencia");
+  } finally {
+    await A.db.run("UPDATE plans SET price_cents = 0 WHERE id = 'agencia'");
+  }
+});
+
 test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); falha do Asaas vira aviso e auditoria (Minor 3)", async () => {
   const dono = await A.superadmin("dono-cancel@checkout.com", "owner");
   const sub = await A.db.one("SELECT asaas_subscription_id FROM subscriptions WHERE account_id = 'acc_i3_1'");

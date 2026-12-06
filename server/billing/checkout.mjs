@@ -183,8 +183,10 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
       }
       if (atual) {
         if (atual.pending_plan_id === planId) return { erro: [409, "Este plano já está contratado e vale no pagamento da próxima fatura.", "SAME_PLAN"] };
-        if (atual.plan_id === planId && !atual.pending_plan_id) return { erro: [409, "A conta já está neste plano.", "SAME_PLAN"] };
-        const planoAtual = await tx.one("SELECT price_cents FROM plans WHERE id = ?", [atual.plan_id]);
+        if ((conta.plan_id || atual.plan_id) === planId && !atual.pending_plan_id) return { erro: [409, "A conta já está neste plano.", "SAME_PLAN"] };
+        // Revisao M8 (menor 7): compara com o plano que vale na conta (pode ser o sob medida do
+        // superadmin), nao com o da assinatura.
+        const planoAtual = await tx.one("SELECT price_cents FROM plans WHERE id = ?", [conta.plan_id || atual.plan_id]);
         return { modo: "trocar", conta, sub: atual, upgrade: Number(plano.price_cents) > Number(planoAtual?.price_cents || 0) };
       }
       if (!conta.asaas_customer_id && !cpfCnpj) return { erro: [400, "Informe o CPF ou CNPJ de quem paga.", "CPF_CNPJ_REQUIRED"] };
