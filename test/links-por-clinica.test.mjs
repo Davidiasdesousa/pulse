@@ -22,13 +22,15 @@ before(async () => {
   await A.db.run("UPDATE clinics SET slug = 'clinica-a', opening_hours_json = ? WHERE id = 'cli_lk_a'", [horas]);
   await A.db.run("UPDATE clinics SET slug = 'clinica-b' WHERE id = 'cli_lk_b'");
   const agora = new Date().toISOString();
-  // B tem dois dominios ativos (vale o verificado primeiro) e um pendente.
+  // B tem dois dominios ativos e roteados (vale o verificado primeiro), um ativo ainda sem o router
+  // no Traefik (verificado antes de todos, mas nao vale ate o sync; revisao M8, I-2) e um pendente.
   await A.db.run(
-    `INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES
-       ('www.clinicab.com.br', 'cli_lk_b', 'active', 't1', '2026-12-01T00:00:00.000Z', ?, ?),
-       ('outro-b.com.br', 'cli_lk_b', 'active', 't2', '2026-12-05T00:00:00.000Z', ?, ?),
-       ('pendente-b.com.br', 'cli_lk_b', 'pending', 't3', NULL, ?, ?)`,
-    [agora, agora, agora, agora, agora, agora],
+    `INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, routed_at, created_at, updated_at) VALUES
+       ('www.clinicab.com.br', 'cli_lk_b', 'active', 't1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:10:00.000Z', ?, ?),
+       ('outro-b.com.br', 'cli_lk_b', 'active', 't2', '2026-12-05T00:00:00.000Z', '2026-12-05T00:10:00.000Z', ?, ?),
+       ('ainda-sem-router-b.com.br', 'cli_lk_b', 'active', 't4', '2026-11-01T00:00:00.000Z', NULL, ?, ?),
+       ('pendente-b.com.br', 'cli_lk_b', 'pending', 't3', NULL, NULL, ?, ?)`,
+    [agora, agora, agora, agora, agora, agora, agora, agora],
   );
   donaA = await A.login("dona-a@links.com");
   donaB = await A.login("dona-b@links.com");
@@ -49,7 +51,7 @@ after(async () => {
   await A?.fechar();
 });
 
-test("publicOriginFor: dominio proprio ativo (o verificado primeiro), senao <slug>.<raiz>; pendente nao conta", async () => {
+test("publicOriginFor: dominio proprio ativo e roteado (o verificado primeiro), senao <slug>.<raiz>; pendente e sem router nao contam", async () => {
   assert.equal(await publicOriginFor(A.db, { id: "cli_lk_a", slug: "clinica-a" }), "http://clinica-a.localhost:4320");
   assert.equal(await publicOriginFor(A.db, "cli_lk_a"), "http://clinica-a.localhost:4320");
   assert.equal(await publicOriginFor(A.db, "cli_lk_b"), "http://www.clinicab.com.br:4320");

@@ -256,6 +256,162 @@ test("I1 duas faturas atrasadas: pagar uma nao reativa; pagar as duas reativa (t
   assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
 });
 
+test("I-3 (revisao M8): cobranca em atraso apagada ou estornada sai da lista; a conta nao fica presa em overdue", async () => {
+  // Sonda do revisor: a fatura atrasada e apagada no Asaas; a conta ficava em overdue para sempre
+  // (o id seguia na lista) e o pagamento da fatura seguinte nao reativava.
+  await estado("active");
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_apagada" }));
+  assert.equal((await conta()).status, "overdue");
+  const del = await enviar(evento("PAYMENT_DELETED", { minutos: 2, paymentId: "pay_apagada" }));
+  assert.equal(del.status, 200);
+  let c = await conta();
+  assert.deepEqual([c.status, c.grace_until, JSON.parse(c.overdue_payment_ids)], ["active", null, []]);
+  // Em somente leitura pela carencia: apagar a unica atrasada tambem libera.
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 3, paymentId: "pay_apagada2" }));
+  await A.db.run("UPDATE accounts SET status = 'read_only' WHERE id = 'acc_wh'");
+  await enviar(evento("PAYMENT_DELETED", { minutos: 4, paymentId: "pay_apagada2" }));
+  assert.equal((await conta()).status, "active");
+  // Duas atrasadas: apagar uma nao libera; pagar a outra libera (antes ficava presa pela apagada).
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 5, paymentId: "pay_d1" }));
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 6, paymentId: "pay_d2" }));
+  await enviar(evento("PAYMENT_DELETED", { minutos: 7, paymentId: "pay_d1" }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_d2"]]);
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: 8, paymentId: "pay_d2" }))).json.applied, true);
+  assert.equal((await conta()).status, "active");
+  // Estorno: suspende (como antes) e o id sai da lista.
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 9, paymentId: "pay_est" }));
+  await enviar(evento("PAYMENT_REFUNDED", { minutos: 10, paymentId: "pay_est" }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["suspended", []]);
+});
+
+test("I-3: PAYMENT_RESTORED reavalia: restaurada vencida volta a lista (e rebaixa a ativa); restaurada em dia so sai da lista", async () => {
+  await estado("active");
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_rest" }));
+  await enviar(evento("PAYMENT_DELETED", { minutos: 2, paymentId: "pay_rest" }));
+  assert.equal((await conta()).status, "active");
+  await enviar(evento("PAYMENT_RESTORED", { minutos: 3, paymentId: "pay_rest", extra: { status: "OVERDUE" } }));
+  let c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_rest"]]);
+  assert.ok(c.grace_until);
+  await enviar(evento("PAYMENT_RESTORED", { minutos: 4, paymentId: "pay_rest", extra: { status: "PENDING" } }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
+});
+
+/** Falha simulada no banco: gatilho nas tabelas que levanta o SQLSTATE gravado em teste_falha. */
+async function prepararFalhas() {
+  await A.db.script(`
+    CREATE TABLE IF NOT EXISTS teste_falha (alvo TEXT PRIMARY KEY, codigo TEXT NOT NULL);
+    CREATE OR REPLACE FUNCTION falha_simulada() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE c TEXT;
+    BEGIN
+      SELECT codigo INTO c FROM teste_falha WHERE alvo = TG_TABLE_NAME;
+      IF c IS NOT NULL THEN RAISE EXCEPTION 'falha simulada %', c USING ERRCODE = c; END IF;
+      RETURN NEW;
+    END $$;
+    -- Em billing_events so a gravacao do processamento (sem error), nao a linha de erro.
+    CREATE OR REPLACE FUNCTION falha_simulada_eventos() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE c TEXT;
+    BEGIN
+      SELECT codigo INTO c FROM teste_falha WHERE alvo = 'billing_events';
+      IF c IS NOT NULL AND NEW.error IS NULL THEN RAISE EXCEPTION 'falha simulada %', c USING ERRCODE = c; END IF;
+      RETURN NEW;
+    END $$;
+    DROP TRIGGER IF EXISTS falha_simulada ON accounts;
+    CREATE TRIGGER falha_simulada BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION falha_simulada();
+    DROP TRIGGER IF EXISTS falha_simulada ON billing_events;
+    CREATE TRIGGER falha_simulada BEFORE INSERT ON billing_events FOR EACH ROW EXECUTE FUNCTION falha_simulada_eventos();
+  `);
+}
+const falhar = (alvo, codigo) => A.db.run("INSERT INTO teste_falha (alvo, codigo) VALUES (?, ?) ON CONFLICT (alvo) DO UPDATE SET codigo = excluded.codigo", [alvo, codigo]);
+const curar = () => A.db.run("DELETE FROM teste_falha");
+const linha = (id) => A.db.one("SELECT processed_at, error, attempts FROM billing_events WHERE event_id = ?", [id]);
+
+test("I-4 (revisao M8): falha transitoria responde 503 e o reenvio retoma a linha (o event_id nao fica ocupado)", async () => {
+  await prepararFalhas();
+  await estado("active");
+  const ev = evento("PAYMENT_OVERDUE", { minutos: 1 });
+  for (const codigo of ["40001", "40P01", "53300", "57014"]) {
+    await falhar("accounts", codigo);
+    const r = await enviar(ev);
+    assert.deepEqual([r.status, r.json.code], [503, "TEMPORARILY_UNAVAILABLE"], codigo);
+  }
+  let l = await linha(ev.id);
+  assert.equal(l.processed_at, null);
+  assert.equal(l.attempts, 4);
+  assert.match(l.error, /transitoria/);
+  assert.equal((await conta()).status, "active");
+  await curar();
+  // O Asaas reenvia: a linha pendente e retomada e o evento aplica.
+  const ok = await enviar(ev);
+  assert.deepEqual([ok.status, ok.json.applied, ok.json.duplicate], [200, true, undefined]);
+  assert.equal((await conta()).status, "overdue");
+  l = await linha(ev.id);
+  assert.ok(l.processed_at);
+  assert.equal(l.error, null);
+  // Agora sim e duplicado.
+  assert.equal((await enviar(ev)).json.duplicate, true);
+});
+
+test("I-4: erro de dados responde 200 registrado e o cron reprocessa ate 5 tentativas", async () => {
+  const { reprocessarWebhooks, MAX_TENTATIVAS_WEBHOOK } = await import("../server/billing/crons.mjs");
+  assert.equal(MAX_TENTATIVAS_WEBHOOK, 5);
+  await prepararFalhas();
+  await estado("active");
+  await falhar("accounts", "P0001");
+  const ev = evento("PAYMENT_OVERDUE", { minutos: 2 });
+  const r = await enviar(ev);
+  assert.deepEqual([r.status, r.json.failed], [200, true]);
+  assert.equal((await linha(ev.id)).attempts, 1);
+  // O cron tenta de novo enquanto a falha continua: conta as tentativas e para no limite.
+  for (let i = 0; i < 6; i++) await reprocessarWebhooks(A.db, { log: {} });
+  let l = await linha(ev.id);
+  assert.deepEqual([l.processed_at, l.attempts], [null, 5]);
+  // Com a falha resolvida e tentativas sobrando, o cron aplica.
+  await curar();
+  await A.db.run("UPDATE billing_events SET attempts = 3 WHERE event_id = ?", [ev.id]);
+  const out = await reprocessarWebhooks(A.db, { log: {} });
+  assert.equal(out.reprocessados >= 1, true);
+  assert.equal((await conta()).status, "overdue");
+  l = await linha(ev.id);
+  assert.ok(l.processed_at);
+});
+
+test("I-4 / Minor 10: falha ao gravar o reenvio de um evento ja processado nao sobrescreve o error dele", async () => {
+  await prepararFalhas();
+  await estado("active");
+  const ev = evento("PAYMENT_CREATED", { minutos: 3 });
+  assert.equal((await enviar(ev)).status, 200);
+  const antes = await linha(ev.id);
+  assert.ok(antes.processed_at);
+  await falhar("billing_events", "P0001");
+  try {
+    assert.equal((await enviar(ev)).status, 200);
+  } finally {
+    await curar();
+  }
+  const depois = await linha(ev.id);
+  assert.deepEqual([depois.processed_at, depois.error, depois.attempts], [antes.processed_at, antes.error, antes.attempts]);
+});
+
+test("menor 7 (revisao M8): o pagamento nao reverte o plano sob medida do superadmin; sem plano na conta, vale o da assinatura", async () => {
+  const agora = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO plans (id, code, name, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at) VALUES ('sob_medida_wh', 'sob_medida_wh', 'Sob medida', 50000, 'month', '[\"site\"]', '{}', 1, 0, 9, ?, ?) ON CONFLICT (id) DO NOTHING",
+    [agora, agora],
+  );
+  await estado("active");
+  await A.db.run("UPDATE accounts SET plan_id = 'sob_medida_wh' WHERE id = 'acc_wh'");
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: 1 }))).json.applied, true);
+  assert.equal((await conta()).plan_id, "sob_medida_wh");
+  // Conta sem plano (teste): o pagamento poe o plano da assinatura.
+  await estado("trial");
+  await enviar(evento("PAYMENT_CONFIRMED", { minutos: 2 }));
+  assert.equal((await conta()).plan_id, "profissional");
+});
+
 test("payload grande demais vira JSON valido com truncated e os campos principais (Minor 6)", async () => {
   await estado("active");
   const ev = evento("PAYMENT_CREATED", { extra: { description: "x".repeat(30_000) } });

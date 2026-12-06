@@ -31,7 +31,9 @@ export interface DominioClinica {
   status: "pending" | "active";
   verifiedAt: string | null;
   lastCheckAt: string | null;
-  lastError: "TXT_NOT_FOUND" | "TXT_MISMATCH" | "DNS_ERROR" | null;
+  lastError: "TXT_NOT_FOUND" | "TXT_MISMATCH" | "DNS_ERROR" | "DOMAIN_TAKEN" | "HTTP_NOT_ROUTED" | null;
+  /** Ativo e ja com o router no Traefik (so entao vai para os links). */
+  routed: boolean;
   createdAt: string;
   dns: { txt: { name: string; value: string }; cname: { name: string; value: string } };
 }

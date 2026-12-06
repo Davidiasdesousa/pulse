@@ -193,6 +193,7 @@
   "billing_events": {
     "colunas": {
       "account_id": {"tipo":"text","notnull":false,"def":null},
+      "attempts": {"tipo":"integer","notnull":true,"def":"0"},
       "error": {"tipo":"text","notnull":false,"def":null},
       "event_at": {"tipo":"text","notnull":false,"def":null},
       "event_id": {"tipo":"text","notnull":true,"def":null},
@@ -209,6 +210,7 @@
       "billing_events_event_id_key": {"cols":"event_id","unico":true,"pred":null},
       "idx_billing_events_account": {"cols":"account_id,received_at","unico":false,"pred":null},
       "idx_billing_events_payment": {"cols":"payment_id,type","unico":false,"pred":null},
+      "idx_billing_events_pendentes": {"cols":"received_at","unico":false,"pred":"processed_at is null"},
       "idx_billing_events_received": {"cols":"received_at","unico":false,"pred":null}
     },
     "fks": [
@@ -230,20 +232,26 @@
   },
   "clinic_domains": {
     "colunas": {
+      "check_failures": {"tipo":"integer","notnull":true,"def":"0"},
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "domain": {"tipo":"text","notnull":true,"def":null},
+      "http_proof": {"tipo":"text","notnull":false,"def":null},
       "last_check_at": {"tipo":"text","notnull":false,"def":null},
       "last_error": {"tipo":"text","notnull":false,"def":null},
+      "pending_since": {"tipo":"text","notnull":false,"def":null},
+      "routed_at": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"pending"},
       "updated_at": {"tipo":"text","notnull":true,"def":null},
       "verification_token": {"tipo":"text","notnull":true,"def":null},
       "verified_at": {"tipo":"text","notnull":false,"def":null}
     },
     "indices": {
-      "(pk)": {"cols":"domain","unico":true,"pred":null},
+      "(pk)": {"cols":"domain,clinic_id","unico":true,"pred":null},
       "idx_clinic_domains_clinic": {"cols":"clinic_id,status","unico":false,"pred":null},
-      "idx_clinic_domains_status": {"cols":"status","unico":false,"pred":null}
+      "idx_clinic_domains_pendente": {"cols":"pending_since","unico":false,"pred":"status = 'pending'::text"},
+      "idx_clinic_domains_status": {"cols":"status","unico":false,"pred":null},
+      "ux_clinic_domains_ativo": {"cols":"domain","unico":true,"pred":"status = 'active'::text"}
     },
     "fks": [
       "clinic_id -> clinics.id ON DELETE CASCADE"
@@ -799,6 +807,7 @@
       "account_id": {"tipo":"text","notnull":true,"def":null},
       "asaas_subscription_id": {"tipo":"text","notnull":false,"def":null},
       "cancelled_at": {"tipo":"text","notnull":false,"def":null},
+      "change_reserved_at": {"tipo":"text","notnull":false,"def":null},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "current_period_end": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},

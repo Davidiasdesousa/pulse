@@ -27,7 +27,7 @@ test("crons da trilha B agendados no pg-boss do app (fuso de Brasília) e filas 
   assert.equal(crons.get(QUEUES.BILLING_DAILY)?.cron, "0 8 * * *");
   assert.equal(crons.get(QUEUES.BILLING_DAILY)?.timezone, "America/Sao_Paulo");
   assert.equal(crons.get(QUEUES.DOMAINS_SYNC)?.cron, "*/10 * * * *");
-  assert.equal(crons.get(QUEUES.DOMAINS_SYNC)?.options?.singletonKey, QUEUES.DOMAINS_SYNC);
+  assert.equal(crons.get(QUEUES.DOMAINS_SYNC)?.options?.singletonKey, "domains.sync:cron"); // chave propria do cron (revisao M8: reverificacao)
   // Os da trilha A continuam lá.
   assert.ok(crons.has(QUEUES.HOUSEKEEPING));
   assert.ok(crons.has(QUEUES.SUS_SYNC));

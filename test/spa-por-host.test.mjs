@@ -33,13 +33,15 @@ after(async () => {
 
 const ir = (host, url, extra = {}) => A.http("GET", url, { host, headers: { "X-Forwarded-Host": "evil.com", ...(extra.headers || {}) }, ...extra });
 
-test("app: / vai para /admin; /c/<slug> e /agendar/<slug> vao para o site da clinica (dominio proprio se houver)", async () => {
+test("app: / vai para /admin; /c/<slug> e /agendar/<slug> vao para o site da clinica em <slug>.<raiz>", async () => {
   let r = await ir(APP, "/");
   assert.deepEqual([r.status, r.headers.get("location")], [302, "http://app.localhost:4320/admin"]);
   r = await ir(APP, "/c/clinica-a");
   assert.deepEqual([r.status, r.headers.get("location")], [302, "http://clinica-a.localhost:4320/"]);
+  // Mesmo com dominio proprio ativo, o redirecionamento vai para <slug>.<raiz> (revisao M8, menor 3):
+  // o dominio proprio pode nao estar roteado ainda, e o subdominio sempre esta.
   r = await ir(APP, "/agendar/clinica-b");
-  assert.deepEqual([r.status, r.headers.get("location")], [302, "http://www.clinicab.com.br:4320/agendar"]);
+  assert.deepEqual([r.status, r.headers.get("location")], [302, "http://clinica-b.localhost:4320/agendar"]);
   // Slug que nao existe: segue para a SPA (sem redirecionar para lugar nenhum).
   assert.notEqual((await ir(APP, "/c/nao-existe")).status, 302);
   // Sem "clinica padrao" com a raiz: o app nao tem site.

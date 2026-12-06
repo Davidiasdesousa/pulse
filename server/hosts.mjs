@@ -58,7 +58,8 @@ export function configDeHosts(env = process.env) {
   const root = normalizarHost(brutoRaiz);
   if (!root) throw new Error(`PULSO_ROOT_DOMAIN invalido: ${brutoRaiz}`);
   const appHost = normalizarHost(env.PULSO_APP_HOST) || `app.${root}`;
-  const platformHost = normalizarHost(env.PULSO_PLATFORM_HOST) || null;
+  const brutoPlataforma = String(env.PULSO_PLATFORM_HOST || "").trim();
+  const platformHost = normalizarHost(brutoPlataforma) || null;
   let proto = "https:";
   let port = "";
   const pub = String(env.PULSO_PUBLIC_URL || "").trim();
@@ -80,7 +81,8 @@ export function configDeHosts(env = process.env) {
   // passagem da impersonacao para o app, separar o host deixaria o suporte quebrado pela metade.
   // Fail-closed: o boot recusa a variavel ate a M8-T8 entrar. O portao (server/host-gate.mjs) ja
   // tem as regras do host da plataforma para quando ela entrar.
-  if (platformHost) {
+  // Vale o valor bruto: um valor que nao normaliza (porta, IP, lixo) nao pode cair em "sem host".
+  if (brutoPlataforma) {
     throw new Error("PULSO_PLATFORM_HOST ainda nao e suportada (M8-T8 pendente): remova a variavel; o superadmin fica em /superadmin no host do app");
   }
   if (platformHost && (platformHost === appHost || platformHost === root)) {

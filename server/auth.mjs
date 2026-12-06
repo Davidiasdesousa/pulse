@@ -3,7 +3,7 @@ import { ensureDemoDay } from "./demo-day.mjs";
 import express from "express";
 import { isSaasMode, metaConta } from "./contas.mjs";
 import { conferirDireitos } from "./billing/entitlements.mjs";
-import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao } from "./platform/impersonacao.mjs";
+import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao, lerCookieSuporte } from "./platform/impersonacao.mjs";
 import {
   getDummyPasswordHash,
   hashPassword,
@@ -31,6 +31,17 @@ import {
 export { getClientIp } from "./security.mjs";
 
 export const SESSION_COOKIE_NAME = "pulso_session";
+/**
+ * Em HTTPS a sessao vai no cookie __Host-pulso_session (revisao M8, menor 9): o navegador so o
+ * aceita sem Domain, com Secure e Path=/, entao um subdominio de clinica nao consegue gravar um
+ * cookie de sessao que o app leia (cookie tossing). O nome antigo ainda e lido por uma versao.
+ */
+export const SESSION_COOKIE_HOST = `__Host-${SESSION_COOKIE_NAME}`;
+
+/** Token da sessao do pedido: o __Host- primeiro; o nome antigo vale por uma versao. */
+export function lerCookieSessao(cookies) {
+  return cookies[SESSION_COOKIE_HOST] || cookies[SESSION_COOKIE_NAME] || "";
+}
 /** Sessao de impersonacao de suporte (M6-T9): cookie proprio, a sessao do superadmin fica intacta. */
 export const SUPORTE_COOKIE_NAME = SUPORTE_COOKIE;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 min
@@ -195,6 +206,9 @@ export function parseCookies(req) {
     if (idx <= 0) continue;
     const name = part.slice(0, idx).trim();
     const rawValue = part.slice(idx + 1).trim();
+    // Nome repetido (um cookie com Domain jogado por outro host, revisao M8 menor 9): fica o
+    // primeiro, que o navegador manda antes (o do proprio host com o caminho mais longo).
+    if (Object.prototype.hasOwnProperty.call(result, name)) continue;
     try {
       result[name] = decodeURIComponent(rawValue);
     } catch {
@@ -204,9 +218,9 @@ export function parseCookies(req) {
   return result;
 }
 
-export function setSessionCookie(req, res, rawToken, maxAgeSeconds = getSessionPolicy().maxSeconds) {
+function cookieSessao(req, nome, valor, maxAgeSeconds) {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    `${nome}=${encodeURIComponent(valor)}`,
     "Path=/",
     "HttpOnly",
     // Strict: o cookie nunca acompanha requisicao iniciada por outro site.
@@ -217,11 +231,23 @@ export function setSessionCookie(req, res, rawToken, maxAgeSeconds = getSessionP
   if (req.secure) {
     parts.push("Secure");
   }
-  res.setHeader("Set-Cookie", parts.join("; "));
+  return parts.join("; ");
+}
+
+/** Acrescenta (nao sobrescreve) o Set-Cookie: a resposta pode levar o do suporte junto. */
+export function setSessionCookie(req, res, rawToken, maxAgeSeconds = getSessionPolicy().maxSeconds) {
+  if (req.secure) {
+    res.append("Set-Cookie", cookieSessao(req, SESSION_COOKIE_HOST, rawToken, maxAgeSeconds));
+    // Migra: o nome antigo sai.
+    res.append("Set-Cookie", cookieSessao(req, SESSION_COOKIE_NAME, "", 0));
+    return;
+  }
+  res.append("Set-Cookie", cookieSessao(req, SESSION_COOKIE_NAME, rawToken, maxAgeSeconds));
 }
 
 export function clearSessionCookie(req, res) {
-  setSessionCookie(req, res, "", 0);
+  if (req.secure) res.append("Set-Cookie", cookieSessao(req, SESSION_COOKIE_HOST, "", 0));
+  res.append("Set-Cookie", cookieSessao(req, SESSION_COOKIE_NAME, "", 0));
 }
 
 export function sanitizeUser(user) {
@@ -622,8 +648,9 @@ export async function createSession(db, userId, req, { lembrar = true } = {}) {
  */
 export async function getSessionUser(db, req, { suporte = true } = {}) {
   const cookies = parseCookies(req);
-  if (suporte && cookies[SUPORTE_COOKIE_NAME]) return getSuporteSession(db, cookies[SUPORTE_COOKIE_NAME]);
-  const rawToken = cookies[SESSION_COOKIE_NAME];
+  const tokenSuporte = lerCookieSuporte(cookies);
+  if (suporte && tokenSuporte) return getSuporteSession(db, tokenSuporte);
+  const rawToken = lerCookieSessao(cookies);
   if (!rawToken) return null;
 
   const tokenHash = hashSecret(rawToken);
@@ -934,7 +961,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     const session = await getSessionUser(db, req);
     if (!session) {
       // Acesso de suporte que acabou (expirou ou foi encerrado): limpa o cookie e avisa a tela.
-      if (parseCookies(req)[SUPORTE_COOKIE_NAME]) {
+      if (lerCookieSuporte(parseCookies(req))) {
         clearSuporteCookie(req, res);
         return res.json({ authenticated: false, user: null, suporteEncerrado: true, ...meta });
       }
@@ -1203,7 +1230,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
 
   router.post("/logout", async (req, res) => {
     const cookies = parseCookies(req);
-    const rawToken = cookies[SESSION_COOKIE_NAME];
+    const rawToken = lerCookieSessao(cookies);
     if (rawToken) {
       const session = await getSessionUser(db, req, { suporte: false });
       await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashSecret(rawToken)]);
@@ -1211,14 +1238,14 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     }
     clearSessionCookie(req, res);
     // Sair durante o acesso de suporte (M6-T9) encerra a impersonacao tambem.
-    if (cookies[SUPORTE_COOKIE_NAME]) {
+    if (lerCookieSuporte(cookies)) {
       const sup = await getSessionUser(db, req);
       if (sup?.impersonation) {
         // Revisao M7a: a saida do suporte tambem fica na trilha da clinica.
         req.impersonation = sup.impersonation;
         await audit(db, req, "support.logout", { userId: sup.user.id, clinicId: sup.impersonation.clinicId, status: 200 });
       }
-      await encerrarImpersonacao(db, req, cookies[SUPORTE_COOKIE_NAME]);
+      await encerrarImpersonacao(db, req, lerCookieSuporte(cookies));
       clearSuporteCookie(req, res);
     }
     return res.json({ ok: true, authenticated: false });

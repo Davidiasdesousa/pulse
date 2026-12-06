@@ -48,6 +48,11 @@ test("configDeHosts: sem a raiz e null; app padrao app.<raiz>; PUBLIC_URL precis
   assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "nao valido!" }), /PULSO_ROOT_DOMAIN/);
   // M8-T8 pendente: host proprio do superadmin recusado no boot (fail-closed).
   assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "x.com", PULSO_PLATFORM_HOST: "admin.x.com" }), /M8-T8/);
+  // Valor bruto que nao normaliza (porta, IP, lixo) tambem recusa: nada de cair em silencio para "sem host".
+  for (const bruto of ["admin.x.com/", "10.0.0.1", "[::1]", "a_b.x.com", " admin "]) {
+    assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "x.com", PULSO_PLATFORM_HOST: bruto }), /M8-T8/, bruto);
+  }
+  assert.equal(configDeHosts({ PULSO_ROOT_DOMAIN: "x.com", PULSO_PLATFORM_HOST: "  " }).platformHost, null);
 });
 
 test("classifyHost sem PULSO_ROOT_DOMAIN: todo host e o app (modo de sempre)", async () => {

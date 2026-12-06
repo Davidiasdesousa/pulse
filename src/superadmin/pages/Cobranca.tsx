@@ -162,7 +162,7 @@ const FormForcar: React.FC<{ contaId?: string; statusAtual?: Status; onFeito: ()
     try {
       const r = await apiBilling.forcarStatus(id.trim(), status, motivo, status === "overdue" ? dias : undefined);
       if (r.asaasCancel === "failed" || r.asaasCancel === "not_configured") {
-        window.alert("A conta foi cancelada aqui, mas a assinatura no Asaas NÃO foi cancelada. Cancele no painel do Asaas para não cobrar o cliente.");
+        window.alert("A conta foi cancelada aqui, mas a assinatura no Asaas NÃO foi cancelada. Force \"cancelled\" de novo para tentar outra vez, ou cancele no painel do Asaas para não cobrar o cliente.");
       }
       onFeito();
     } catch (err) {

@@ -115,6 +115,7 @@ export async function createApp({
   storageDir = undefined,
   // [trilha A] cliente da Evolution da plataforma (M5); padrao pelo ambiente (PULSO_EVOLUTION_URL).
   evolution = undefined,
+  verificarHttp = undefined, // [trilha B] revisao M8 (I-2): desafio HTTP do dominio (os testes injetam)
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
@@ -189,7 +190,7 @@ export async function createApp({
       // cada 10 min (M8-T3). Erro no registro não derruba o boot (como os crons da trilha A).
       const asaasDoCron = billingAsaas || (asaasConfigurado(process.env) ? () => createAsaasClient({ env: process.env, log }) : null);
       await registerBillingCrons(jobs, { db, mailer, asaas: asaasDoCron, log }).catch((e) => log.error?.(`[jobs] cron billing.daily nao agendado: ${e?.message || e}`));
-      await registerDomainJobs(jobs, { db, log }).catch((e) => log.error?.(`[jobs] cron domains.sync nao agendado: ${e?.message || e}`));
+      await registerDomainJobs(jobs, { db, log, resolverTxt, verificarHttp }).catch((e) => log.error?.(`[jobs] cron domains.sync nao agendado: ${e?.message || e}`));
     }
   } catch (e) {
     // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
@@ -262,7 +263,7 @@ export async function createApp({
   app.use("/api/public", createSitePublicoGuard(db));
   // Dominio proprio da clinica (M8-T2): cadastro, verificacao por TXT e remocao.
   // Ativar ou remover dispara o domains.sync (M8-T3: YAML do Traefik).
-  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log, enfileirar: (f, d, o) => jobs.enqueue(f, d, o) }) })); // [integração] domains.sync pela fila
+  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, verificarHttp, aoMudar: criarDisparoSync(db, { log, enfileirar: (f, d, o) => jobs.enqueue(f, d, o) }) })); // [integração] domains.sync pela fila
   // [/trilha B]
   // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde, a
   // fila está de pé e o storage alcança o bucket/pasta. 503 se não. O /api/health acima segue leve (liveness).

@@ -1,5 +1,6 @@
 // Origem dos links que vao para o paciente (M8-T4, spec D14): `publicOriginFor(clinic)` substitui
-// a origem global. Com PULSO_ROOT_DOMAIN: o dominio proprio ativo da clinica (o verificado ha mais
+// a origem global. Com PULSO_ROOT_DOMAIN: o dominio proprio ativo e ja roteado pelo Traefik
+// (`routed_at`, marcado pelo domains.sync; revisao M8, I-2) da clinica (o verificado ha mais
 // tempo), senao `<slug>.<raiz>`, no esquema e porta da PULSO_PUBLIC_URL. Sem a raiz, a origem de
 // sempre: a do painel em pedido logado (origemDoPainel) ou a do app (origemDoApp).
 // Nada aqui vem do Host cru do pedido (revisao M6a).
@@ -46,7 +47,7 @@ export async function publicOriginsFor(db, clinics, { req, env = process.env } =
     for (const r of await db.all(`SELECT id, slug FROM clinics WHERE id IN (${semSlug.map(() => "?").join(", ")})`, semSlug)) slugs.set(r.id, r.slug);
   }
   const dominios = await db.all(
-    `SELECT clinic_id, domain FROM clinic_domains WHERE clinic_id IN (${marcas}) AND status = 'active' ORDER BY verified_at ASC, domain ASC`,
+    `SELECT clinic_id, domain FROM clinic_domains WHERE clinic_id IN (${marcas}) AND status = 'active' AND routed_at IS NOT NULL ORDER BY verified_at ASC, domain ASC`,
     ids,
   );
   for (const d of dominios) if (!out.has(d.clinic_id)) out.set(d.clinic_id, cfg.origem(d.domain));
