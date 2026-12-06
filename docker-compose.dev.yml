@@ -122,6 +122,70 @@ services:
         mc anonymous set none local/pulso-test
     restart: "no"
 
+  # WhatsApp gerenciado (M5, DUVIDAS Q5): Evolution API v2 com Postgres proprio, so com o
+  # profile `whatsapp`:  docker compose -f docker-compose.dev.yml --profile whatsapp up -d
+  # API em http://127.0.0.1:8095 (PULSO_EVOLUTION_PORT), header `apikey` = PULSO_EVOLUTION_API_KEY
+  # (padrao de dev abaixo). O app usa PULSO_EVOLUTION_URL/PULSO_EVOLUTION_API_KEY (.env.example).
+  # Webhooks da Evolution para o Pulso rodando no host: PULSO_PUBLIC_URL=http://host.docker.internal:4320.
+  # Versao fixada (v2.3.8, estavel em 06/12/2026): trocar de versao e decisao registrada.
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.8
+    profiles: ["whatsapp"]
+    container_name: pulso-evolution-dev
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://127.0.0.1:${PULSO_EVOLUTION_PORT:-8095}
+      AUTHENTICATION_API_KEY: ${PULSO_EVOLUTION_API_KEY:-pulso-evolution-dev}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:evolution@evolution-postgres:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: pulso_dev
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      CONFIG_SESSION_PHONE_CLIENT: Bio Leitura
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      DEL_INSTANCE: "false"
+      LOG_LEVEL: ERROR,WARN,INFO
+      LOG_BAILEYS: error
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "${PULSO_EVOLUTION_PORT:-8095}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - pulso-evolution-instances:/evolution/instances
+    depends_on:
+      evolution-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  evolution-postgres:
+    image: postgres:16-alpine
+    profiles: ["whatsapp"]
+    container_name: pulso-evolution-pg-dev
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: evolution
+      POSTGRES_DB: evolution
+    volumes:
+      - pulso-evolution-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   caddy:
     image: caddy:2
     profiles: ["stack"]
@@ -137,4 +201,6 @@ services:
 volumes:
   pulso-pg-dev:
   pulso-minio-dev:
+  pulso-evolution-instances:
+  pulso-evolution-pg:
   pulso-stack-data:
