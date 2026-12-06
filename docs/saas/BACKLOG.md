@@ -476,3 +476,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-06 · M10 integração · concluída · `730ab66` `2015ac3` · `webhook.deliver` e `wa.send` conferem os direitos com motivo; e-mail `pending` órfão reenfileirado pela limpeza.
 - 2026-12-06 · M10-T3 · concluída · `806e05b` `4d771ea` `2675696` · `tenant.export`, link de 72 h por e-mail, Minha conta e superadmin; `test/exportacao.test.mjs` (pacote de A sem `MARCA_B_`), isolamento com a rota nova.
 - 2026-12-06 · M10-T4 · concluída · `4dbc9c2` `0f5226b` · aviso D-7, exportação obrigatória, `tenant.purge` em ensaio e real com relógio injetado; `test/offboarding.test.mjs`.
+- 2026-12-06 · integração (M10y) · concluída · `saas/m10` (`bb727c5` merge da `saas/m10y` 1006069, `96e5056` `wa-inbound-fila` conferido pelo banco, sem cronômetro) · migrações 5000 e 5001 no retrato; testes 513 (508 passam, 5 pulados), isolamento 193/193.
