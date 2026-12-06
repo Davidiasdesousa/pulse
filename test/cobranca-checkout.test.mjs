@@ -422,6 +422,20 @@ test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); fa
   assert.equal((await A.db.one("SELECT status FROM accounts WHERE id = 'acc_i3_2'")).status, "cancelled");
   const aud = await A.db.one("SELECT meta_json FROM platform_audit WHERE action = 'account.asaas_cancel' AND target_id = 'acc_i3_2'");
   assert.match(aud.meta_json, /failed/);
+  // Revisao M8 (menor 6): forcar cancelled de novo, com o cancelamento no Asaas pendente, tenta de
+  // novo (nao 409) e cancela todas as assinaturas vivas da conta, inclusive a que so existe no Asaas.
+  criados.subscriptions.push({ object: "subscription", id: "sub_asaas_so_la", customer: "cus_i3_2", externalReference: "outra", value: 99, status: "ACTIVE" });
+  const subLocal = (await A.db.one("SELECT asaas_subscription_id FROM subscriptions WHERE account_id = 'acc_i3_2' AND asaas_subscription_id IS NOT NULL")).asaas_subscription_id;
+  const antes3 = pedidos.length;
+  const r3 = await A.http("POST", "/api/platform/accounts/acc_i3_2/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "tentar de novo" } });
+  assert.deepEqual([r3.status, r3.json.asaasCancel], [200, "done"], JSON.stringify(r3.json));
+  const apagadas = pedidos.slice(antes3).filter((p) => p.method === "DELETE").map((p) => p.path.split("/").pop()).sort();
+  assert.deepEqual(apagadas, [subLocal, "sub_asaas_so_la"].sort());
+  assert.equal((await A.db.one("SELECT COUNT(*) AS n FROM subscriptions WHERE account_id = 'acc_i3_2' AND status <> 'cancelled'")).n, 0);
+  // Nada mais a cancelar: agora sim 409.
+  for (const x of criados.subscriptions) if (x.customer === "cus_i3_2") x.status = "INACTIVE";
+  const r4 = await A.http("POST", "/api/platform/accounts/acc_i3_2/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "de novo" } });
+  assert.deepEqual([r4.status, r4.json.code], [409, "SAME_STATUS"]);
 });
 
 test("primeiro vencimento: fim do teste se ainda vale; senao hoje (Brasilia)", () => {
