@@ -3,14 +3,14 @@
 **Escopo:** o branch inteiro. É a `saas/m10` em `04ee21e` (trilhas A e B integradas, com as correções da revisão de segurança da M8) mais a `saas/m10x` (M10-T1, T5, T6 e T7).
 
 **Fora do escopo desta rodada:**
-- As áreas da `saas/m10y` (chave por clínica com HKDF, `tenant.export`, offboarding e purge). Elas têm revisão própria e entram neste checklist quando a `saas/m10y` for integrada (seção "Complemento M10y", pendente).
+- A revisão dedicada das áreas da `saas/m10y` (chave por clínica com HKDF, `tenant.export`, offboarding e purge), que não é repetida aqui. Depois da integração (`saas/m10` em `28ef433`), essas áreas entraram neste checklist com evidência, na seção "Complemento M10y". Os achados daquela revisão aparecem lá como **em correção**.
 - A infraestrutura (Coolify, Traefik, Postgres gerenciado e backups), que fica para a M9a/M9b. Os itens que dependem dela estão marcados como **infra**.
 
 **Método:**
 1. Leitura do código pelos pontos de controle: autenticação, sessão, acesso, validação, criptografia, erros e logs, dados, comunicação, configuração, arquivos e API.
 2. As suítes automáticas como evidência:
-   - `test/isolation.test.mjs`: 191/191 rotas de `/api/admin` e `/api/v1`.
-   - `test/isolation-fronteiras.test.mjs`: 54 rotas de fronteira (plataforma, tokens, host e webhooks).
+   - `test/isolation.test.mjs`: 193/193 rotas de `/api/admin` e `/api/v1`.
+   - `test/isolation-fronteiras.test.mjs`: 56 rotas de fronteira (plataforma, tokens, host, webhooks e o link da exportação).
    - Testes de corrida (D20).
 3. `npm audit --omit=dev --audit-level=high`, que deu 0 vulnerabilidades e agora roda no CI.
 
@@ -40,6 +40,8 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | A10 | Segredo do webhook de saída (`webhooks.secret`) guardado em claro no banco | Baixa (V6.4) | Pendente (P5). Entra no cofre por clínica (M10-T2) ou fica como está, por decisão |
 | A11 | Logs em texto (`console`), não em JSON como diz a D19 | Baixa (V7.1) | Pendente (P6), na M9a |
 | A12 | Sem antivírus nos anexos e exames enviados | Baixa (V12.4.2) | Aceito: só PDF, PNG e JPEG com assinatura conferida, servidos em sandbox (P7) |
+| A13 | O link assinado da exportação de uma clínica baixava o pacote no host (subdomínio ou domínio próprio) de outra clínica. Só quem já tem o link consegue isso, mas o host de B entregava dado de A | Baixa (isolamento) | **Corrigido** `91ab5d2`; a suíte das fronteiras cobre a rota (passada 4f) |
+| Y1..Y4 | Achados da revisão dedicada da M10y (ver Complemento M10y) | Da revisão M10y | **Em correção** na `saas/m10y` |
 
 **Avaliação do A5 (pedido do controlador):**
 - Os tokens têm de 80 a 96 bits aleatórios (`makeToken` com `crypto.randomBytes` em `server/db.mjs:7`; prefixos `cnf_`/`trg_`/`cfm_`/`prop_` mais 10 a 14 bytes). Mesmo a 1000 tentativas por segundo, achar um token válido levaria muito mais tempo que a vida do sistema.
@@ -58,7 +60,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 1.4.1 | Controle de acesso em ponto confiável (servidor) | Atende | `server/auth.mjs:766` (`requireAuth`), `server/auth.mjs:561` (`activeClinic`), `server/auth.mjs:502` (`roleGuard`), `server/platform/auth.mjs:83` (`requirePlatformAdmin`) |
 | 1.4.4 | Mecanismo único de controle de acesso | Atende | `/api/admin` passa sempre por `requireAuth` + `activeClinic` (`server/index.mjs`, montagem das rotas `/api/admin`); `/api/v1` pela chave (`server/auth.mjs:728`) |
 | 1.5.1 | Requisitos de validação de entrada definidos | Parcial | Validação por rota, sem esquema central (JSON Schema). Ver V13.2.2 |
-| 1.6.1 | Política de gestão de chaves | Parcial | Chave mestra em arquivo `0600` (`server/secrets.mjs:41`); chave por clínica e recifragem na M10-T2 (M10y) |
+| 1.6.1 | Política de gestão de chaves | Parcial | Chave mestra em arquivo `0600` (`server/secrets.mjs:41`); chave por clínica por HKDF e recifragem (M10-T2, ver Complemento M10y) |
 | 1.7.1 | Formato e destino comuns de log | Parcial | `audit_log` (`server/security.mjs:121`) e `platform_audit` (`server/platform/audit.mjs:12`); log de processo em texto (A11) |
 | 1.8.1 | Dados sensíveis identificados e classificados | Atende | Anexo I do DPA (`docs/saas/legal/dpa-operador.md`) e o redator clínico (`server/fila.mjs:140`, `CLINICAL_KEYS`) |
 | 1.9.1 | Comunicação cifrada entre componentes | Infra | TLS no Traefik; Postgres e Evolution na rede interna do Coolify (M9a) |
@@ -123,7 +125,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 4.1.2 | Atributos de acesso não manipuláveis pelo usuário | Atende | A clínica do `X-Clinic-Id`/`clinicId` só vale se o usuário é membro (`server/auth.mjs:561`); o suporte fica preso à clínica da impersonação (`server/auth.mjs`, ramo `req.impersonation` do `activeClinic`) |
 | 4.1.3 | Menor privilégio | Atende | Papéis e acessos por membro (`roleGuard`, `server/auth.mjs:502`); recepção sem prontuário e redator clínico (`server/fila.mjs:140`); superadmin sem dado clínico (Q17); admin `support` sem ação de dono (`server/platform/routes.mjs`, `soDono`) |
 | 4.1.5 | Falha fechada | Atende | Direitos da conta com erro dão 503 (`server/billing/site-publico.mjs:23-34`, `server/billing/direitos-jobs.mjs`); limite de plano dentro da tx |
-| 4.2.1 | IDOR e isolamento entre clínicas | Atende | `test/isolation.test.mjs` (191/191) e `test/isolation-fronteiras.test.mjs` (54: 41 exercitadas + 13 na allowlist com motivo). RLS adiado (M10-T6) |
+| 4.2.1 | IDOR e isolamento entre clínicas | Atende | `test/isolation.test.mjs` (193/193) e `test/isolation-fronteiras.test.mjs` (56: 43 exercitadas + 13 na allowlist com motivo). RLS adiado (M10-T6) |
 | 4.2.2 | CSRF | Atende | `server/security.mjs:223-247` (Origin exata do host classificado, M8-T7) e `SameSite=Strict` |
 | 4.3.1 | Interface administrativa com MFA | Parcial (A6) | Superadmin com TOTP obrigatório (`server/platform/auth.mjs:83-100`); o dono da clínica (gestão) sem MFA |
 | 4.3.2 | Sem listagem de diretório | Atende | `express.static` sem índice; `/midia` só por regex (`server/midia.mjs`) |
@@ -145,19 +147,19 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 5.3.4 | Consulta parametrizada | Atende | Interface `Db` com `?` traduzido para `$n` (`server/data/pg.mjs:52`) |
 | 5.3.5 | SQL dinâmico só de lista fixa | Atende | Ex.: `ORDER BY` por mapa (`server/datasus.mjs:2533`); colunas de `UPDATE` vêm de chaves internas |
 | 5.3.8 | Injeção de comando do SO | Atende | Único `execFileSync` com argumentos em lista e caminho interno (`server/datasus.mjs:763`) |
-| 5.3.9 | Inclusão de arquivo e caminho | Atende | Chave de storage montada e saneada (`server/storage/common.mjs:53-58`); `/midia` por regex |
+| 5.3.9 | Inclusão de arquivo e caminho | Atende | Chave de storage montada e saneada (`server/storage/common.mjs:76-82`); `/midia` por regex |
 | 5.5.1, 5.5.3 | Desserialização segura | Atende | Só `JSON.parse` (sem XML nem objetos serializados) |
 
 ## V6: Criptografia armazenada
 
 | ID | Requisito | Status | Evidência |
 |---|---|---|---|
-| 6.1.1, 6.1.3 | Dado regulado (saúde) cifrado em repouso | Infra/Parcial | Segredos de integração com AES-256-GCM (`server/secrets.mjs:63-90`); o prontuário fica em claro no banco, e a proteção em repouso depende do disco e do backup cifrados (M9a). Complemento da M10y (chave por clínica) pendente |
-| 6.2.1 | Falha segura | Atende | GCM com tag; erro ao decifrar não devolve texto (`server/secrets.mjs:72-90`) |
+| 6.1.1, 6.1.3 | Dado regulado (saúde) cifrado em repouso | Infra/Parcial | Segredos de integração com AES-256-GCM (`server/secrets.mjs:94-112`); o prontuário fica em claro no banco, e a proteção em repouso depende do disco e do backup cifrados (M9a). os segredos de clínica usam a chave dela (Complemento M10y) |
+| 6.2.1 | Falha segura | Atende | GCM com tag; erro ao decifrar não devolve texto (`server/secrets.mjs:103-112`, `server/secrets.mjs:153-170`) |
 | 6.2.2, 6.2.5 | Algoritmos aprovados e sem modo inseguro | Atende | AES-256-GCM, scrypt, SHA-256 e HMAC-SHA256 do `node:crypto` |
-| 6.2.6 | IV/nonce único | Atende | IV aleatório de 96 bits por cifragem (`server/secrets.mjs:65`) |
+| 6.2.6 | IV/nonce único | Atende | IV aleatório de 96 bits por cifragem (`server/secrets.mjs:95`) |
 | 6.3.1 | Aleatório de segurança com CSPRNG | Atende | `crypto.randomBytes` (`server/db.mjs:3-9`); `Math.random` só no intervalo entre envios (`server/whatsapp.mjs:109`) |
-| 6.4.1, 6.4.2 | Gestão e isolamento de chaves | Parcial (A10) | Chave mestra em arquivo `0600` (`server/secrets.mjs:15-41`); chave por clínica na M10-T2; segredo do webhook de saída em claro |
+| 6.4.1, 6.4.2 | Gestão e isolamento de chaves | Parcial (A10) | Chave mestra em arquivo `0600` (`server/secrets.mjs:22-56`); chave por clínica (Complemento M10y); segredo do webhook de saída em claro |
 
 ## V7: Erros e logs
 
@@ -169,8 +171,8 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 7.2.1, 7.2.2 | Decisões de autenticação e acesso registradas | Parcial | Login e suporte, sim; negações 403 do `activeClinic` só aparecem via `audit_log` das escritas |
 | 7.3.1 | Injeção de log | Atende | Caminho do Express sem quebra de linha; mensagens cortadas |
 | 7.3.3, 7.3.4 | Proteção e sincronismo de log | Infra | M9a |
-| 7.4.1 | Mensagem genérica com id para o suporte | Atende (com A4) | `server/index.mjs:395-415`: em produção, 5xx sai como "Erro interno no servidor." e `INTERNAL_ERROR`, e o detalhe vai para o log |
-| 7.4.2, 7.4.3 | Tratamento de exceções e último recurso | Atende | Tratador global (`server/index.mjs:395`); jobs com retentativa e fila de falhas (`server/jobs/boss.mjs`) |
+| 7.4.1 | Mensagem genérica com id para o suporte | Atende (com A4) | `server/index.mjs:398-418`: em produção, 5xx sai como "Erro interno no servidor." e `INTERNAL_ERROR`, e o detalhe vai para o log |
+| 7.4.2, 7.4.3 | Tratamento de exceções e último recurso | Atende | Tratador global (`server/index.mjs:398`); jobs com retentativa e fila de falhas (`server/jobs/boss.mjs`) |
 
 ## V8: Proteção de dados
 
@@ -181,11 +183,11 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 8.1.5, 8.1.6 | Backup e proteção do backup | Infra | Backup horário do Coolify (D14), M9a; retenção nos textos legais |
 | 8.2.2 | Nada sensível no armazenamento do navegador | Atende | `localStorage` só com preferências e o id da clínica ativa (`src/lib/api.ts`, `src/App.tsx`) |
 | 8.3.1 | Dado sensível fora da URL | Parcial | Sessão e chave da API fora da URL; os links do paciente levam o token no caminho, por desenho (`Referrer-Policy: strict-origin-when-cross-origin`, `server/security.mjs:164`) |
-| 8.3.2 | Titular exporta e remove os próprios dados | Atende | Exportação e arquivamento por paciente (e2e "LGPD"); exportação total da clínica na M10-T3 (M10y) |
+| 8.3.2 | Titular exporta e remove os próprios dados | Atende | Exportação e arquivamento por paciente (e2e "LGPD"); exportação total da clínica (M10-T3, Complemento M10y) |
 | 8.3.3 | Linguagem clara sobre o tratamento | Atende | `docs/saas/legal/` e `/legal/*.html` (M10-T7) |
 | 8.3.4 | Dado sensível identificado | Atende | DPA, Anexo I |
 | 8.3.5 | Acesso a dado sensível auditado | Atende | `audit_log` das rotas da clínica; suporte auditado e visível ao dono |
-| 8.3.8 | Retenção e exclusão | Parcial | Política nos textos legais (Q7, Q16); purge na M10-T4 (M10y) |
+| 8.3.8 | Retenção e exclusão | Atende (achados em correção) | Política nos textos legais (Q7, Q16); offboarding e purge (M10-T4, Complemento M10y) |
 
 ## V9: Comunicação
 
@@ -217,10 +219,10 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 
 | ID | Requisito | Status | Evidência |
 |---|---|---|---|
-| 12.1.1 | Tamanho máximo | Atende | 8 MB por arquivo (`server/fila.mjs:34`); corpo JSON 12/8/2 MB por área (`server/index.mjs:223-225`); webhook gerenciado com 40 MB só com token válido |
+| 12.1.1 | Tamanho máximo | Atende | 8 MB por arquivo (`server/fila.mjs:34`); corpo JSON 12/8/2 MB por área (`server/index.mjs:224-226`); webhook gerenciado com 40 MB só com token válido |
 | 12.1.3 | Cota por usuário ou clínica | Atende | `storage_mb` do plano (`server/fila.mjs:875-883`) |
 | 12.2.1 | Conteúdo confere com o tipo | Atende | Assinatura do arquivo (`server/fila.mjs:37-43`) |
-| 12.3.1, 12.3.2 | Nome do usuário não vira caminho | Atende | Chave gerada pelo servidor (`server/storage/common.mjs:53-58`) |
+| 12.3.1, 12.3.2 | Nome do usuário não vira caminho | Atende | Chave gerada pelo servidor (`server/storage/common.mjs:76-82`) |
 | 12.3.4 | Download refletido | Atende | `Content-Disposition` com nome codificado (`server/fila.mjs:51`) |
 | 12.4.1 | Fora da raiz web | Atende | Bucket privado e download pela API com checagem de acesso (D9) |
 | 12.4.2 | Antivírus | **Não atende** (A12) | Aceito, com mitigação |
@@ -248,8 +250,8 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 14.2.1 | Componentes atualizados | Atende | `npm audit` no CI |
 | 14.2.2 | Recursos desnecessários removidos | Atende | Demo desligado em produção (`server/security.mjs:22-27`); Baileys fora do SaaS (M5-T5); `/api/public/clinics` 404 no SaaS |
 | 14.2.5 | SBOM | Não atende | Baixa; `package-lock.json` como inventário |
-| 14.3.2 | Sem modo de depuração em produção | Atende | Mensagem genérica com `NODE_ENV=production` (`server/index.mjs:395-415`) |
-| 14.3.3 | Cabeçalho sem versão | Atende | `x-powered-by` desligado (`server/index.mjs:203`) |
+| 14.3.2 | Sem modo de depuração em produção | Atende | Mensagem genérica com `NODE_ENV=production` (`server/index.mjs:398-418`) |
+| 14.3.3 | Cabeçalho sem versão | Atende | `x-powered-by` desligado (`server/index.mjs:204`) |
 | 14.4.1 | `Content-Type` com charset | Atende | Express/`res.json`; textos `text/plain; charset=utf-8` |
 | 14.4.3 | CSP | Atende | `server/security.mjs:143-168` (script só `self`; estilo com `unsafe-inline`, aceito) |
 | 14.4.4 | `nosniff` | Atende | `server/security.mjs:162` |
@@ -259,12 +261,46 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 14.5.2 | `Origin` não é prova de autenticação | Atende | Só para CSRF e CORS |
 | 14.5.3 | CORS com lista | Atende | `server/security.mjs:181-200` (só `PULSO_CORS_ORIGIN`) |
 
-## Complemento M10y (pendente)
+## Complemento M10y: proteção de dados e arquivos
 
-Quando a `saas/m10y` (chave por clínica com HKDF, `tenant.export`, offboarding e purge) for integrada, entram aqui, com evidência `arquivo:linha`:
-- V6.1, V6.4: chave por clínica e recifragem;
-- V8.3.2, V8.3.8: exportação total e purge com retenção (Q16);
-- V12: ZIP, link assinado de 72 h e limpeza do storage.
+Áreas integradas com a `saas/m10y` (merge `0bd06a6`, `saas/m10` em `28ef433`).
+
+A revisão dedicada da M10y não foi repetida. Os achados dela estão sendo corrigidos na `saas/m10y` e aparecem aqui como **em correção**. O que esta revisão acrescentou é o achado A13, sobre o host da clínica.
+
+### V6: chave por clínica (M10-T2)
+
+| ID | Requisito | Status | Evidência |
+|---|---|---|---|
+| 6.2.2 | Algoritmo aprovado | Atende | Subchave da clínica por HKDF-SHA256 (chave mestra, sal fixo, `clinic:<id>`, 32 bytes): `server/secrets.mjs:83-87`. AES-256-GCM: `server/secrets.mjs:94-112` |
+| 6.2.1, 6.2.6 | Falha segura e IV único | Atende | IV de 96 bits por cifragem (`server/secrets.mjs:95`). `v2:<clínica>` vai como AAD, então trocar o id do prefixo quebra a tag (`server/secrets.mjs:137-145`). Na leitura, um v2 de outra clínica devolve vazio (`server/secrets.mjs:153-170`). Teste: `test/segredos-clinica.test.mjs:37` |
+| 6.4.1 | Isolamento de chave por inquilino | Atende | Gravam com `{ clinicId }`: WhatsApp (`server/whatsapp.mjs:319`) e IA (`server/ai.mjs:423`). Leem com `{ clinicId }`: `server/whatsapp.mjs:240`, `:247`, `:288` e `server/ai.mjs:365` |
+| 6.4.2 | Rotação e recifragem | Atende | `recifrarParaClinica` é idempotente e devolve `null` quando não consegue ler, para não gravar lixo (`server/secrets.mjs:176-186`). A fila `secrets.reencrypt` é exclusiva, roda em lotes com trava e só faz `UPDATE` condicional (`server/jobs/handlers/secrets-reencrypt.mjs:1-22`). O TOTP da plataforma fica no `enc1` (é da plataforma). Teste: `test/segredos-clinica.test.mjs:66`, `:80` |
+| 6.4.2 | Leitura do `enc1` depois da migração | **Em correção** (revisão M10y, menor) | Flag para recusar `enc1` num segredo de clínica depois da recifragem |
+| — | Segredo do webhook de saída | Pendente (A10, P5) | Continua em claro (`server/jobs/handlers/secrets-reencrypt.mjs:14`) |
+
+### V8: exportação total (M10-T3) e offboarding (M10-T4)
+
+| ID | Requisito | Status | Evidência |
+|---|---|---|---|
+| 8.3.2 | Exportação total dos dados da clínica | Atende | Pacote ZIP com JSON de cada tabela e os arquivos (`server/lgpd/exportacao.mjs:96-122`). Toda tabela com `clinic_id` entra no pacote ou fica de fora com motivo (`server/lgpd/exportacao.mjs:40`, `:76-79`). Teste: `test/exportacao.test.mjs:104` |
+| 8.1.x | Só dado da clínica, sem segredos | Atende | Cada tabela é filtrada por `clinic_id` (`server/lgpd/exportacao.mjs:104`). Colunas `*_token`, `*_secret`, `*_enc` e `*_hash` saem do pacote (`server/lgpd/exportacao.mjs:32-33`, `:85-87`). Os arquivos vêm do prefixo da clínica, sem `exports/` (`server/lgpd/exportacao.mjs:122`). Teste com `MARCA_B_`: `test/exportacao.test.mjs:115` |
+| 4.1.3, 8.3.5 | Quem pede a exportação | Atende | Só o dono da conta (`server/lgpd/rotas.mjs:26-34`, `:43-46`). O superadmin pede só como dono da plataforma, com motivo e auditoria; a resposta não traz o link, que vai por e-mail para o dono da conta, porque a plataforma não baixa dado clínico (Q17): `server/lgpd/rotas.mjs:63-75`. Teste: `test/exportacao.test.mjs:200` |
+| 8.3.1, 3.5.x | Link de download | Atende | HMAC com subchave do cofre sobre id e validade, comparado em tempo constante (`server/lgpd/exportacao.mjs:184-192`, `server/secrets.mjs:64-74`). Validade de 72 h (`server/lgpd/exportacao.mjs:23`). O link só vale para a geração gravada do pacote (`server/lgpd/rotas.mjs:101-106`). As respostas saem com `no-store` e `no-referrer` (`server/lgpd/rotas.mjs:89-90`) |
+| 4.2.1 | Link no host de outra clínica | Atende (A13, corrigido) | `server/lgpd/rotas.mjs:101-106` (`91ab5d2`). Teste: `test/isolation-fronteiras.test.mjs`, passada 4f |
+| 8.3.8 | Retenção e exclusão | Atende | Fluxo: carência, depois 90 dias de leitura (Q7), depois o aviso D-7 com exportação obrigatória, depois o ensaio e, por fim, o real (`server/lgpd/purge.mjs:1-18`, `server/billing/crons.mjs:395-408`). Sem `dryRun: false` explícito, o purge roda como ensaio (`server/lgpd/purge.mjs:130-131`). O real relê a conta e aborta se ela foi reativada, se o cancelamento mudou ou se o prazo não venceu (`server/lgpd/purge.mjs:96-107`, `:136-140`). Ele marca `purge_started_at` (`server/lgpd/purge.mjs:170-172`) e, antes de apagar, exige a exportação feita depois do cancelamento (Q16). Testes: `test/offboarding.test.mjs:124`, `:138`, `:152`, `:173` |
+| 8.3.8 | `PULSO_PURGE_REAL=0` | **Em correção** (revisão M10y) | Hoje só o cron respeita a flag (`server/billing/crons.mjs:408`). Um purge real que já estava na fila ainda roda |
+| 8.3.8 | Aviso D-7 | **Em correção** (revisão M10y, menor) | Marcar o aviso só quando o e-mail sair de fato |
+| 8.3.5, 7.1.x | Auditoria do offboarding | Atende (menor em correção) | `tenant.purge.*` em `platform_audit` (`server/lgpd/purge.mjs:138`, `:177`). **Em correção:** tirar o IP do suporte do `audit_log` exportado e restringir o `email_outbox` à clínica |
+
+### V12: arquivos do pacote e do purge
+
+| ID | Requisito | Status | Evidência |
+|---|---|---|---|
+| 12.1.1 | Tamanho máximo | **Em correção** (revisão M10y) | Hoje o único limite é o do ZIP sem ZIP64: 4 GiB e 65 535 entradas (`server/lgpd/zip.mjs:62`, `:75`, `:115`), e o pacote inteiro fica em memória (`server/lgpd/zip.mjs:1-5`). Correção: teto de 1 GiB com `EXPORT_TOO_LARGE` |
+| 12.3.1 | Nome dentro do ZIP | Atende | Nome relativo, sem `..` e sem segmento vazio (`server/lgpd/zip.mjs:31-35`). Teste: `test/exportacao.test.mjs:83` |
+| 12.3.4 | Download refletido | Atende | O nome do anexo é saneado (`server/lgpd/rotas.mjs:117-119`) e a resposta sai com `nosniff` |
+| 12.4.1 | Pacote fora da raiz web | Atende | Storage privado em `clinics/<id>/exports/` (`server/lgpd/exportacao.mjs:271-275`), baixado só pelo link assinado, por stream |
+| 12.x | Limpeza do storage no purge | Atende (menor em correção) | O purge apaga o prefixo inteiro da clínica, inclusive os pacotes (`server/lgpd/purge.mjs:109-115`; prefixo saneado em `server/storage/common.mjs:69-73`) e varre de novo no fim. **Em correção:** um ZIP órfão quando uma exportação concorre com o purge |
 
 ## Plano das pendências
 
