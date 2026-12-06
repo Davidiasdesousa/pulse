@@ -77,8 +77,22 @@ function formatMessage(m) {
 }
 
 const baseOrigin = (req) => origemDoPainel(req);
-/** Origem que a Evolution usa para chamar o webhook (M5): env explicita, ou a do painel. */
-const webhookBase = (req) => String(process.env.PULSO_EVOLUTION_WEBHOOK_BASE || "").trim() || baseOrigin(req);
+/**
+ * Origem que a Evolution usa para chamar o webhook (M5): PULSO_EVOLUTION_WEBHOOK_BASE, depois
+ * PULSO_PUBLIC_URL. Revisao do M5a (menor 4): em producao uma delas e obrigatoria (503 sem elas);
+ * o Host do pedido nunca vira o endereco do webhook la (um Host forjado mandaria os eventos da
+ * clinica para outro lugar). Fora de producao (dev), cai na origem do painel.
+ * @param {any} req
+ * @param {Record<string, string|undefined>} [env]
+ */
+export function webhookBase(req, env = process.env) {
+  const explicita = String(env.PULSO_EVOLUTION_WEBHOOK_BASE || "").trim() || String(env.PULSO_PUBLIC_URL || "").trim();
+  if (explicita) return explicita;
+  if (env.NODE_ENV === "production") {
+    throw Object.assign(new Error("Endereço do webhook não configurado (PULSO_EVOLUTION_WEBHOOK_BASE ou PULSO_PUBLIC_URL)."), { status: 503, code: "WA_WEBHOOK_BASE_MISSING" });
+  }
+  return baseOrigin(req);
+}
 
 /** /api/admin/whatsapp — Conversas e Conexoes da clinica ativa. */
 const CONTACT_SELECT = `

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
+import { webhookBase } from "../server/routes-whatsapp.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
 import { createWhatsAppService } from "../server/whatsapp.mjs";
 import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
@@ -461,4 +462,11 @@ test("revisão do M5a, I-4: dois connects juntos: um passa, o outro recebe 409; 
   // Concessão vencida (processo caiu no meio) não trava a clínica.
   await app.db.run("UPDATE wa_connections SET managed_connect_until = ? WHERE clinic_id = ?", [Date.now() - 1000, CLI]);
   assert.equal((await api("/connect", "POST", {})).status, 200);
+});
+
+test("revisão do M5a, menor 4: endereço do webhook só da env em produção (nunca o Host do pedido)", () => {
+  const req = { protocol: "https", get: (h) => (h === "host" ? "atacante.example" : undefined) };
+  assert.throws(() => webhookBase(req, { NODE_ENV: "production" }), (e) => e.status === 503 && e.code === "WA_WEBHOOK_BASE_MISSING");
+  assert.equal(webhookBase(req, { NODE_ENV: "production", PULSO_PUBLIC_URL: "https://app.pulso.example" }), "https://app.pulso.example");
+  assert.equal(webhookBase(req, { NODE_ENV: "production", PULSO_PUBLIC_URL: "https://app.pulso.example", PULSO_EVOLUTION_WEBHOOK_BASE: "http://pulso-api:4320" }), "http://pulso-api:4320");
 });
