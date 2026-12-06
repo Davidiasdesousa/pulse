@@ -410,8 +410,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return Boolean(waId && (await q.one("SELECT 1 FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId])));
   }
 
-  /** Mensagem recebida de um paciente/lead (qualquer provedor). */
-  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }) {
+  /**
+   * Mensagem recebida de um paciente/lead (qualquer provedor). `esperarGanchos`: o worker da fila
+   * `wa.inbound` espera a distribuicao e a IA (que so enfileira `ai.reply`) terminarem; quem
+   * responde HTTP na hora (Baileys no processo) nao espera.
+   */
+  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }, { esperarGanchos = false } = {}) {
     const body = String(text || "").trim().slice(0, 8000);
     if (!digitsOnly(phone) || !body) return null;
     // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
@@ -424,8 +428,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     });
     if (!gravado) return { duplicate: true };
     const { contact, message, isNew } = gravado;
-    // Fora da tx e sem aguardar: a IA pode demorar (LLM/WhatsApp).
-    void fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
+    // Fora da tx. Sem esperarGanchos, sem aguardar: regras automaticas mandam mensagem pelo WhatsApp.
+    const ganchos = fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
+    if (esperarGanchos) await ganchos;
     return { contactId: contact.id, messageId: message.id };
   }
 

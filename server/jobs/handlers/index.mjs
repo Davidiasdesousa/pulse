@@ -1,6 +1,7 @@
 // Registro dos handlers de cada fila (spec §4.3). Cada arquivo desta pasta exporta uma
 // fábrica `(deps) => async (data, job) => ...`; lançar erro = falha (retentativa pela política).
 import { QUEUES } from "../boss.mjs";
+import { createAiReplyHandler } from "./ai-reply.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 
 /**
@@ -9,4 +10,5 @@ import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
+  jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
 }
