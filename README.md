@@ -52,6 +52,8 @@ O Pulso é grátis. O pedágio não custa nada, só faz isso aqui antes de insta
 git clone https://github.com/matheusmongarde/pulse.git
 cd pulse
 ./instalar.sh
+docker compose -f docker-compose.dev.yml up -d
+export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
 npm start
 ```
 
@@ -61,10 +63,12 @@ npm start
 git clone https://github.com/matheusmongarde/pulse.git
 cd pulse
 powershell -ExecutionPolicy Bypass -File instalar.ps1
+docker compose -f docker-compose.dev.yml up -d
+$env:DATABASE_URL = "postgres://pulso:pulso@127.0.0.1:5434/pulso"
 npm start
 ```
 
-Abra <http://127.0.0.1:4320/admin> e crie a conta de quem manda na clínica. Precisa do Node.js 22.13 ou mais novo. Prefere Docker? Veja [Docker e Dokploy](#docker-e-dokploy).
+Abra <http://127.0.0.1:4320/admin> e crie a conta de quem manda na clínica. Precisa do Node.js 22.13 ou mais novo e de um Postgres 17 (o `docker-compose.dev.yml` sobe um com Docker, na porta 5434). Prefere Docker para tudo? Veja [Docker e Dokploy](#docker-e-dokploy).
 
 Quer só dar uma olhada antes? Abra <http://127.0.0.1:4320/admin?demo> e entre na clínica de exemplo, cheia de pacientes, agenda e caixa de três meses. Também dá para ver como cada pessoa da equipe enxerga o sistema: `?demo=recepcao`, `?demo=enfermagem` ou `?demo=medico`.
 
@@ -76,7 +80,7 @@ Quer só dar uma olhada antes? Abra <http://127.0.0.1:4320/admin?demo> e entre n
 
 ## Sobre
 
-Sistema de gestão para clínicas particulares e credenciadas ao SUS. Junta o site que agenda sozinho, a recepção, o consultório e a gestão numa aplicação local, com dados em SQLite na sua máquina.
+Sistema de gestão para clínicas particulares e credenciadas ao SUS. Junta o site que agenda sozinho, a recepção, o consultório e a gestão numa aplicação só, com os dados num banco Postgres.
 
 > Cada pessoa da equipe vê só o que é dela, no espírito do PEC: a recepção cuida de fila, agenda, conversas e caixa e **nunca vê prontuário**; a enfermagem faz a escuta; quem atende abre o prontuário; a gestão vê tudo.
 
@@ -127,13 +131,14 @@ A chave Pix da clínica é cadastrada pela gestão em **Estúdio do Site**. Sem 
 
 - **Interface:** React 19, TypeScript, Vite, three.js (corpo 3D) e lucide-react.
 - **Servidor:** Node.js, Express 5 e módulos ES.
-- **Persistência:** SQLite local (`node:sqlite`), com as tabelas criadas e atualizadas pelo próprio servidor.
+- **Persistência:** Postgres 17 (`pg`), com o schema versionado em migrações (`server/migrations/`, aplicadas por `npm run migrate`). A base DATASUS/SIGTAP continua num arquivo SQLite local (`data/sus.sqlite`).
 - **Integrações:** Pix EMVCo com QR, WhatsApp, provedores de IA com chave própria, base DATASUS/SIGTAP, webhooks e API v1.
 
 ## Requisitos
 
 - Node.js 22.13 ou superior (recomendado: a versão LTS).
 - npm (vem junto com o Node).
+- Postgres 17. Para desenvolver: `docker compose -f docker-compose.dev.yml up -d` (porta 5434; usuário, senha e banco `pulso`).
 - Para WhatsApp, IA e outras integrações, as contas e chaves de cada serviço, configuradas dentro do Pulso.
 
 ## Instalação e execução
@@ -144,6 +149,8 @@ Com o instalador (instala as dependências e gera a interface):
 git clone https://github.com/matheusmongarde/pulse.git
 cd pulse
 ./instalar.sh        # no Windows: powershell -ExecutionPolicy Bypass -File instalar.ps1
+docker compose -f docker-compose.dev.yml up -d
+export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
 npm start
 ```
 
@@ -152,27 +159,35 @@ Ou na mão:
 ```bash
 npm ci
 npm run build
+docker compose -f docker-compose.dev.yml up -d
+export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
 npm start
 ```
 
 Abra <http://127.0.0.1:4320>. O site da clínica fica na raiz e o painel em `/admin`.
 
+Sem `DATABASE_URL` o servidor não sobe (o erro diz como subir o Postgres). Fora de produção, o `npm start` aplica as migrações pendentes sozinho. Com `NODE_ENV=production` não: rode `npm run migrate` antes de subir (e a cada atualização). Veja o `.env.example` para as variáveis do banco.
+
 ### Docker e Dokploy
 
 O repositório tem um `Dockerfile`.
 
+O container precisa de um Postgres 17 (`DATABASE_URL`). A imagem roda com `NODE_ENV=production`, então as migrações rodam antes de subir o app:
+
 ```bash
 docker build -t pulso .
-docker run -d --name pulso --restart unless-stopped -p 4320:4320 -v pulso-data:/app/data pulso
+docker run --rm -e DATABASE_URL=postgres://usuario:senha@host:5432/pulso pulso node server/migrate.mjs
+docker run -d --name pulso --restart unless-stopped -p 4320:4320 -v pulso-data:/app/data \
+  -e DATABASE_URL=postgres://usuario:senha@host:5432/pulso pulso
 ```
 
-Abra <http://127.0.0.1:4320/admin>. Para parar e iniciar de novo: `docker stop pulso` e `docker start pulso`. Os dados continuam no volume `pulso-data`.
+Abra <http://127.0.0.1:4320/admin>. Para parar e iniciar de novo: `docker stop pulso` e `docker start pulso`. Os dados ficam no Postgres; os arquivos, no volume `pulso-data`.
 
-**No Dokploy:** crie um serviço do tipo **Application**, escolha **GitHub** como fonte e informe `https://github.com/matheusmongarde/pulse`. O Dokploy acha o `Dockerfile` sozinho. Coloque a porta do container `4320`, ligue um domínio com HTTPS pelo proxy da plataforma e adicione um volume persistente com destino **`/app/data`**.
+**No Dokploy:** crie um serviço do tipo **Application**, escolha **GitHub** como fonte e informe `https://github.com/matheusmongarde/pulse`. O Dokploy acha o `Dockerfile` sozinho. Coloque a porta do container `4320`, ligue um domínio com HTTPS pelo proxy da plataforma, informe `DATABASE_URL` (um Postgres 17, por exemplo um serviço de banco do próprio Dokploy), rode `node server/migrate.mjs` a cada deploy (comando de pré-deploy) e adicione um volume persistente com destino **`/app/data`**.
 
-- **`/app/data` é obrigatório:** é ali que ficam o banco, a chave de criptografia, a sessão do WhatsApp, fotos, exames e anexos. Sem o volume, tudo some a cada deploy.
+- **`/app/data` é obrigatório:** é ali que ficam a base do SUS (`sus.sqlite`), a chave de criptografia, a sessão do WhatsApp, fotos, exames e anexos. Sem o volume, tudo isso some a cada deploy.
 - **Crie sua conta logo depois do deploy.** Em produção, a primeira conta pede o **código de instalação** que aparece no log do servidor ao iniciar (ou o valor de `PULSO_SETUP_TOKEN`).
-- Faça backup de `/app/data` antes de atualizar. Para atualizar, faça o redeploy mantendo o mesmo volume.
+- Faça backup do Postgres (`pg_dump`) e de `/app/data` antes de atualizar. Para atualizar, rode as migrações e faça o redeploy mantendo o mesmo volume.
 
 ### Num servidor (VPS), use um domínio com HTTPS
 
@@ -180,6 +195,7 @@ Coloque um proxy com HTTPS na frente: o do Dokploy ou Coolify, Caddy (`seu-domin
 
 | Variável | Para quê |
 | --- | --- |
+| `DATABASE_URL` | Postgres do Pulso (obrigatória), ex.: `postgres://usuario:senha@host:5432/pulso`. |
 | `PORT` / `HOST` | Porta (padrão `4320`) e endereço (padrão `127.0.0.1`; no Docker, `0.0.0.0`). |
 | `NODE_ENV=production` | Modo produção: sem demo, CORS fechado e código de instalação. |
 | `PULSO_SETUP_TOKEN` | Código de instalação fixo (senão um aleatório sai no log). |
@@ -189,9 +205,11 @@ Coloque um proxy com HTTPS na frente: o do Dokploy ou Coolify, Caddy (`seu-domin
 
 ### Desenvolvimento
 
-Em um terminal, o servidor:
+Em um terminal, o Postgres e o servidor (fora de produção o boot aplica as migrações):
 
 ```bash
+docker compose -f docker-compose.dev.yml up -d
+export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
 npm start
 ```
 
@@ -230,13 +248,15 @@ No Docker: `docker exec -it pulso node scripts/usuario.mjs --email voce@clinica.
 | `npm run dev` | Inicia a interface Vite para desenvolvimento. |
 | `npm run build` | Gera a interface de produção em `dist/`. |
 | `npm run typecheck` | Verifica os tipos TypeScript sem emitir arquivos. |
-| `npm start` | Inicia o servidor Express e serve a aplicação. |
-| `npm test` | Roda a bateria de testes: Pix, agenda, fila, recepção e caixa, prontuário, SUS, IA e segurança. |
+| `npm start` | Inicia o servidor Express e serve a aplicação (exige `DATABASE_URL`). |
+| `npm run migrate` | Aplica as migrações pendentes no Postgres de `DATABASE_URL`. |
+| `npm test` | Roda a bateria de testes: Pix, agenda, fila, recepção e caixa, prontuário, SUS, IA e segurança. Exige Postgres: `PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test` (cada execução cria e apaga bancos `pulso_test_*`). |
 
 ## Estrutura do projeto
 
 ```text
-server/                 API, SQLite, regras de negócio e integrações
+server/                 API, acesso ao Postgres, regras de negócio e integrações
+server/migrations/      Migrações do schema (aplicadas por npm run migrate)
 server/fila.mjs         Fila do dia, recepção, caixa, exames e tarefas
 server/pix.mjs          Pix EMVCo (payload, CRC16 e QR)
 server/datasus.mjs      Base DATASUS/SIGTAP e diferenças do mês
@@ -246,13 +266,13 @@ src/                    Aplicação React e telas
 public/anatomia/        Modelo 3D do corpo
 scripts/                Testes e utilitários (usuário, dados de exemplo)
 docs/                   Documentação e prints
-data/                   Banco local, chaves e arquivos (nunca vai para o git)
+data/                   Base do SUS, chaves e arquivos (nunca vai para o git)
 ```
 
 ## Dados e segurança
 
-- O banco e os arquivos da clínica ficam em `data/`. Faça backup dessa pasta antes de atualizar ou migrar.
-- **Não publique nem inclua `data/`, bancos SQLite, chaves, tokens ou sessões do WhatsApp em commits, pacotes ou prints.** Perder a chave local impede ler os segredos que já estavam cifrados.
+- O banco fica no Postgres e os arquivos da clínica em `data/`. Faça backup dos dois (`pg_dump` e a pasta) antes de atualizar ou migrar.
+- **Não publique nem inclua `data/`, dumps do banco, chaves, tokens ou sessões do WhatsApp em commits, pacotes ou prints.** Perder a chave local impede ler os segredos que já estavam cifrados.
 - A recepção nunca recebe dado clínico: o servidor corta o prontuário antes de responder, não só a tela.
 - Senhas com scrypt, sessão HttpOnly, proteção contra força bruta e CSRF, CORS fechado, webhooks que não alcançam a rede interna e chaves de API limitadas.
 - O banco **não é criptografado inteiro** (só senhas, chaves e tokens são). Use disco criptografado no servidor (FileVault, BitLocker, LUKS ou o volume criptografado do seu provedor) e backup criptografado.

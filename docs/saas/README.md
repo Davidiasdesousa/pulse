@@ -11,7 +11,7 @@ Documentos (nesta ordem):
 
 1. Leia a seção **Estado atual** do [BACKLOG](BACKLOG.md).
 2. `git status` e `git branch --show-current`. Se houver uma tarefa `[~]`, vá para o branch ou worktree anotado nela.
-3. Rode `npm test` (e, a partir do M0-T3, `node scripts/db-calls-report.mjs`) para conferir o estado real do código. Se o código e o BACKLOG divergirem, **vale o código**: corrija o BACKLOG e anote no log.
+3. Suba o Postgres de dev (`docker compose -f docker-compose.dev.yml up -d`) e rode `PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test` para conferir o estado real do código (desde a M2-T7 a suíte exige Postgres). Se o código e o BACKLOG divergirem, **vale o código**: corrija o BACKLOG e anote no log.
 4. Tarefa `[~]` com trabalho pela metade: termine-a. A próxima é a primeira `[ ]` cujas dependências estão todas `[x]`.
 5. Se o marco atual ainda não tem plano detalhado em `docs/superpowers/plans/`, escreva-o a partir das fichas do BACKLOG seguindo a skill writing-plans. As fichas já trazem arquivos, interfaces e critérios de aceite, então isso não exige entendimento novo.
 6. Execute seguindo a skill subagent-driven-development (ou executing-plans). **Não pare para perguntar:** decida, registre no *Registro de decisões* e siga. Só pare diante de uma operação irreversível, de uma ação sensível de segurança, de algo fora do repositório (push, merge, publicação, VPS) ou de um plano tão quebrado que qualquer caminho seria chute.
