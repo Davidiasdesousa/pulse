@@ -470,3 +470,20 @@ test("revisão do M5a, menor 4: endereço do webhook só da env em produção (n
   assert.equal(webhookBase(req, { NODE_ENV: "production", PULSO_PUBLIC_URL: "https://app.pulso.example" }), "https://app.pulso.example");
   assert.equal(webhookBase(req, { NODE_ENV: "production", PULSO_PUBLIC_URL: "https://app.pulso.example", PULSO_EVOLUTION_WEBHOOK_BASE: "http://pulso-api:4320" }), "http://pulso-api:4320");
 });
+
+test("revisão do M5a, menor 7: Radar pelo gerenciado só conta o contato quando a fila confirma o envio", async () => {
+  await conversaAberta();
+  const now = new Date().toISOString();
+  await app.db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pat_radar_m7', ?, 'Paciente Radar', '11977771234', ?, ?)", [CLI, now, now]);
+  const r = await api("/recovery-send", "POST", { patientId: "pat_radar_m7", queueType: "overdue_return", text: "Oi, vamos remarcar?", potentialCents: 15000 });
+  assert.equal(r.status, 202, await r.clone().text());
+  const corpo = await r.json();
+  assert.equal(corpo.queued, true);
+  assert.equal(corpo.action, null);
+  const contar = async () => Number((await app.db.one("SELECT COUNT(*) AS n FROM recovery_actions WHERE patient_id = 'pat_radar_m7'")).n);
+  assert.equal(await contar(), 0, "queued não é contato");
+  await drenarEnvio();
+  assert.equal(await contar(), 1, "a fila confirmou: contato registrado");
+  const acao = await app.db.one("SELECT status, queue_type, potential_cents FROM recovery_actions WHERE patient_id = 'pat_radar_m7'");
+  assert.deepEqual({ ...acao, potential_cents: Number(acao.potential_cents) }, { status: "contacted", queue_type: "overdue_return", potential_cents: 15000 });
+});

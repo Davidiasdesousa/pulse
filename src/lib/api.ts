@@ -1742,7 +1742,8 @@ export const api = {
       potentialCents?: number;
       scriptTitle?: string;
     }) =>
-      request<{ conversationId: string; message: WaMessage; action: Record<string, unknown> | null }>("/api/admin/whatsapp/recovery-send", {
+      /** queued: foi para a fila do WhatsApp gerenciado; o contato conta quando sair (revisão do M5a, menor 7). */
+      request<{ conversationId: string; message: WaMessage; action: Record<string, unknown> | null; queued?: boolean }>("/api/admin/whatsapp/recovery-send", {
         method: "POST",
         body,
       }),

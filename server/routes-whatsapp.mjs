@@ -10,6 +10,9 @@ import { QUEUES } from "./jobs/boss.mjs";
 import { MANAGED, parseEvolutionEvent, tokenConfere } from "./wa/evolution-managed.mjs";
 import { nomeDaInstancia } from "./wa/evolution-client.mjs";
 
+/** Campos fixos da acao do Radar registrada pelo envio na conversa. */
+const ACAO_RECUPERACAO = { status: "contacted", channel: "whatsapp", notes: "Enviado pela conversa do Bio Leitura" };
+
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
   const status = Number(err?.status) || 500;
   return res.status(status).json({ error: status >= 500 ? fallback : err.message, code: err?.code || "WHATSAPP_ERROR" });
@@ -109,6 +112,15 @@ const CONTACT_SELECT = `
   LEFT JOIN wa_ai_agents ag ON ag.id = c.assigned_agent_id AND ag.clinic_id = c.clinic_id`;
 
 export function createWhatsAppAdminRouter(db, wa, ai, team) {
+  // Revisao do M5a (menor 7): mensagem do Radar que foi pela fila wa.send conta como contato
+  // quando o envio confirma.
+  wa.setHooks({
+    onEnviada: async ({ clinicId, meta }) => {
+      if (!meta?.recoveryAction) return;
+      const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [clinicId]);
+      if (clinic) await recordRecoveryAction(db, clinic, { ...meta.recoveryAction, ...ACAO_RECUPERACAO });
+    },
+  });
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));
@@ -689,32 +701,32 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     try {
       const contact = await wa.upsertContact(req.clinic.id, { phone: digits.length <= 11 ? `55${digits}` : digits, name: patient.name });
       if (!contact.patient_id) await db.run("UPDATE wa_contacts SET patient_id = ? WHERE id = ?", [patient.id, contact.id]);
+      const acao = {
+        patientId: patient.id,
+        queueType: body.queueType,
+        appointmentId: body.appointmentId,
+        proposalId: body.proposalId,
+        potentialCents: body.potentialCents,
+        scriptUsed: body.scriptTitle,
+      };
       const msg = await wa.sendText(req.clinic.id, contact.id, await team.sign(req.clinic.id, req.user, text), {
         author: req.user.name,
         userId: req.user.id,
-        meta: { recovery: String(body.queueType || "") },
+        // recoveryAction: a fila wa.send (gerenciado) registra o contato quando o envio confirmar.
+        meta: { recovery: String(body.queueType || ""), recoveryAction: acao },
       });
-      const sent = msg.status !== "failed";
-      // So conta como "contatado" se a mensagem saiu; se falhou, fica na conversa para tentar de novo.
-      const action = sent
-        ? await recordRecoveryAction(db, req.clinic, {
-            patientId: patient.id,
-            queueType: body.queueType,
-            appointmentId: body.appointmentId,
-            proposalId: body.proposalId,
-            potentialCents: body.potentialCents,
-            status: "contacted",
-            channel: "whatsapp",
-            scriptUsed: body.scriptTitle,
-            notes: "Enviado pela conversa do Bio Leitura",
-          })
-        : null;
-      await audit(db, req, "recovery.sent", { meta: { patientId: patient.id, queueType: body.queueType, sent } });
-      res.status(sent ? 201 : 502).json({
+      // So conta como "contatado" se a mensagem saiu (revisao do M5a, menor 7: `queued` ainda nao
+      // saiu; conta quando a fila confirmar, pelo onEnviada). Falhou: fica na conversa para tentar de novo.
+      const sent = ["sent", "delivered", "read"].includes(msg.status);
+      const queued = msg.status === "queued";
+      const action = sent ? await recordRecoveryAction(db, req.clinic, { ...acao, ...ACAO_RECUPERACAO }) : null;
+      await audit(db, req, "recovery.sent", { meta: { patientId: patient.id, queueType: body.queueType, sent, queued } });
+      res.status(sent ? 201 : queued ? 202 : 502).json({
         conversationId: contact.id,
         message: formatMessage(msg),
         action,
-        ...(sent ? {} : { error: msg.error || "Não foi possível enviar agora.", code: "NOT_SENT", details: { conversationId: contact.id } }),
+        ...(queued ? { queued: true } : {}),
+        ...(sent || queued ? {} : { error: msg.error || "Não foi possível enviar agora.", code: "NOT_SENT", details: { conversationId: contact.id } }),
       });
     } catch (err) {
       sendError(res, err, "Não foi possível enviar.");

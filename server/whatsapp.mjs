@@ -172,7 +172,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     if (!permitidos().has(provider)) throw Object.assign(new Error("Esta forma de conexão não está disponível."), { status: 400, code: "PROVIDER_UNAVAILABLE" });
   };
   let baileysLib = null;
-  const hooks = { onInbound: [], onHumanReply: [] };
+  // onEnviada (revisao do M5a, menor 7): a fila wa.send confirmou o envio de uma mensagem.
+  const hooks = { onInbound: [], onHumanReply: [], onEnviada: [] };
 
   /**
    * Varios modulos ouvem (IA, multiatendimento): cada chamada acrescenta, nao substitui.
@@ -1027,7 +1028,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     try {
       const body = String(msg.body || "");
       const r = await evolution.sendText(nomeDaInstancia(clinicId), digitsOnly(contact.phone), body, typing ? { delay: Math.min(TYPING_MAX_MS, 500 + body.length * TYPING_MS_PER_CHAR) } : {});
-      await db.run("UPDATE wa_messages SET status = 'sent', wa_id = COALESCE(?, wa_id), error = NULL WHERE id = ? AND status = 'queued'", [r.waId, messageId]);
+      const marcou = await db.run("UPDATE wa_messages SET status = 'sent', wa_id = COALESCE(?, wa_id), error = NULL WHERE id = ? AND status = 'queued'", [r.waId, messageId]);
+      if (Number(marcou?.changes || 0) > 0) {
+        let meta = {};
+        try {
+          meta = JSON.parse(msg.meta_json || "{}") || {};
+        } catch {}
+        await fireHook("onEnviada", { clinicId, messageId, contactId: msg.contact_id, meta });
+      }
       return { enviada: true, waId: r.waId };
     } catch (err) {
       if (isEvolutionError(err, "EVOLUTION_TIMEOUT")) return await marcar("uncertain", AVISO_INCERTA);
