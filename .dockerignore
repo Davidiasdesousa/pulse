@@ -1,7 +1,12 @@
 node_modules
 dist
 .git
-data/*.sqlite
-data/*.sqlite-*
 docs
 *.log
+# Revisao M11 (publico menor 6): segredos locais, dados de dev, testes e artefatos de agente nao
+# entram no contexto do build (nem na camada do builder).
+.env*
+!.env.example
+data/
+test/
+.superpowers/

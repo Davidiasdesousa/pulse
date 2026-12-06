@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# Revisao M11 (publico menor 6): o token do job so le o repositorio (roda codigo de PR).
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
