@@ -13,6 +13,7 @@ import { generateAppointmentIcs } from "./ics.mjs";
 import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { createLimitePublico } from "./limite-publico.mjs";
 
 const TZ_OFFSET = "-03:00";
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;
@@ -457,6 +458,8 @@ async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token", 
 
 export function createPublicRouter(db) {
   const router = express.Router();
+  // Limite por IP nas rotas do paciente e teto de agendamentos por clinica (M10-T5, P1).
+  const limite = createLimitePublico(db);
 
   // Lista publica de clinicas (para switcher ou descoberta). No SaaS (PULSO_SAAS=1 ou com
   // PULSO_ROOT_DOMAIN) nao existe: listaria todos os clientes da plataforma (revisao M7b, Minor 7).
@@ -571,12 +574,14 @@ export function createPublicRouter(db) {
   });
 
   // Agendamento direto com sinal Pix + tokens unicos + webhook
-  router.post("/clinic/:slug/book", async (req, res, next) => {
+  router.post("/clinic/:slug/book", limite.escrita, async (req, res, next) => {
     try {
       const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
       if (!clinic) {
         return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
       }
+      // Teto de agendamentos pela internet por clinica e por hora (a vaga volta se nao agendar).
+      if (!(await limite.agendaDaClinica(req, res, clinic.id))) return undefined;
 
       const body = req.body || {};
       const patientInput = body.patient || {};
@@ -894,7 +899,7 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (GET)
-  router.get("/confirm/:token", async (req, res, next) => {
+  router.get("/confirm/:token", limite.leitura, async (req, res, next) => {
     try {
       const row = await loadAppointmentByToken(db, req.params.token, "confirm_token", req);
       if (!row) {
@@ -992,7 +997,7 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (POST: confirm | reschedule | cancel | declare_pix)
-  router.post("/confirm/:token", async (req, res) => {
+  router.post("/confirm/:token", limite.escrita, async (req, res) => {
     const row = await loadAppointmentByToken(db, req.params.token, "confirm_token", req);
     if (!row) {
       return res.status(404).json({
@@ -1186,7 +1191,7 @@ ${noteLine}` : noteLine;
     return `${a}; ${n}`.slice(0, 2000);
   };
 
-  router.get("/triage/:token", async (req, res) => {
+  router.get("/triage/:token", limite.leitura, async (req, res) => {
     const row = await loadAppointmentByToken(db, req.params.token, "triage_token", req);
     if (!row) {
       return res.status(404).json({
@@ -1237,7 +1242,7 @@ ${noteLine}` : noteLine;
   });
 
   // Pre-triagem digital do paciente (POST)
-  router.post("/triage/:token", async (req, res) => {
+  router.post("/triage/:token", limite.escrita, async (req, res) => {
     const row = await loadAppointmentByToken(db, req.params.token, "triage_token", req);
     if (!row) {
       return res.status(404).json({
@@ -1335,7 +1340,7 @@ ${noteLine}` : noteLine;
   });
 
   // Proposta de tratamento online (GET)
-  router.get("/proposal/:token", async (req, res, next) => {
+  router.get("/proposal/:token", limite.leitura, async (req, res, next) => {
     try {
       const row = await db.one(`
           SELECT
@@ -1470,7 +1475,7 @@ ${noteLine}` : noteLine;
   });
 
   // Aceite ou duvida na proposta (POST)
-  router.post("/proposal/:token", async (req, res, next) => {
+  router.post("/proposal/:token", limite.escrita, async (req, res, next) => {
     try {
       const row = await db.one(`
           SELECT prp.*, c.name AS clinic_name, c.city AS clinic_city, c.whatsapp AS clinic_whatsapp,
@@ -1619,7 +1624,7 @@ ${noteLine}` : noteLine;
   });
 
   // Download de calendario RFC 5545 (.ics)
-  router.get("/appointment/:token/ics", async (req, res) => {
+  router.get("/appointment/:token/ics", limite.leitura, async (req, res) => {
     const token = req.params.token;
     const row =
       (await loadAppointmentByToken(db, token, "confirm_token", req)) ||

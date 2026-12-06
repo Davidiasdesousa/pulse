@@ -40,6 +40,11 @@ const TOKEN_ASAAS = "whk_asaas_fronteiras_0123456789";
 process.env.PULSO_ROOT_DOMAIN = RAIZ;
 process.env.PULSO_PUBLIC_URL = `http://${APP}`;
 process.env.ASAAS_WEBHOOK_TOKEN = TOKEN_ASAAS;
+// Rajadas do mesmo loopback: o limite publico por IP e o teto por clinica (M10-T5) tem teste
+// proprio (test/limite-publico.test.mjs); aqui ficam altos para nao mascarar o que se testa.
+process.env.PULSO_PUBLICO_LEITURAS_POR_MIN = "100000";
+process.env.PULSO_PUBLICO_ESCRITAS_POR_MIN = "100000";
+process.env.PULSO_PUBLICO_AGENDAMENTOS_POR_HORA = "100000";
 
 const rand = crypto.randomBytes(4).toString("hex");
 const MARCA = { A: `MARCA_A_${rand}`, B: `MARCA_B_${rand}` };
