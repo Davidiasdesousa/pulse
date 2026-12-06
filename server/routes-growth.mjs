@@ -1118,6 +1118,24 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
   };
 }
 
+const VINCULOS_DO_LANCAMENTO = [
+  ["patientId", "patients", "Paciente não encontrado nesta clínica.", "PATIENT_NOT_FOUND"],
+  ["professionalId", "professionals", "Profissional não encontrado nesta clínica.", "PROFESSIONAL_NOT_FOUND"],
+  ["appointmentId", "appointments", "Agendamento não encontrado nesta clínica.", "APPOINTMENT_NOT_FOUND"],
+  ["proposalId", "proposals", "Proposta não encontrada nesta clínica.", "PROPOSAL_NOT_FOUND"],
+];
+
+/** Primeiro id de `refs` que nao e da clinica, como corpo de erro 404; null se todos sao. */
+async function vinculoForaDaClinica(h, clinicId, refs) {
+  for (const [campo, tabela, error, code] of VINCULOS_DO_LANCAMENTO) {
+    const id = refs[campo];
+    if (id && !(await h.one(`SELECT id FROM ${tabela} WHERE id = ? AND clinic_id = ? LIMIT 1`, [id, clinicId]))) {
+      return { error, code };
+    }
+  }
+  return null;
+}
+
 /**
  * Router Admin complementar (M04):
  * - Radar de Recuperação Hormozi (/recovery)
@@ -1355,6 +1373,10 @@ export function createGrowthAdminRouter(db) {
       const professionalId = body.professionalId ? String(body.professionalId).trim() : null;
       const appointmentId = body.appointmentId ? String(body.appointmentId).trim() : null;
       const proposalId = body.proposalId ? String(body.proposalId).trim() : null;
+      // Vinculo so com dado da propria clinica: id de outra clinica nao vira referencia
+      // (e o nome do paciente/profissional dela nao volta na resposta).
+      const erroVinculo = await vinculoForaDaClinica(db, clinic.id, { patientId, professionalId, appointmentId, proposalId });
+      if (erroVinculo) return res.status(404).json(erroVinculo);
 
       let pixTxid = "";
       let pixPayload = "";
@@ -1531,6 +1553,10 @@ export function createGrowthAdminRouter(db) {
     const dueDate = body.dueDate != null ? String(body.dueDate).slice(0, 10) : existing.due_date;
     const professionalId =
       body.professionalId !== undefined ? (body.professionalId ? String(body.professionalId) : null) : existing.professional_id;
+    if (professionalId && professionalId !== existing.professional_id) {
+      const erroVinculo = await vinculoForaDaClinica(tx, clinic.id, { professionalId });
+      if (erroVinculo) return { early: [404, erroVinculo] };
+    }
     const paidAt =
       status === "paid" ? existing.paid_at || new Date().toISOString() : status === "pending" ? null : existing.paid_at;
 
