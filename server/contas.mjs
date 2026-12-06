@@ -2,6 +2,8 @@
 // (accounts.owner_user_id) e quem cria e clona clinicas nela (Modo Agencia, M6-T5).
 import net from "node:net";
 import { makeId } from "./db.mjs";
+import { emailRealConfigurado } from "./email/index.mjs";
+import { turnstileSecret, turnstileSiteKey } from "./turnstile-env.mjs";
 
 /** Modo SaaS (PULSO_SAAS=1): cadastro aberto, sem /api/auth/setup. */
 export function isSaasMode() {
@@ -14,13 +16,13 @@ export function isSaasMode() {
  */
 export function validarConfigSaas(env = process.env, log = console) {
   if (env.PULSO_SAAS !== "1") return;
-  if (env.PULSO_TURNSTILE_SECRET && !env.PULSO_TURNSTILE_SITE_KEY) {
+  if (turnstileSecret(env) && !turnstileSiteKey(env)) {
     throw new Error("PULSO_TURNSTILE_SECRET sem PULSO_TURNSTILE_SITE_KEY: o cadastro ficaria sem captcha na tela e recusaria todos");
   }
-  if (!env.PULSO_SMTP_HOST) {
+  if (!emailRealConfigurado(env)) {
     log.error?.(
-      "[pulso] ATENCAO: PULSO_SAAS=1 sem PULSO_SMTP_HOST. Nenhum e-mail sai (verificacao, redefinicao de senha);" +
-        ' a tela de login nao oferece "Esqueci minha senha". Configure o SMTP antes de abrir o cadastro.',
+      "[pulso] ATENCAO: PULSO_SAAS=1 sem e-mail configurado (PULSO_SMTP_HOST ou SMTP2GO_API_KEY). Nenhum e-mail sai (verificacao, redefinicao de senha);" +
+        ' a tela de login nao oferece "Esqueci minha senha". Configure o e-mail antes de abrir o cadastro.',
     );
   }
   let url = null;
@@ -93,9 +95,9 @@ export function trustProxyValido(valor) {
 export function metaConta() {
   return {
     signupOpen: isSaasMode(),
-    turnstileSiteKey: process.env.PULSO_TURNSTILE_SECRET ? process.env.PULSO_TURNSTILE_SITE_KEY || "" : "",
-    // So com SMTP: sem ele o link nunca chegaria (no SaaS o boot avisa alto).
-    passwordResetAvailable: Boolean(process.env.PULSO_SMTP_HOST),
+    turnstileSiteKey: turnstileSecret() ? turnstileSiteKey() : "",
+    // So com e-mail de verdade (SMTP ou SMTP2GO): sem ele o link nunca chegaria (no SaaS o boot avisa alto).
+    passwordResetAvailable: emailRealConfigurado(),
   };
 }
 

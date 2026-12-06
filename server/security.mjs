@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { makeId } from "./db.mjs";
 import { configDeHosts, normalizarHost } from "./hosts.mjs";
+import { turnstileSecret, turnstileSiteKey } from "./turnstile-env.mjs";
 
 /**
  * Camada de seguranca do Pulso.
@@ -154,7 +155,7 @@ export function createAuditMiddleware(db) {
 // Captcha do cadastro (M6-T3, Turnstile): so com a chave configurada o script e o iframe da
 // Cloudflare entram na politica.
 const TURNSTILE_ORIGEM = "https://challenges.cloudflare.com";
-const comTurnstile = () => Boolean(process.env.PULSO_TURNSTILE_SITE_KEY && process.env.PULSO_TURNSTILE_SECRET);
+const comTurnstile = () => Boolean(turnstileSiteKey() && turnstileSecret());
 const montarCsp = (turnstile) => [
   "default-src 'self'",
   // 'wasm-unsafe-eval' libera só a compilação de WebAssembly (decodificador do corpo 3D), não eval de JavaScript.

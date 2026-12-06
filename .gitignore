@@ -10,3 +10,29 @@ Thumbs.db
 # Anotações internas (fora do repositório público)
 decisions.md
 ESCOPO.md
+markdown/
+
+# InstaCloud: vinculo e sessao locais do agente (gerados por maquina, nunca no repositorio)
+.insta/
+.agents/
+
+# Local agent credentials
+.insta/agent-session.json
+
+.insta/.agent-session-*.tmp
+
+# Local: the control plane this machine linked against
+.insta/link-plane.json
+
+# InstaCloud: local observe-hook state (regenerated per machine, not source)
+.insta/observe/
+.insta/audit.jsonl
+
+# InstaCloud: agent skills installed by `npx skills add` (regenerable, not source)
+.claude/skills/
+.agents/skills/
+.github/skills/
+skills-lock.json
+# InstaCloud: ganchos locais de auditoria do agente (por maquina)
+.claude/settings.json
+.codex/
