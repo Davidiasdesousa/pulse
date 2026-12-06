@@ -22,7 +22,10 @@ export const CRON_TZ = "America/Sao_Paulo";
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
-  jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
+  const aiReply = createAiReplyHandler(deps);
+  jobs.handle(QUEUES.AI_REPLY, aiReply);
+  // Revisao M11 (filas, I-2): SIGTERM com resposta da IA em andamento manda a conversa para a equipe.
+  jobs.aoParar?.(aiReply.parar);
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
   jobs.handle(QUEUES.WA_SEND, createWaSendHandler(deps));
   const susSync = createSusSyncHandler(deps);
