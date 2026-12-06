@@ -16,6 +16,15 @@
 // mais antigo que `accounts.billing_state_at` (o ultimo que mudou o status) fica registrado mas
 // nao tem efeito: um OVERDUE atrasado depois de um CONFIRMED mais novo nao rebaixa a conta.
 //
+// Cobrancas em atraso (revisao M7b, I1): PAYMENT_OVERDUE poe a cobranca em
+// `accounts.overdue_payment_ids`; o pagamento dela tira. Saindo de overdue/read_only, PAGO so
+// reativa se nao sobrar cobranca em atraso (pagamento antigo de outra cobranca nao reativa), e o
+// pagamento de uma cobranca em atraso vale mesmo com data mais antiga (o atraso foi anotado antes).
+// PAYMENT_RECEIVED de uma cobranca cujo PAYMENT_CONFIRMED ja foi processado nao tem efeito.
+//
+// Upgrade pendente (I4): `subscriptions.pending_plan_id` so vira o plano no PAGO de uma cobranca
+// com valor >= o preco do plano novo. Downgrade vale na hora (checkout).
+//
 // Idempotencia: `billing_events.event_id` e unico; o mesmo evento de novo nao tem efeito.
 // Travas (M2-T5): consultiva `billing-account` antes da linha da conta (FOR NO KEY UPDATE).
 // Nada de I/O externo aqui: os e-mails saem depois do commit, pelo chamador (`avisos`).
@@ -90,17 +99,25 @@ export function normalizarEvento(corpo, { agora = new Date() } = {}) {
  * @param {{agora?: Date, carencia?: number}} [opts]
  * @returns {{aplicar: boolean, para: string, motivo: string, set: Record<string, any>}}
  */
+export const MOTIVO_FORA_DE_ORDEM = "evento mais antigo que o ultimo aplicado";
+
 export function transicao(conta, ev, { agora = new Date(), carencia = CARENCIA_DIAS_PADRAO } = {}) {
   const de = conta.status;
   const nada = (motivo) => ({ aplicar: false, para: de, motivo, set: {} });
   const mexeNoStatus = EVENTOS_PAGO.has(ev.tipo) || EVENTOS_ATRASO.has(ev.tipo) || EVENTOS_ESTORNO.has(ev.tipo) || EVENTOS_CANCELAMENTO.has(ev.tipo);
   if (!mexeNoStatus) return nada("evento sem efeito no status");
-  if (conta.billing_state_at && ev.eventAt < conta.billing_state_at) return nada("evento mais antigo que o ultimo aplicado");
+  if ((EVENTOS_PAGO.has(ev.tipo) || EVENTOS_ATRASO.has(ev.tipo)) && ev.pagamentoJaProcessado) return nada("pagamento desta cobranca ja processado");
+  // O pagamento de uma cobranca que esta em atraso vale qualquer que seja a data dele.
+  const quita = EVENTOS_PAGO.has(ev.tipo) && ev.quitaAtraso;
+  if (!quita && conta.billing_state_at && ev.eventAt < conta.billing_state_at) return nada(MOTIVO_FORA_DE_ORDEM);
   if (de === "cancelled") return nada("conta cancelada (estado final)");
-  const marca = { billing_state_at: ev.eventAt };
+  const marca = { billing_state_at: quita && conta.billing_state_at && ev.eventAt < conta.billing_state_at ? conta.billing_state_at : ev.eventAt };
 
   if (EVENTOS_PAGO.has(ev.tipo)) {
     if (de === "suspended") return nada("conta suspensa: so o superadmin reativa");
+    if ((de === "overdue" || de === "read_only") && Number(ev.atrasosRestantes || 0) > 0) {
+      return nada(quita ? "ainda ha outra cobranca em atraso" : "pagamento de cobranca que nao esta em atraso; ha cobranca em atraso");
+    }
     return { aplicar: true, para: "active", motivo: "pagamento confirmado", set: { status: "active", grace_until: null, ...marca } };
   }
   if (EVENTOS_ATRASO.has(ev.tipo)) {
@@ -121,6 +138,19 @@ export function transicao(conta, ev, { agora = new Date(), carencia = CARENCIA_D
     set: { status: "cancelled", grace_until: null, cancelled_at: agora.toISOString(), ...marca },
   };
 }
+
+/** Lista de cobrancas em atraso da conta (JSON em TEXT; lixo vira lista vazia). */
+export function lerAtrasos(json) {
+  try {
+    const v = JSON.parse(json || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Valor em centavos do evento (o Asaas manda reais). */
+const centavos = (valor) => (typeof valor === "number" && Number.isFinite(valor) ? Math.round(valor * 100) : null);
 
 /** Assinatura atual da conta: a mais nova que nao foi cancelada. */
 export async function assinaturaAtual(db, accountId) {
@@ -143,6 +173,9 @@ async function contaDoEvento(db, ev) {
     if (a) return { accountId: a.id, sub: null };
   }
   if (ev.externalReference) {
+    // Assinatura nova leva o id da reserva (revisao M7b, I3); as antigas, o id da conta.
+    const reserva = await db.one("SELECT * FROM subscriptions WHERE id = ?", [ev.externalReference]);
+    if (reserva) return { accountId: reserva.account_id, sub: reserva.asaas_subscription_id && reserva.asaas_subscription_id !== ev.subscriptionId ? null : reserva };
     const a = await db.one("SELECT id FROM accounts WHERE id = ?", [ev.externalReference]);
     if (a) return { accountId: a.id, sub: null };
   }
@@ -157,15 +190,15 @@ async function contaDoEvento(db, ev) {
  * @param {{agora?: Date, carencia?: number, payload?: any, provider?: string}} [opts]
  * @returns {Promise<{duplicado?: boolean, contaDesconhecida?: boolean, accountId?: string, aplicado?: boolean, de?: string, para?: string, motivo?: string, avisos: Array<{tipo: string, accountId: string}>}>}
  */
-export async function processarEvento(db, ev, { agora = new Date(), carencia = CARENCIA_DIAS_PADRAO, payload = {}, provider = "asaas" } = {}) {
+export async function processarEvento(db, ev, { agora = new Date(), carencia = CARENCIA_DIAS_PADRAO, payload = {}, provider = "asaas", descartarForaDeOrdem = false } = {}) {
   const { accountId, sub } = await contaDoEvento(db, ev);
   return db.tx(async (tx) => {
     if (accountId) await lockResource(tx, "billing-account", accountId);
     const agoraIso = agora.toISOString();
     const ins = await tx.run(
-      `INSERT INTO billing_events (id, provider, event_id, type, account_id, payload_json, event_at, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
-      [makeId("bev"), provider, ev.eventId, ev.tipo, accountId, JSON.stringify(payload).slice(0, 20_000), ev.eventAt, agoraIso],
+      `INSERT INTO billing_events (id, provider, event_id, type, account_id, payment_id, payload_json, event_at, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+      [makeId("bev"), provider, ev.eventId, ev.tipo, accountId, ev.paymentId || null, payloadParaGravar(payload), ev.eventAt, agoraIso],
     );
     if (!ins.changes) return { duplicado: true, avisos: [] };
     // `error` guarda o problema (conta desconhecida) ou, sem efeito no status, o porque.
@@ -182,30 +215,72 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     }
     const atual = await assinaturaAtual(tx, accountId);
     const daAssinaturaAtual = Boolean(sub && atual && sub.id === atual.id);
-    const t = transicao(conta, { ...ev, daAssinaturaAtual }, { agora, carencia });
-    const subAlvo = sub || atual;
+    const pago = EVENTOS_PAGO.has(ev.tipo);
+    const atraso = EVENTOS_ATRASO.has(ev.tipo);
+    // Esta cobranca ja foi paga (outro evento de pagamento dela ja processado)?
+    const jaPaga =
+      (pago || atraso) && ev.paymentId
+        ? Boolean(
+            await tx.one(
+              `SELECT 1 AS ok FROM billing_events WHERE payment_id = ? AND type IN ('PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED') AND event_id <> ? AND processed_at IS NOT NULL LIMIT 1`,
+              [ev.paymentId, ev.eventId],
+            ),
+          )
+        : false;
+    const atrasos = lerAtrasos(conta.overdue_payment_ids);
+    const quitaAtraso = pago && Boolean(ev.paymentId) && atrasos.includes(ev.paymentId);
+    const restantes = pago && ev.paymentId ? atrasos.filter((x) => x !== ev.paymentId) : atrasos;
+    const t = transicao(conta, { ...ev, daAssinaturaAtual, pagamentoJaProcessado: jaPaga, quitaAtraso, atrasosRestantes: restantes.length }, { agora, carencia });
 
-    if (t.aplicar) {
-      const set = { ...t.set, updated_at: agoraIso };
-      // Pagou: o plano da assinatura passa a valer na conta.
-      if (t.para === "active" && subAlvo?.plan_id) set.plan_id = subAlvo.plan_id;
-      const cols = Object.keys(set);
-      await tx.run(`UPDATE accounts SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => set[c]), accountId]);
+    // Reconciliacao (I2): evento descartado so pela ordem nao queima o id (amanha tenta de novo).
+    if (descartarForaDeOrdem && !t.aplicar && t.motivo === MOTIVO_FORA_DE_ORDEM) {
+      await tx.run("DELETE FROM billing_events WHERE event_id = ?", [ev.eventId]);
+      return { foraDeOrdem: true, accountId, aplicado: false, de: conta.status, para: conta.status, motivo: t.motivo, avisos: [] };
+    }
+
+    const subAlvo = sub || atual;
+    // Upgrade pendente: so o PAGO de uma cobranca com o valor novo (ou mais) promove o plano.
+    let promover = null;
+    if (pago && !jaPaga && subAlvo?.pending_plan_id && t.aplicar) {
+      const plano = await tx.one("SELECT price_cents FROM plans WHERE id = ?", [subAlvo.pending_plan_id]);
+      const v = centavos(ev.valor);
+      if (plano && v !== null && v >= Number(plano.price_cents || 0)) promover = subAlvo.pending_plan_id;
+    }
+
+    // Cobrancas em atraso da conta.
+    let novosAtrasos = atrasos;
+    if (pago && !jaPaga && ev.paymentId) novosAtrasos = restantes;
+    else if (atraso && !jaPaga && ev.paymentId && conta.status !== "cancelled" && !atrasos.includes(ev.paymentId)) novosAtrasos = [...atrasos, ev.paymentId].slice(-50);
+    const setConta = t.aplicar ? { ...t.set } : {};
+    if (novosAtrasos !== atrasos) setConta.overdue_payment_ids = JSON.stringify(novosAtrasos);
+    if (t.aplicar && t.para === "active") {
+      // Pagou: o plano da assinatura (ou o upgrade promovido) passa a valer na conta.
+      const planoConta = promover || subAlvo?.plan_id;
+      if (planoConta) setConta.plan_id = planoConta;
+    }
+    if (Object.keys(setConta).length) {
+      setConta.updated_at = agoraIso;
+      const cols = Object.keys(setConta);
+      await tx.run(`UPDATE accounts SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => setConta[c]), accountId]);
     }
 
     // Assinatura: status e fatura em aberto (mesmo sem efeito no status da conta).
     if (subAlvo) {
       const s = {};
-      if (EVENTOS_PAGO.has(ev.tipo)) {
-        if (subAlvo.status !== "cancelled") s.status = "active";
+      if (pago && !jaPaga) {
+        if (subAlvo.status !== "cancelled" && t.aplicar) s.status = "active";
         if (!ev.paymentId || ev.paymentId === subAlvo.last_payment_id) s.invoice_url = null;
-      } else if (EVENTOS_ATRASO.has(ev.tipo) && subAlvo.status === "active" && t.aplicar) {
+        if (promover) {
+          s.plan_id = promover;
+          s.pending_plan_id = null;
+        }
+      } else if (atraso && subAlvo.status === "active" && t.aplicar) {
         s.status = "overdue";
       } else if (EVENTOS_CANCELAMENTO.has(ev.tipo) && sub && sub.status !== "cancelled") {
         s.status = "cancelled";
         s.cancelled_at = agoraIso;
       }
-      if ((EVENTOS_FATURA.has(ev.tipo) || EVENTOS_ATRASO.has(ev.tipo)) && ev.invoiceUrl && /^https:\/\//.test(ev.invoiceUrl)) {
+      if ((EVENTOS_FATURA.has(ev.tipo) || atraso) && ev.invoiceUrl && /^https:\/\//.test(ev.invoiceUrl)) {
         s.invoice_url = ev.invoiceUrl;
         if (ev.dueDate) s.next_due_date = ev.dueDate;
         if (ev.paymentId) s.last_payment_id = ev.paymentId;
@@ -219,6 +294,35 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
 
     await fechar(t.aplicar ? null : `sem efeito: ${t.motivo}`.slice(0, 300));
     const avisos = t.aplicar && t.para === "overdue" ? [{ tipo: "pagamento-atrasado", accountId }] : [];
-    return { accountId, aplicado: t.aplicar, de: conta.status, para: t.para, motivo: t.motivo, avisos };
+    return { accountId, aplicado: t.aplicar, de: conta.status, para: t.para, motivo: t.motivo, avisos, planoPromovido: promover };
+  });
+}
+
+const LIMITE_PAYLOAD = 20_000;
+
+/**
+ * Payload para `billing_events.payload_json` (revisao M7b, Minor 6): JSON valido sempre; grande
+ * demais vira `{truncated: true, ...campos principais}` em vez de um JSON cortado no meio.
+ */
+export function payloadParaGravar(payload) {
+  let json;
+  try {
+    json = JSON.stringify(payload ?? {});
+  } catch {
+    json = "{}";
+  }
+  if (json.length <= LIMITE_PAYLOAD) return json;
+  const p = payload && typeof payload === "object" ? payload : {};
+  const pay = p.payment && typeof p.payment === "object" ? p.payment : null;
+  const sb = p.subscription && typeof p.subscription === "object" ? p.subscription : null;
+  const curto = (v) => (v === undefined || v === null ? undefined : typeof v === "number" || typeof v === "boolean" ? v : String(v).slice(0, 200));
+  const escolher = (o, campos) => (o ? Object.fromEntries(campos.map((c) => [c, curto(o[c])]).filter(([, v]) => v !== undefined)) : undefined);
+  return JSON.stringify({
+    truncated: true,
+    id: curto(p.id),
+    event: curto(p.event),
+    dateCreated: curto(p.dateCreated),
+    payment: escolher(pay, ["id", "status", "value", "subscription", "customer", "dueDate", "billingType", "externalReference"]),
+    subscription: escolher(sb, ["id", "status", "customer", "value", "externalReference"]),
   });
 }

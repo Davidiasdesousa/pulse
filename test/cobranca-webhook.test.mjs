@@ -40,8 +40,9 @@ function dataAsaas(minutos = 0) {
   return d.toISOString().slice(0, 19).replace("T", " ");
 }
 
-function evento(tipo, { sub = "sub_asaas_wh", minutos = 0, id, paymentId = "pay_1", extra = {} } = {}) {
+function evento(tipo, { sub = "sub_asaas_wh", minutos = 0, id, paymentId, extra = {} } = {}) {
   seq += 1;
+  paymentId = paymentId || `pay_${seq}`;
   const base = { id: id || `evt_${seq}_${Date.now()}`, event: tipo, dateCreated: dataAsaas(minutos) };
   if (tipo.startsWith("SUBSCRIPTION_")) return { ...base, subscription: { id: sub, customer: "cus_wh", ...extra } };
   return { ...base, payment: { id: paymentId, subscription: sub, customer: "cus_wh", value: 99.9, dueDate: "2026-12-10", ...extra } };
@@ -51,7 +52,7 @@ const enviar = (corpo, token = TOKEN) =>
   A.http("POST", "/api/public/billing/asaas", { body: corpo, headers: token === null ? {} : { "asaas-access-token": token } });
 
 const estado = (status, extra = "") =>
-  A.db.run(`UPDATE accounts SET status = ?, grace_until = NULL, billing_state_at = NULL, cancelled_at = NULL, plan_id = NULL${extra} WHERE id = 'acc_wh'`, [status]);
+  A.db.run(`UPDATE accounts SET status = ?, grace_until = NULL, billing_state_at = NULL, cancelled_at = NULL, plan_id = NULL, overdue_payment_ids = '[]'${extra} WHERE id = 'acc_wh'`, [status]);
 const conta = () => A.db.one("SELECT * FROM accounts WHERE id = 'acc_wh'");
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
@@ -95,7 +96,7 @@ test("efeitos: pagamento aplica o plano da assinatura e zera a carencia; atraso 
   assert.equal((await A.db.one("SELECT status FROM subscriptions WHERE id = 'sub_wh'")).status, "active");
 
   const antes = Date.now();
-  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, extra: { invoiceUrl: "https://sandbox.asaas.com/i/atraso" } }));
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_atrasada", extra: { invoiceUrl: "https://sandbox.asaas.com/i/atraso" } }));
   c = await conta();
   assert.equal(c.status, "overdue");
   const carencia = new Date(c.grace_until).getTime() - antes;
@@ -107,8 +108,8 @@ test("efeitos: pagamento aplica o plano da assinatura e zera a carencia; atraso 
   const sub = await A.db.one("SELECT status, invoice_url FROM subscriptions WHERE id = 'sub_wh'");
   assert.deepEqual([sub.status, sub.invoice_url], ["overdue", "https://sandbox.asaas.com/i/atraso"]);
 
-  // Pagou na carencia: volta para active, carencia zerada.
-  await enviar(evento("PAYMENT_RECEIVED", { minutos: 2 }));
+  // Pagou a cobranca em atraso na carencia: volta para active, carencia zerada.
+  await enviar(evento("PAYMENT_RECEIVED", { minutos: 2, paymentId: "pay_atrasada" }));
   c = await conta();
   assert.deepEqual([c.status, c.grace_until], ["active", null]);
   // read_only (cron) + pagamento: volta para active.
@@ -168,7 +169,7 @@ test("conta desconhecida: 200 e o evento fica registrado sem conta", async () =>
   assert.equal((await conta()).status, "active");
 });
 
-test("token: ausente ou errado 401; sem ASAAS_WEBHOOK_TOKEN configurado 503; corpo sem id ou tipo 400", async () => {
+test("token: ausente, errado ou sem ASAAS_WEBHOOK_TOKEN configurado: o mesmo 401; corpo autenticado sem id ou tipo: 200 registrado", async () => {
   await estado("active");
   assert.equal((await enviar(evento("PAYMENT_OVERDUE"), null)).status, 401);
   assert.equal((await enviar(evento("PAYMENT_OVERDUE"), "errado")).status, 401);
@@ -177,13 +178,21 @@ test("token: ausente ou errado 401; sem ASAAS_WEBHOOK_TOKEN configurado 503; cor
   delete process.env.ASAAS_WEBHOOK_TOKEN;
   try {
     const r = await enviar(evento("PAYMENT_OVERDUE"), "");
-    assert.deepEqual([r.status, r.json.code], [503, "WEBHOOK_NOT_CONFIGURED"]);
-    assert.equal((await enviar(evento("PAYMENT_OVERDUE"), "qualquer")).status, 503);
+    const errado = await enviar(evento("PAYMENT_OVERDUE"), "errado");
+    // Sem token configurado responde igual ao token errado (o detalhe fica so no log).
+    assert.deepEqual([r.status, r.json], [401, errado.json]);
+    assert.equal((await enviar(evento("PAYMENT_OVERDUE"), "qualquer")).status, 401);
   } finally {
     process.env.ASAAS_WEBHOOK_TOKEN = TOKEN;
   }
-  assert.equal((await enviar({ event: "PAYMENT_CONFIRMED" })).status, 400);
-  assert.equal((await enviar({ id: "evt_sem_tipo" })).status, 400);
+  // Corpo autenticado sem id ou tipo: 200 (a fila do Asaas nao pausa) e fica registrado com o erro.
+  const semId = await enviar({ event: "PAYMENT_CONFIRMED" });
+  assert.deepEqual([semId.status, semId.json.ignored], [200, true]);
+  assert.equal((await enviar({ id: "evt_sem_tipo" })).status, 200);
+  const linhas = await A.db.all("SELECT event_id, error FROM billing_events WHERE event_id LIKE 'invalid:%'");
+  assert.equal(linhas.length, 2);
+  assert.ok(linhas.every((l) => /evento invalido/.test(l.error)));
+  assert.equal((await conta()).status, "active");
   assert.equal(tokenWebhookConfere("a", ""), false);
   assert.equal(tokenWebhookConfere("", "a"), false);
   assert.equal(tokenWebhookConfere("abc", "abc"), true);
@@ -207,4 +216,55 @@ test("pura: dataDoEvento (Brasilia) e transicao com carencia configuravel", () =
   assert.equal(t.set.grace_until, "2026-12-09T12:00:00.000Z");
   const velho = transicao({ status: "active", billing_state_at: "2026-12-06T12:00:00.000Z" }, { tipo: "PAYMENT_OVERDUE", eventAt: "2026-12-06T11:59:59.000Z" });
   assert.equal(velho.aplicar, false);
+});
+
+// Revisao M7b, I1: a ordem e pela cobranca, nao so pelo horario do evento.
+test("I1 cartao D+30: RECEIVED de fevereiro (CONFIRMED ja processado) chegando depois do OVERDUE de marco nao reativa", async () => {
+  await estado("active");
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: -100, paymentId: "pay_fev" }))).json.applied, true);
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: -10, paymentId: "pay_mar" }));
+  let c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_mar"]]);
+  const rec = evento("PAYMENT_RECEIVED", { minutos: 0, paymentId: "pay_fev" });
+  assert.equal((await enviar(rec)).json.applied, false);
+  assert.equal((await conta()).status, "overdue", "fevereiro pago de novo nao paga marco");
+  assert.match((await A.db.one("SELECT error FROM billing_events WHERE event_id = ?", [rec.id])).error, /ja processado/);
+  // Pagamento de outra cobranca (que nao esta em atraso) tambem nao reativa.
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: 1, paymentId: "pay_abr" }))).json.applied, false);
+  assert.equal((await conta()).status, "overdue");
+  // Pagar marco reativa, mesmo com a data do pagamento mais antiga que o ultimo evento aplicado.
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: -50, paymentId: "pay_mar" }))).json.applied, true);
+  c = await conta();
+  assert.deepEqual([c.status, c.grace_until, JSON.parse(c.overdue_payment_ids)], ["active", null, []]);
+  // OVERDUE de uma cobranca ja paga (chegou atrasado) nao rebaixa.
+  assert.equal((await enviar(evento("PAYMENT_OVERDUE", { minutos: 5, paymentId: "pay_mar" }))).json.applied, false);
+  assert.equal((await conta()).status, "active");
+});
+
+test("I1 duas faturas atrasadas: pagar uma nao reativa; pagar as duas reativa (tambem em somente leitura)", async () => {
+  await estado("active");
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_x1" }));
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 2, paymentId: "pay_x2" }));
+  assert.deepEqual(JSON.parse((await conta()).overdue_payment_ids), ["pay_x1", "pay_x2"]);
+  await A.db.run("UPDATE accounts SET status = 'read_only' WHERE id = 'acc_wh'");
+  const r1 = await enviar(evento("PAYMENT_CONFIRMED", { minutos: 3, paymentId: "pay_x1" }));
+  assert.equal(r1.json.applied, false);
+  let c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["read_only", ["pay_x2"]]);
+  assert.equal((await enviar(evento("PAYMENT_RECEIVED", { minutos: 4, paymentId: "pay_x2" }))).json.applied, true);
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
+});
+
+test("payload grande demais vira JSON valido com truncated e os campos principais (Minor 6)", async () => {
+  await estado("active");
+  const ev = evento("PAYMENT_CREATED", { extra: { description: "x".repeat(30_000) } });
+  assert.equal((await enviar(ev)).status, 200);
+  const linha = await A.db.one("SELECT payload_json FROM billing_events WHERE event_id = ?", [ev.id]);
+  const p = JSON.parse(linha.payload_json);
+  assert.equal(p.truncated, true);
+  assert.equal(p.id, ev.id);
+  assert.equal(p.event, "PAYMENT_CREATED");
+  assert.equal(p.payment.id, ev.payment.id);
+  assert.equal(p.payment.value, 99.9);
 });

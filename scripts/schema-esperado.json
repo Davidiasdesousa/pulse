@@ -10,6 +10,7 @@
       "id": {"tipo":"text","notnull":true,"def":null},
       "limits_override_json": {"tipo":"text","notnull":true,"def":"{}"},
       "name": {"tipo":"text","notnull":true,"def":""},
+      "overdue_payment_ids": {"tipo":"text","notnull":true,"def":"[]"},
       "owner_user_id": {"tipo":"text","notnull":false,"def":null},
       "plan_id": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"trial"},
@@ -197,6 +198,7 @@
       "event_id": {"tipo":"text","notnull":true,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
       "payload_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "payment_id": {"tipo":"text","notnull":false,"def":null},
       "processed_at": {"tipo":"text","notnull":false,"def":null},
       "provider": {"tipo":"text","notnull":true,"def":"asaas"},
       "received_at": {"tipo":"text","notnull":true,"def":null},
@@ -206,6 +208,7 @@
       "(pk)": {"cols":"id","unico":true,"pred":null},
       "billing_events_event_id_key": {"cols":"event_id","unico":true,"pred":null},
       "idx_billing_events_account": {"cols":"account_id,received_at","unico":false,"pred":null},
+      "idx_billing_events_payment": {"cols":"payment_id,type","unico":false,"pred":null},
       "idx_billing_events_received": {"cols":"received_at","unico":false,"pred":null}
     },
     "fks": [
@@ -769,6 +772,7 @@
       "last_error": {"tipo":"text","notnull":false,"def":null},
       "last_payment_id": {"tipo":"text","notnull":false,"def":null},
       "next_due_date": {"tipo":"text","notnull":false,"def":null},
+      "pending_plan_id": {"tipo":"text","notnull":false,"def":null},
       "plan_id": {"tipo":"text","notnull":true,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"pending"},
       "updated_at": {"tipo":"text","notnull":true,"def":null}
