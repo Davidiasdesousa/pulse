@@ -55,12 +55,14 @@ async function cadastrar(email, password = "senha-bem-forte-123") {
   return { user, cookie: cookieDe(res) };
 }
 
-/** Espera o e-mail chegar na outbox (o forgot responde antes de fazer o trabalho). */
-async function esperarEmail(email, template) {
-  for (let i = 0; i < 100; i += 1) {
+/** Espera o e-mail chegar na outbox (o forgot responde antes de fazer o trabalho). Falha se nao chegar. */
+async function esperarEmail(email, template, prazoMs = 10_000) {
+  const ate = Date.now() + prazoMs;
+  while (Date.now() < ate) {
     if (await db.one("SELECT 1 AS x FROM email_outbox WHERE to_email = ? AND template = ?", [email, template])) return;
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 25));
   }
+  assert.fail(`o e-mail ${template} para ${email} nao chegou na outbox em ${prazoMs} ms`);
 }
 
 /** POST /forgot e espera o e-mail novo chegar (o trabalho roda depois da resposta). */
