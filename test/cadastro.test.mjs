@@ -212,3 +212,18 @@ test("fora do modo SaaS o cadastro nao existe (404)", async () => {
     process.env.PULSO_SAAS = "1";
   }
 });
+
+test("e-mail com <>, :, ;, virgula ou espaco e recusado no cadastro e no forgot", async () => {
+  for (const email of ["a<b>@x.com", "a@x.com,b@y.com", "a;b@x.com", "a b@x.com", "a:b@x.com", '"a"@x.com']) {
+    const r = await signup({ email });
+    assert.equal(r.status, 400, email);
+    assert.equal((await r.json()).code, "INVALID_EMAIL", email);
+    const f = await fetchReal(`${base}/api/auth/forgot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.7" },
+      body: JSON.stringify({ email }),
+    });
+    assert.equal(f.status, 400, `forgot ${email}`);
+  }
+  assert.equal((await signup({ email: "ana.b+teste@sub.exemplo.com.br" })).status, 201);
+});

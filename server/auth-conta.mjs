@@ -10,7 +10,9 @@ import { inserirClinicaNova } from "./routes-growth.mjs";
 import { audit, getClientIp, origemPublica } from "./security.mjs";
 
 const MIN_PASSWORD_LENGTH = 10;
-const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Sem espaco, <>, :, ;, virgula, aspas, parenteses, colchetes nem barra invertida: o endereco vai
+// para cabecalho de e-mail (To:) e nao pode carregar outro destinatario nem marcacao.
+const EMAIL_VALIDO = /^[^\s@<>:;,"()[\]\\]+@[^\s@<>:;,"()[\]\\]+\.[^\s@<>:;,"()[\]\\]+$/;
 const HORA = 60 * 60 * 1000;
 export const VALIDADE_TOKEN = { verify_email: 24 * HORA, reset_password: HORA };
 const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
