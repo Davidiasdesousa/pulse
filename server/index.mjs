@@ -24,6 +24,7 @@ import { createContaAuthRouter } from "./auth-conta.mjs"; // [trilha B]
 import { createMailer } from "./email/index.mjs"; // [trilha B]
 import { createPlatformRouter } from "./platform/routes.mjs"; // [trilha B]
 import { validarConfigSaas } from "./contas.mjs"; // [trilha B]
+import { createMinhaContaRouter } from "./minha-conta.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -169,6 +170,8 @@ export async function createApp({
   // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
   app.use("/api/platform", csrfGuard);
   app.use("/api/platform", createPlatformRouter(db, { log }));
+  // "Minha conta" do dono no painel (M6-T10).
+  app.use("/api/admin/conta", createMinhaContaRouter(db));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas

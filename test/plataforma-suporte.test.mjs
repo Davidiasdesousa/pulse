@@ -141,6 +141,40 @@ test("abrir uma nova impersonacao encerra a anterior do mesmo admin; sair (logou
   assert.ok((await A.db.one("SELECT ended_at FROM impersonations WHERE id = ?", [dois.r.json.impersonation.id])).ended_at);
 });
 
+test("Minha conta (M6-T10): o dono ve conta, clinicas e o historico do suporte; os outros nao", async () => {
+  // Gera historico: um acesso encerrado.
+  const { cookie } = await entrar("cli_vida", "conferir a agenda de amanha");
+  await A.http("POST", "/api/platform/impersonate/end", { cookie });
+  const r = await A.http("GET", "/api/admin/conta", { cookie: cDonaClinica });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.account.id, "acc_vida");
+  assert.deepEqual(r.json.clinics.map((c) => c.id), ["cli_vida"]);
+  assert.equal(r.json.owner.email, "dona@vida.com");
+  assert.equal(r.json.subscription.available, false);
+  const ultimo = r.json.supportAccess[0];
+  assert.equal(ultimo.reason, "conferir a agenda de amanha");
+  assert.equal(ultimo.clinicName, "Clínica cli_vida");
+  assert.equal(ultimo.active, false);
+  assert.ok(ultimo.endedAt);
+  assert.equal(ultimo.by, "Admin owner");
+  assert.ok(!JSON.stringify(r.json).includes("suporte-dono@pulso.app"), "sem o e-mail interno da equipe");
+  assert.ok(r.json.supportAccess.length >= 4, "todos os acessos a clinica");
+
+  // Membro da gestao que nao e dono da conta: 403. Recepcao: 403 (roleGuard).
+  const gestor = await A.criarUsuario("gestor@vida.com");
+  await A.db.run("INSERT INTO clinic_members (user_id, clinic_id, role, accesses, created_at) VALUES (?, 'cli_vida', 'admin', 'gestao', ?)", [gestor, agoraIso()]);
+  const rec = await A.criarUsuario("recepcao@vida.com");
+  await A.db.run("INSERT INTO clinic_members (user_id, clinic_id, role, accesses, created_at) VALUES (?, 'cli_vida', 'atendente', 'recepcao', ?)", [rec, agoraIso()]);
+  const g = await A.http("GET", "/api/admin/conta", { cookie: await A.login("gestor@vida.com") });
+  assert.equal(g.status, 403);
+  assert.equal(g.json.code, "ACCOUNT_FORBIDDEN");
+  assert.equal((await A.http("GET", "/api/admin/conta", { cookie: await A.login("recepcao@vida.com") })).status, 403);
+  // O suporte (recepcao) tambem nao ve a conta.
+  const sup = await entrar("cli_vida", "tentar ver a conta");
+  assert.equal((await A.http("GET", "/api/admin/conta", { cookie: sup.cookie })).status, 403);
+  await A.http("POST", "/api/platform/impersonate/end", { cookie: sup.cookie });
+});
+
 test("platform_mfa_at e sessoes de suporte caem quando o admin redefine a senha", async () => {
   const { r } = await entrar();
   const { emitirToken } = await import("../server/auth-conta.mjs");
