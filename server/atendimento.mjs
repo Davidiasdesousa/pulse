@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import { hashPassword } from "./db.mjs";
 import { addClinicMember } from "./auth.mjs";
 import { assertLimit, chaveLimite } from "./billing/limites.mjs";
+import { EMAIL_INDISPONIVEL, isSaasMode, usuarioSoDestaConta } from "./contas.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources, tryLockResource } from "./data/locks.mjs";
 
 export const TEAM_DEFAULTS = {
@@ -206,6 +207,9 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
         user = { id, name: cleanName };
       } else if (await memberRole(clinicId, user.id, tx)) {
         throw fail(409, "Essa pessoa já faz parte da equipe.", "ALREADY_MEMBER");
+      } else if (isSaasMode() && !(await usuarioSoDestaConta(tx, user.id, conta?.account_id))) {
+        // Revisao M11 (C1): no SaaS so entra quem e membro apenas de clinicas desta conta.
+        throw fail(409, EMAIL_INDISPONIVEL.error, EMAIL_INDISPONIVEL.code);
       }
       // Limite de pessoas do plano (M7-T3): quem ja e de outra clinica da conta nao conta de novo.
       await assertLimit(tx, conta?.account_id, "members", { userId: user.id });
@@ -220,6 +224,8 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     if (role === "owner") throw fail(400, "O dono da clínica não pode ser removido.", "OWNER");
     if (userId === byUserId) throw fail(400, "Você não pode remover a si mesmo.", "SELF");
     await db.tx(async (tx) => {
+      // Conta travada: a contagem das outras clinicas e a desativacao nao correm com outra saida (D20).
+      await tx.one(`SELECT id FROM users WHERE id = ?${forNoKeyUpdate(tx)}`, [userId]);
       await tx.run("DELETE FROM clinic_members WHERE clinic_id = ? AND user_id = ?", [clinicId, userId]);
       await tx.run(
         `
@@ -230,6 +236,14 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
       );
       // Conversas dela voltam para a fila.
       await tx.run("UPDATE wa_contacts SET assigned_user_id = NULL WHERE clinic_id = ? AND assigned_user_id = ?", [clinicId, userId]);
+      // Revisao M11 (C1): como no DELETE /acessos, quem fica sem clinica e desativado (senao fica
+      // um usuario ativo sem dono), menos admin da plataforma e dono de outra conta.
+      const resta = Number((await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [userId]))?.n || 0);
+      const conta = await tx.one("SELECT account_id FROM clinics WHERE id = ?", [clinicId]);
+      if (!resta && (await usuarioSoDestaConta(tx, userId, conta?.account_id, { exigirVinculo: false }))) {
+        await tx.run("UPDATE users SET active = 0 WHERE id = ?", [userId]);
+        await tx.run("DELETE FROM sessions WHERE user_id = ?", [userId]);
+      }
     });
   }
 

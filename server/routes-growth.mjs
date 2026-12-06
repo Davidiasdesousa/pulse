@@ -14,7 +14,7 @@ import { audit } from "./security.mjs";
 import { caminhoDoSite, publicOriginFor, publicOriginsFor } from "./origens.mjs";
 import { SUBDOMINIOS_RESERVADOS } from "./hosts.mjs";
 import { criarDisparoSync } from "./dominios-traefik.mjs";
-import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
+import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias, usuarioSoDestaConta } from "./contas.mjs";
 import { travarLimite } from "./billing/limites.mjs";
 import { getEntitlements, negacaoPorDireitos } from "./billing/entitlements.mjs";
 import {
@@ -2644,13 +2644,25 @@ export function createGrowthAdminRouter(db) {
     await tx.run("UPDATE users SET default_clinic_id = NULL WHERE default_clinic_id = ?", [targetId]);
     // Dominios proprios saem junto (ON DELETE CASCADE): o Traefik precisa perder os routers.
     const tinhaDominio = Boolean(await tx.one("SELECT 1 AS ok FROM clinic_domains WHERE clinic_id = ? LIMIT 1", [targetId]));
+    // Revisao M11 (C1): a equipe que so trabalhava aqui nao fica ativa sem clinica (senha sem dono).
+    // Linhas dos usuarios travadas em ordem, como na saida de funcionario (fila.mjs).
+    const equipe = (await tx.all("SELECT user_id FROM clinic_members WHERE clinic_id = ? AND user_id <> ? ORDER BY user_id", [targetId, req.user.id])).map((r) => r.user_id);
+    for (const uid of equipe) await tx.one(`SELECT id FROM users WHERE id = ?${forNoKeyUpdate(tx)}`, [uid]);
     await tx.run("DELETE FROM clinics WHERE id = ?", [targetId]);
-    return { existing, fallback, tinhaDominio };
+    const desativados = [];
+    for (const uid of equipe) {
+      const resta = Number((await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [uid]))?.n || 0);
+      if (resta || !(await usuarioSoDestaConta(tx, uid, alvo?.account_id, { exigirVinculo: false }))) continue;
+      await tx.run("UPDATE users SET active = 0 WHERE id = ?", [uid]);
+      await tx.run("DELETE FROM sessions WHERE user_id = ?", [uid]);
+      desativados.push(uid);
+    }
+    return { existing, fallback, tinhaDominio, desativados };
     });
     if (out.tinhaDominio) criarDisparoSync(db)("clinic.delete");
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { existing, fallback } = out;
-    await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name } });
+    await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name, usuariosDesativados: out.desativados } });
 
     return res.json({
       ok: true,

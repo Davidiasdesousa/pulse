@@ -99,6 +99,34 @@ export async function contaDoDono(db, { userId, accountId = null, clinicAccountI
   return { account };
 }
 
+/** Resposta a quem tenta anexar um e-mail de fora da conta (revisao M11, C1). */
+export const EMAIL_INDISPONIVEL = Object.freeze({ error: "Este e-mail já tem acesso em outra conta. Use outro e-mail.", code: "EMAIL_UNAVAILABLE" });
+
+/**
+ * Revisao M11 (contas C1): a pessoa e so desta conta? Falso para admin da plataforma, para quem
+ * tem vinculo com clinica de outra conta e para o dono de outra conta (viva). Com `exigirVinculo`
+ * (padrao), tambem precisa ser membro de alguma clinica desta conta: um usuario sem clinica nao
+ * tem dono, entao nenhuma conta pode toma-lo. A gestao da clinica so anexa, troca a senha,
+ * desativa e derruba a sessao de quem passa aqui.
+ * @param {import("./data/types.mjs").Db} h
+ * @param {string} userId
+ * @param {string|null|undefined} accountId
+ * @param {{exigirVinculo?: boolean}} [opts]
+ */
+export async function usuarioSoDestaConta(h, userId, accountId, { exigirVinculo = true } = {}) {
+  const conta = String(accountId || "");
+  const r = await h.one(
+    `SELECT
+       (SELECT COUNT(*) FROM clinic_members m JOIN clinics c ON c.id = m.clinic_id WHERE m.user_id = ? AND c.account_id = ?) AS dentro,
+       (SELECT COUNT(*) FROM clinic_members m JOIN clinics c ON c.id = m.clinic_id WHERE m.user_id = ? AND c.account_id IS DISTINCT FROM ?) AS fora,
+       (SELECT COUNT(*) FROM platform_admins WHERE user_id = ?) AS admin,
+       (SELECT COUNT(*) FROM accounts WHERE owner_user_id = ? AND id <> ? AND purged_at IS NULL) AS dono`,
+    [userId, conta, userId, conta, userId, userId, conta],
+  );
+  if (!r || Number(r.admin) > 0 || Number(r.fora) > 0 || Number(r.dono) > 0) return false;
+  return !exigirVinculo || Number(r.dentro) > 0;
+}
+
 /**
  * Regra de produto (revisao do M6a): no SaaS, enquanto o e-mail do dono da conta nao for
  * confirmado, a conta nao cria chave de API nem cadastra/convida pessoas. Devolve o erro

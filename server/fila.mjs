@@ -14,7 +14,7 @@ import path from "node:path";
 import { hasAccess, hasClinicalAccess, parseAccesses, ACCESSES } from "./auth.mjs";
 import { hashPassword, makeId, normalizePhoneDigits, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
-import { bloqueioEmailNaoVerificado } from "./contas.mjs";
+import { EMAIL_INDISPONIVEL, bloqueioEmailNaoVerificado, isSaasMode, usuarioSoDestaConta } from "./contas.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
@@ -1193,6 +1193,12 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       if (user && await tx.one("SELECT 1 FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [user.id, req.clinic.id])) {
         return { status: 409, body: { error: "Essa pessoa já faz parte da equipe.", code: "ALREADY_MEMBER" } };
       }
+      // Revisao M11 (C1): no SaaS o e-mail pode ser de qualquer conta (ou de um admin da
+      // plataforma). So entra quem e membro apenas de clinicas desta conta; antes do INACTIVE,
+      // para nao dizer nada sobre a conta de fora.
+      if (user && isSaasMode() && !(await usuarioSoDestaConta(tx, user.id, acc))) {
+        return { status: 409, body: { ...EMAIL_INDISPONIVEL } };
+      }
       if (user && !user.active) {
         return { status: 409, body: { error: "Esse e-mail é de uma conta desativada. Use outro e-mail.", code: "INACTIVE" } };
       }
@@ -1248,6 +1254,10 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       // Quem também trabalha em outra clínica é dono da própria senha: trocar daqui tomaria a conta dele lá.
       const outras = (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ? AND clinic_id != ?", [req.params.userId, req.clinic.id])).n;
       if (outras > 0) return { status: 403, body: { error: "Essa pessoa também trabalha em outra clínica. Só ela pode trocar a própria senha.", code: "ROLE_FORBIDDEN" } };
+      // Revisao M11 (C1): nem admin da plataforma nem dono de outra conta, mesmo sem outra clinica.
+      if (!(await usuarioSoDestaConta(tx, req.params.userId, req.clinic.account_id))) {
+        return { status: 403, body: { error: "Essa pessoa tem acesso fora desta conta. Só ela pode trocar a própria senha.", code: "ROLE_FORBIDDEN" } };
+      }
       await tx.run("UPDATE users SET password_hash = ? WHERE id = ?", [novoHash, req.params.userId]);
       await tx.run("DELETE FROM sessions WHERE user_id = ?", [req.params.userId]);
       return { status: 200 };
@@ -1275,14 +1285,19 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         });
       } catch {}
       const n = (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [uid])).n;
-      if (!n) await tx.run("UPDATE users SET active = 0 WHERE id = ?", [uid]);
-      await tx.run("DELETE FROM sessions WHERE user_id = ?", [uid]);
-      return { status: 200, outras: n };
+      // Revisao M11 (C1): sessao e conta so caem quando a pessoa fica sem nenhuma clinica, e
+      // nunca as de um admin da plataforma ou do dono de outra conta. Quem segue em outra
+      // clinica perde so esta (o acesso e conferido a cada pedido).
+      const desativar = !n && (await usuarioSoDestaConta(tx, uid, req.clinic.account_id, { exigirVinculo: false }));
+      if (desativar) {
+        await tx.run("UPDATE users SET active = 0 WHERE id = ?", [uid]);
+        await tx.run("DELETE FROM sessions WHERE user_id = ?", [uid]);
+      }
+      return { status: 200, desativado: desativar };
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
-    const outras = out.outras;
-    await audit(db, req, "staff.removed", { meta: { userId: uid, deactivated: !outras } });
-    return res.json({ ok: true, deactivated: !outras });
+    await audit(db, req, "staff.removed", { meta: { userId: uid, deactivated: out.desativado } });
+    return res.json({ ok: true, deactivated: out.desativado });
   });
 
   return router;
