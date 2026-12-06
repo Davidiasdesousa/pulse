@@ -396,6 +396,23 @@
       "proposal_id -> proposals.id ON DELETE SET NULL"
     ]
   },
+  "conversation_viewers": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "contact_id": {"tipo":"text","notnull":true,"def":null},
+      "seen_at": {"tipo":"bigint","notnull":true,"def":null},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"contact_id,user_id","unico":true,"pred":null},
+      "idx_conversation_viewers_seen": {"cols":"seen_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "contact_id -> wa_contacts.id ON DELETE CASCADE",
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
   "email_outbox": {
     "colunas": {
       "attempts": {"tipo":"integer","notnull":true,"def":"0"},
@@ -657,6 +674,21 @@
     "fks": [
     ]
   },
+  "rate_limits": {
+    "colunas": {
+      "count": {"tipo":"integer","notnull":true,"def":"0"},
+      "expires_at": {"tipo":"bigint","notnull":true,"def":null},
+      "key": {"tipo":"text","notnull":true,"def":null},
+      "window_id": {"tipo":"text","notnull":true,"def":null},
+      "window_start": {"tipo":"bigint","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"key","unico":true,"pred":null},
+      "idx_rate_limits_expires": {"cols":"expires_at","unico":false,"pred":null}
+    },
+    "fks": [
+    ]
+  },
   "recepcao_tarefas": {
     "colunas": {
       "amount_cents": {"tipo":"integer","notnull":true,"def":"0"},
@@ -753,6 +785,7 @@
     },
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_sessions_expires": {"cols":"expires_at","unico":false,"pred":null},
       "idx_sessions_token": {"cols":"token_hash","unico":false,"pred":null},
       "sessions_token_hash_key": {"cols":"token_hash","unico":true,"pred":null}
     },
@@ -879,6 +912,18 @@
     "colunas": {
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
       "config_enc": {"tipo":"text","notnull":true,"def":""},
+      "managed_connect_until": {"tipo":"bigint","notnull":false,"def":null},
+      "managed_error": {"tipo":"text","notnull":false,"def":null},
+      "managed_last_send_at": {"tipo":"bigint","notnull":false,"def":null},
+      "managed_next_send_at": {"tipo":"bigint","notnull":false,"def":null},
+      "managed_qr": {"tipo":"text","notnull":false,"def":null},
+      "managed_qr_at": {"tipo":"text","notnull":false,"def":null},
+      "managed_state": {"tipo":"text","notnull":false,"def":null},
+      "managed_state_at": {"tipo":"text","notnull":false,"def":null},
+      "managed_token_hash": {"tipo":"text","notnull":false,"def":null},
+      "managed_token_hash_prev": {"tipo":"text","notnull":false,"def":null},
+      "managed_token_prev_until": {"tipo":"bigint","notnull":false,"def":null},
+      "managed_user": {"tipo":"text","notnull":false,"def":null},
       "provider": {"tipo":"text","notnull":true,"def":"baileys"},
       "updated_at": {"tipo":"text","notnull":true,"def":null},
       "webhook_token": {"tipo":"text","notnull":true,"def":null}
@@ -894,6 +939,7 @@
     "colunas": {
       "ai_error": {"tipo":"text","notnull":false,"def":null},
       "ai_paused_until": {"tipo":"text","notnull":false,"def":null},
+      "ai_ticket": {"tipo":"integer","notnull":true,"def":"0"},
       "assigned_agent_id": {"tipo":"text","notnull":false,"def":null},
       "assigned_user_id": {"tipo":"text","notnull":false,"def":null},
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
@@ -902,6 +948,7 @@
       "department_id": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
       "jid": {"tipo":"text","notnull":false,"def":null},
+      "last_away_at": {"tipo":"text","notnull":false,"def":null},
       "last_message_at": {"tipo":"text","notnull":false,"def":null},
       "last_preview": {"tipo":"text","notnull":true,"def":""},
       "name": {"tipo":"text","notnull":true,"def":""},
@@ -961,6 +1008,7 @@
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "direction": {"tipo":"text","notnull":true,"def":null},
       "error": {"tipo":"text","notnull":false,"def":null},
+      "hooks_at": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
       "meta_json": {"tipo":"text","notnull":true,"def":"{}"},
       "seq": {"tipo":"bigint","notnull":true,"def":"identity"},
@@ -970,6 +1018,7 @@
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},
       "idx_wa_messages_contact_seq": {"cols":"contact_id,created_at,seq","unico":false,"pred":null},
+      "idx_wa_messages_queued": {"cols":"created_at","unico":false,"pred":"status = 'queued'::text"},
       "idx_wa_messages_waid": {"cols":"clinic_id,wa_id","unico":true,"pred":"wa_id is not null"}
     },
     "fks": [
@@ -1006,6 +1055,7 @@
     },
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_webhook_logs_created": {"cols":"created_at","unico":false,"pred":null},
       "idx_webhook_logs_webhook": {"cols":"webhook_id,created_at","unico":false,"pred":null}
     },
     "fks": [
