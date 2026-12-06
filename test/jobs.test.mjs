@@ -159,3 +159,10 @@ test("revisao M11 (filas, menor 3): concorrencia do wa.send pelo ambiente (padra
   assert.equal(concorrenciaDaFila(QUEUES.AI_REPLY, { PULSO_WA_SEND_CONCURRENCY: "16" }), 4);
   assert.equal(concorrenciaDaFila("fila-sem-numero", {}), 1);
 });
+
+test("revisao M11 (filas, menor 7): concorrencia do tenant.export pelo ambiente (padrao 2)", () => {
+  assert.equal(concorrenciaDaFila(QUEUES.TENANT_EXPORT, {}), 2);
+  assert.equal(concorrenciaDaFila(QUEUES.TENANT_EXPORT, { PULSO_EXPORT_CONCURRENCY: "3" }), 3);
+  assert.equal(concorrenciaDaFila(QUEUES.TENANT_EXPORT, { PULSO_EXPORT_CONCURRENCY: "0" }), 2);
+  assert.equal(concorrenciaDaFila(QUEUES.TENANT_PURGE, {}), 1);
+});

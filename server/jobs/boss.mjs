@@ -145,11 +145,16 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.BILLING_DAILY]: 1,
   [QUEUES.DOMAINS_SYNC]: 1,
   [QUEUES.SECRETS_REENCRYPT]: 1,
+  // Revisao M11 (filas, menor 7): duas exportacoes por worker (ou PULSO_EXPORT_CONCURRENCY), para
+  // um pacote de 2 h nao segurar as das outras contas. O pacote passa pela memoria do worker (ate
+  // PULSO_EXPORT_MAX_BYTES cada). O purge segue um por vez.
+  [QUEUES.TENANT_EXPORT]: 2,
 });
 
 /** Fila -> variavel de ambiente que troca a concorrencia por worker (inteiro de 1 a 64). */
 const CONCORRENCIA_ENV = Object.freeze({
   [QUEUES.WA_SEND]: "PULSO_WA_SEND_CONCURRENCY",
+  [QUEUES.TENANT_EXPORT]: "PULSO_EXPORT_CONCURRENCY",
 });
 
 /**
