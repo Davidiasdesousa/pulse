@@ -17,13 +17,23 @@ export function urlCom(base, { banco, params = {} } = {}) {
 }
 
 async function noAdmin(base, sql) {
-  const c = new pg.Client({ connectionString: base });
-  c.on("error", () => {});
-  await c.connect();
-  try {
-    await c.query(sql);
-  } finally {
-    await c.end();
+  // A suite roda os arquivos em paralelo contra o mesmo servidor: um pico de conexoes
+  // ("too many clients", 53300) nao pode deixar banco de teste para tras. Tenta de novo.
+  for (let tentativa = 1; ; tentativa += 1) {
+    const c = new pg.Client({ connectionString: base });
+    c.on("error", () => {});
+    try {
+      await c.connect();
+      try {
+        await c.query(sql);
+        return;
+      } finally {
+        await c.end().catch(() => {});
+      }
+    } catch (e) {
+      if (/** @type {any} */ (e)?.code !== "53300" || tentativa >= 20) throw e;
+      await new Promise((r) => setTimeout(r, 250 * tentativa));
+    }
   }
 }
 
@@ -48,11 +58,14 @@ export async function criarBancoDeTeste(base = PG_TEST_URL) {
  * @param {{base?: string, max?: number}} [opts]
  * @returns {Promise<{db: import("../../server/data/db.mjs").Db, url: string, nome: string, drop: () => Promise<void>}>}
  */
-export async function criarDbDeTeste({ base = PG_TEST_URL, max = 10 } = {}) {
+export async function criarDbDeTeste({ base = PG_TEST_URL, max = 4 } = {}) {
   const { createPgDb } = await import("../../server/data/pg.mjs");
   const { migrate } = await import("../../server/migrate.mjs");
   const banco = await criarBancoDeTeste(base);
-  const db = createPgDb(banco.url, { max });
+  // Pool pequeno e de vida curta: varios arquivos de teste rodam ao mesmo tempo contra o mesmo
+  // servidor (max_connections 100 por padrao). 4 conexoes ainda dao concorrencia de verdade
+  // nas corridas; o timeout de conexao transforma um travamento por pool cheio em erro.
+  const db = createPgDb(banco.url, { max, idleTimeoutMillis: 1000, connectionTimeoutMillis: 15_000 });
   let apagado = null;
   const drop = () => {
     apagado ??= (async () => {
