@@ -1122,6 +1122,9 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   // Trocar a senha de um funcionário. Derruba as sessões abertas dele.
   router.put("/acessos/:userId/senha", async (req, res) => {
     const senhaValida = senhaOk(req.body?.password);
+    // scrypt antes da tx (nao segura a conexao/trava durante o hash), e so para quem e da
+    // gestao e mandou senha valida; as demais checagens seguem dentro da tx, na mesma ordem.
+    const novoHash = senhaValida && hasAccess(req) ? hashPassword(req.body.password) : null;
     // Permissao, regra "outras clinicas" e troca na mesma transacao (D20).
     const out = await db.tx(async (tx) => {
       const pm = await podeMexer(req, req.params.userId, tx);
@@ -1130,8 +1133,6 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       // Quem também trabalha em outra clínica é dono da própria senha: trocar daqui tomaria a conta dele lá.
       const outras = (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ? AND clinic_id != ?", [req.params.userId, req.clinic.id])).n;
       if (outras > 0) return { status: 403, body: { error: "Essa pessoa também trabalha em outra clínica. Só ela pode trocar a própria senha.", code: "ROLE_FORBIDDEN" } };
-      // scrypt so depois das checagens de permissao (nao gasta CPU com quem nao pode).
-      const novoHash = hashPassword(req.body.password);
       await tx.run("UPDATE users SET password_hash = ? WHERE id = ?", [novoHash, req.params.userId]);
       await tx.run("DELETE FROM sessions WHERE user_id = ?", [req.params.userId]);
       return { status: 200 };
