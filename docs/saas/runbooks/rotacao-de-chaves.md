@@ -8,7 +8,7 @@ Regra geral: a api e o worker leem as variáveis no boot. Trocar uma variável =
 
 | Segredo | Onde é usado | Efeito de trocar | Seção |
 |---|---|---|---|
-| `PULSO_SECRET_KEY` (chave mestra) | api e worker | **os segredos cifrados deixam de abrir** | 2 |
+| `PULSO_SECRET_KEY` (chave mestra) | api e worker | nenhum, com a anterior em `PULSO_SECRET_KEY_ANTERIOR` até o `secrets.reencrypt` zerar; sem ela, os segredos cifrados deixam de abrir | 2 |
 | Formato antigo `enc1:` dos segredos de clínica | banco | nenhum para a clínica | 3 |
 | `PULSO_EVOLUTION_API_KEY` (= `AUTHENTICATION_API_KEY` da Evolution) | api, worker e Evolution | WhatsApp para de enviar e conectar até as três baterem | 4 |
 | Token do webhook de cada instância | `wa_connections.managed_token_hash` | só a clínica | 4 |
@@ -31,28 +31,28 @@ O que ela protege:
 - o TOTP dos superadmins (`enc1:`);
 - as assinaturas dos links de exportação e do acompanhamento do `sus.sync`.
 
-**Limite do código hoje:** o servidor lê **uma** chave mestra (`server/secrets.mjs`). Não existe chave anterior aceita junto com a nova, nem job que recifre de uma mestra para outra. O `secrets.reencrypt` só passa do formato antigo `enc1:` para o `v2` **com a mesma mestra** (seção 3). Trocar a chave mestra com dados no banco faz `decryptSecret` devolver vazio para tudo o que foi cifrado com a anterior. Pendência registrada na M11a: aceitar uma `PULSO_SECRET_KEY` anterior só para leitura e recifrar com a nova.
+**Como a rotação funciona** (`server/secrets.mjs`, M11a): a chave que sai vai para `PULSO_SECRET_KEY_ANTERIOR`, **só para leitura**. Quem não abre com a chave atual tenta a anterior: segredos de clínica (`v2` e `enc1`), TOTP da plataforma e a assinatura dos links de exportação e do `sus.sync`. Tudo o que é cifrado de novo usa a atual. O job `secrets.reencrypt`, com a anterior no ambiente, regrava com a atual os segredos de clínica e os TOTP que só abrem com a anterior. A fronteira entre clínicas continua valendo: a anterior nunca abre o `v2` de outra clínica.
 
-**Se a chave mestra vazou**, até a pendência sair:
+**Rotação planejada ou chave vazada:**
 
 1. Gere a nova: `openssl rand -hex 32`. Guarde no cofre, **fora** do backup do banco.
-2. Troque `PULSO_SECRET_KEY` na api e no worker ao mesmo tempo e faça o redeploy [a confirmar na M9]. Todas as réplicas precisam da mesma chave.
-3. Superadmins cadastram o TOTP de novo:
+2. Na api e no worker, ao mesmo tempo [a confirmar na M9]: `PULSO_SECRET_KEY_ANTERIOR` = a chave atual e `PULSO_SECRET_KEY` = a nova. Faça o redeploy. Todas as réplicas precisam do mesmo par. Ninguém precisa recadastrar nada.
+3. Rode o `secrets.reencrypt` na hora (comando da seção 3) ou espere o cron das 04:45. Confira o resultado no job (`recifrados`, `ilegiveis`, `porTabela` com `wa_connections`, `clinic_ai` e `platform_admins`) e rode de novo até `recifrados` = 0.
+4. Confira que nada mais depende da anterior. Rode o job **uma última vez ainda com a anterior**: `recifrados` = 0 e `ilegiveis` = 0. `ilegiveis` maior que 0 são valores que não abrem com nenhuma das duas (o log do worker diz a tabela e o id); a clínica salva a credencial de novo, ou o superadmin refaz o TOTP (`node scripts/superadmin.mjs --email <login> --reset-totp`).
+5. Tire `PULSO_SECRET_KEY_ANTERIOR` da api e do worker e faça o redeploy. Links de exportação assinados com a chave velha e ainda válidos passam a dar 403 (vencem em 72 h; quem precisar gera outro).
+6. Se a chave vazou, faça os passos 2 a 5 no mesmo dia: enquanto a anterior está no ambiente, um dump antigo do banco continua legível com ela. Se ela vazou junto com um dump, trate como incidente de dados ([incidente](incidente.md)) e peça às clínicas que troquem na origem os segredos de terceiros que guardaram (Meta, provedor de IA).
 
-   ```bash
-   node scripts/superadmin.mjs --email <login> --reset-totp
-   ```
+**Se a chave antiga se perdeu** (não dá para pôr em `PULSO_SECRET_KEY_ANTERIOR`): os segredos cifrados com ela não abrem mais.
 
-4. Clínicas com WhatsApp pela Meta ou por gateway e clínicas com IA configurada salvam as credenciais de novo (Conexões e IA da clínica). Liste quem precisa:
+- Superadmins refazem o TOTP: `node scripts/superadmin.mjs --email <login> --reset-totp`.
+- Clínicas com WhatsApp pela Meta ou por gateway e clínicas com IA salvam as credenciais de novo (Conexões e IA da clínica). Liste quem precisa:
 
-   ```sql
-   SELECT clinic_id, provider FROM wa_connections WHERE config_enc <> '' AND config_enc IS NOT NULL;
-   SELECT clinic_id FROM clinic_ai WHERE config_enc <> '' AND config_enc IS NOT NULL;
-   ```
+  ```sql
+  SELECT clinic_id, provider FROM wa_connections WHERE config_enc <> '' AND config_enc IS NOT NULL;
+  SELECT clinic_id FROM clinic_ai WHERE config_enc <> '' AND config_enc IS NOT NULL;
+  ```
 
-   A lista também traz as clínicas no WhatsApp gerenciado (Evolution): o `config_enc` delas guarda só a marca `{ instancia }`, que deixa de abrir. O token do webhook é guardado como hash, sem a chave mestra, e a sessão fica na Evolution. Confira a tela de Conexões de uma delas; se algo estiver errado, Desconectar e Conectar regrava a marca (não foi testado com a troca da mestra).
-5. Links de exportação ainda válidos passam a dar 403: quem precisar gera outro pela tela.
-6. Se a mestra vazou junto com um dump do banco, trate como incidente de dados ([incidente](incidente.md)) e troque também os segredos de terceiros que as clínicas guardaram (elas trocam na origem: Meta, provedor de IA).
+  A lista também traz as clínicas no WhatsApp gerenciado (Evolution): o `config_enc` delas guarda só a marca `{ instancia }`. O token do webhook é guardado como hash, sem a chave mestra, e a sessão fica na Evolution. Se a tela de Conexões mostrar algo errado, Desconectar e Conectar regrava a marca.
 
 ## 3. Formato antigo dos segredos de clínica (`enc1:` para `v2`)
 
@@ -85,7 +85,9 @@ O resultado fica no job (`recifrados`, `ilegiveis`, `ocupado`):
 SELECT state, completed_on, output FROM pgboss.job WHERE name = 'secrets.reencrypt' ORDER BY created_on DESC LIMIT 3;
 ```
 
-`ilegiveis` maior que 0 são valores que a chave atual não abre (chave trocada antes, valor corrompido). Eles ficam como estão; a clínica salva a credencial de novo.
+`ilegiveis` maior que 0 são valores que nem a chave atual nem a `PULSO_SECRET_KEY_ANTERIOR` (se houver) abrem: chave perdida ou valor corrompido. Eles ficam como estão; a clínica salva a credencial de novo.
+
+O job roda no **worker**: é lá que `PULSO_SECRET_KEY_ANTERIOR` precisa estar durante a rotação. Quem só enfileira (o trecho acima) não precisa de chave nenhuma.
 
 **Depois que a contagem chegar a 0:** ligue `PULSO_SECRETS_V1_RECUSAR=1` na api e no worker. Com ela, um `enc1:` lido como segredo de clínica é recusado (devolve vazio), e o TOTP da plataforma, que não é de clínica, continua em `enc1:`. A variável chega com o commit `0ad1886` da `saas/m10y` (ainda sem merge na `saas/m10` em 06/12/2026).
 

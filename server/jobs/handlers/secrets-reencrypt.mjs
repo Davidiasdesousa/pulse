@@ -10,16 +10,23 @@
 //     gerenciado) por clinica -> v2;
 //   - clinic_ai.config_enc: chave e endpoint do provedor de IA por clinica -> v2;
 //   - platform_admins.totp_secret_enc: TOTP do superadmin (nao e de clinica) -> fica no enc1.
+//
+// Rotacao da chave mestra (M11a): com PULSO_SECRET_KEY_ANTERIOR no ambiente, o job tambem le os
+// v2 de clinica e os enc1 da plataforma (TOTP) e regrava com a chave atual o que so abre com a
+// anterior. Sem a anterior, so olha os `enc1:` de clinica, como antes (barato todo dia).
 // Pix da clinica (`clinics.pix_key`) e chave publica de recebimento, nao segredo; o segredo do
 // webhook de saida (`webhooks.secret`) continua em claro, como antes (pendencia da M10-T5).
 import { tryLockResource } from "../../data/locks.mjs";
-import { recifrarParaClinica } from "../../secrets.mjs";
+import { recifrarDaPlataforma, recifrarParaClinica, temChaveAnterior } from "../../secrets.mjs";
 
 /** Colunas com segredo de clinica (a chave da tabela e clinic_id). */
 export const SEGREDOS_POR_CLINICA = Object.freeze([
   { tabela: "wa_connections", coluna: "config_enc" },
   { tabela: "clinic_ai", coluna: "config_enc" },
 ]);
+
+/** Segredos da plataforma (enc1 com a chave mestra), so revistos na rotacao da chave. */
+export const SEGREDOS_DA_PLATAFORMA = Object.freeze([{ tabela: "platform_admins", coluna: "totp_secret_enc", chave: "user_id" }]);
 
 export const SECRETS_REENCRYPT_KEY = "secrets.reencrypt";
 
@@ -30,27 +37,34 @@ export const SECRETS_REENCRYPT_KEY = "secrets.reencrypt";
  */
 export async function recifrarSegredos(db, { lote = 100, log = console } = {}) {
   const out = { recifrados: 0, ilegiveis: 0, ocupado: false, porTabela: /** @type {Record<string, number>} */ ({}) };
-  for (const { tabela, coluna } of SEGREDOS_POR_CLINICA) {
+  const rotacao = temChaveAnterior();
+  const alvos = [
+    ...SEGREDOS_POR_CLINICA.map((t) => ({ ...t, chave: "clinic_id", clinica: true })),
+    ...(rotacao ? SEGREDOS_DA_PLATAFORMA.map((t) => ({ ...t, clinica: false })) : []),
+  ];
+  for (const { tabela, coluna, chave, clinica } of alvos) {
     out.porTabela[tabela] = 0;
+    // Sem rotacao, so o formato antigo de clinica; na rotacao, todo valor preenchido.
+    const filtro = clinica && !rotacao ? `${coluna} LIKE 'enc1:%'` : `${coluna} IS NOT NULL AND ${coluna} <> ''`;
     let depois = "";
     for (;;) {
       const r = await db.tx(async (tx) => {
         if (!(await tryLockResource(tx, "secrets-reencrypt", tabela))) return null;
         const linhas = await tx.all(
-          `SELECT clinic_id, ${coluna} AS v FROM ${tabela} WHERE clinic_id > ? AND ${coluna} LIKE 'enc1:%' ORDER BY clinic_id LIMIT ?`,
+          `SELECT ${chave} AS id, ${coluna} AS v FROM ${tabela} WHERE ${chave} > ? AND ${filtro} ORDER BY ${chave} LIMIT ?`,
           [depois, lote],
         );
         let feitos = 0;
         let ruins = 0;
         for (const l of linhas) {
-          const novo = recifrarParaClinica(l.v, l.clinic_id);
+          const novo = clinica ? recifrarParaClinica(l.v, l.id) : recifrarDaPlataforma(l.v);
           if (novo === null) {
             ruins += 1;
-            log.error?.(`[segredos] ${tabela}.${coluna} da clinica ${l.clinic_id} nao abre com a chave mestra; ficou como estava`);
+            log.error?.(`[segredos] ${tabela}.${coluna} de ${l.id} nao abre com a chave mestra (nem com a anterior); ficou como estava`);
             continue;
           }
           if (novo === l.v) continue;
-          const g = await tx.run(`UPDATE ${tabela} SET ${coluna} = ? WHERE clinic_id = ? AND ${coluna} = ?`, [novo, l.clinic_id, l.v]);
+          const g = await tx.run(`UPDATE ${tabela} SET ${coluna} = ? WHERE ${chave} = ? AND ${coluna} = ?`, [novo, l.id, l.v]);
           feitos += g.changes;
         }
         return { linhas, feitos, ruins };
@@ -63,7 +77,7 @@ export async function recifrarSegredos(db, { lote = 100, log = console } = {}) {
       out.porTabela[tabela] += r.feitos;
       out.ilegiveis += r.ruins;
       if (r.linhas.length < lote) break;
-      depois = r.linhas[r.linhas.length - 1].clinic_id;
+      depois = r.linhas[r.linhas.length - 1].id;
     }
   }
   if (out.recifrados || out.ilegiveis) log.log?.(`[segredos] recifrados=${out.recifrados} ilegiveis=${out.ilegiveis}`);
