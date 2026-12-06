@@ -21,9 +21,8 @@ import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
 import { QUEUES, jobsDoDb } from "./jobs/boss.mjs";
 import { evolutionDoAmbiente, isEvolutionError, nomeDaInstancia } from "./wa/evolution-client.mjs";
-// [trilha A] M5-T6: PONTO DE TROCA na integracao com a trilha B (M7-T3): trocar este import por
-// `import { assertLimit } from "./billing/limites.mjs";` e apagar o stub. A assinatura e a mesma.
-import { assertLimit } from "./billing/limits-stub.mjs";
+// M5-T6 + M7-T3 (integracao das trilhas): limite real de numeros de WhatsApp do plano.
+import { assertLimit } from "./billing/limites.mjs";
 import { MANAGED, QR_VALIDADE_MS, hashDoToken, motivoDaQueda, novoToken, provedoresPermitidos, tokenConfere } from "./wa/evolution-managed.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
