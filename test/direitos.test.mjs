@@ -151,6 +151,28 @@ test("revisao M7a I1: caixa, barra final e // nao contornam o mapa de recursos (
   await resetConta();
 });
 
+test("revisao M7a: conta alvo em somente leitura nao ganha clinica pedida de uma clinica ativa de outra conta", async () => {
+  const d2 = await A.criarUsuario("dona2@direitos.com");
+  await A.criarClinicaComDono("cli_ro", d2, { accountId: "acc_ro" });
+  await A.db.run("UPDATE accounts SET status = 'read_only' WHERE id = 'acc_ro'");
+  const outro = await A.criarUsuario("outro@direitos.com");
+  await A.criarClinicaComDono("cli_x", outro, { accountId: "acc_x" });
+  await A.db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_x', 'admin', ?)", [d2, iso(Date.now())]);
+  const c2 = await A.login("dona2@direitos.com");
+  const criar = (clinica, extra = {}) =>
+    A.http("POST", "/api/admin/agency/clinics", { cookie: c2, body: { name: "Nova", ...extra }, headers: { "X-Clinic-Id": clinica } });
+  assert.equal((await criar("cli_ro")).json.code, "ACCOUNT_READ_ONLY", "direto");
+  const via = await criar("cli_x", { accountId: "acc_ro" });
+  assert.equal(via.status, 423, JSON.stringify(via.json));
+  assert.equal(via.json.code, "ACCOUNT_READ_ONLY");
+  // Conta alvo ativa sem Modo Agencia no plano: 403.
+  await A.db.run("UPDATE accounts SET status = 'active', plan_id = 'essencial' WHERE id = 'acc_ro'");
+  const semAgencia = await criar("cli_x", { accountId: "acc_ro" });
+  assert.deepEqual([semAgencia.status, semAgencia.json.code], [403, "FEATURE_NOT_IN_PLAN"]);
+  const n = await A.db.one("SELECT COUNT(*) AS n FROM clinics WHERE account_id = 'acc_ro'");
+  assert.equal(Number(n.n), 1);
+});
+
 test("erro interno ao ler os direitos nega (503), leitura inclusive", async () => {
   await resetConta();
   await conta("features_override_json = '{quebrado'");

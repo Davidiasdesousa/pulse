@@ -13,6 +13,7 @@ import {
 import { audit, origemDoPainel } from "./security.mjs";
 import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import { travarLimite } from "./billing/limites.mjs";
+import { getEntitlements, negacaoPorDireitos } from "./billing/entitlements.mjs";
 import {
   hashSecret,
   makeId,
@@ -266,6 +267,20 @@ async function contaNaTx(tx, req, nome) {
       trialEndsAt: isSaasMode() ? new Date(now.getTime() + trialDias() * 86_400_000).toISOString() : null,
       now,
     });
+  }
+  if (r.account) {
+    // Revisao M7a (minor): os direitos do painel olham a conta da clinica ATIVA; a clinica nova
+    // vai para a conta ALVO. Conta alvo em somente leitura (423) ou sem Modo Agencia (403) nao
+    // ganha clinica, mesmo que o pedido venha de uma clinica de outra conta.
+    let ent;
+    try {
+      ent = await getEntitlements(tx, accountId);
+    } catch (e) {
+      console.error?.(`[direitos] conta alvo negada por erro: ${/** @type {any} */ (e)?.message || e}`);
+      return { erro: [503, { error: "Não foi possível conferir o plano da conta agora. Tente de novo em instantes.", code: "ENTITLEMENTS_UNAVAILABLE" }] };
+    }
+    const neg = negacaoPorDireitos(ent, { method: "POST", path: "/api/admin/agency/clinics" });
+    if (neg) return { erro: [neg.status, neg.body] };
   }
   await assertLimit(tx, accountId, "clinics");
   return { accountId };
