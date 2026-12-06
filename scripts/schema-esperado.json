@@ -225,6 +225,27 @@
       "clinic_id -> clinics.id ON DELETE CASCADE"
     ]
   },
+  "clinic_domains": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "domain": {"tipo":"text","notnull":true,"def":null},
+      "last_check_at": {"tipo":"text","notnull":false,"def":null},
+      "last_error": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pending"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "verification_token": {"tipo":"text","notnull":true,"def":null},
+      "verified_at": {"tipo":"text","notnull":false,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"domain","unico":true,"pred":null},
+      "idx_clinic_domains_clinic": {"cols":"clinic_id,status","unico":false,"pred":null},
+      "idx_clinic_domains_status": {"cols":"status","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
   "clinic_members": {
     "colunas": {
       "accesses": {"tipo":"text","notnull":true,"def":""},

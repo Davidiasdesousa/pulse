@@ -1,5 +1,6 @@
 // Fixtures do superadmin (M6-T6..T10): app de pe, usuarios, login e 2FA.
 import fs from "node:fs";
+import nodeHttp from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { hashPassword, makeId } from "../../server/db.mjs";
@@ -11,8 +12,11 @@ import { apagarDbsDeTeste, dbDeTeste } from "./pg.mjs";
 export const SENHA = "senha-bem-forte-123";
 const fetchReal = globalThis.fetch;
 
-/** Sobe o app num banco de teste. Chame `fechar()` no `after`. `extra` vai para o createApp. */
-export async function subirApp(prefixo, extra = {}) {
+/**
+ * Sobe o app num banco de teste. Chame `fechar()` no `after`. `extra` vai para o createApp, menos
+ * `hostPadrao` (M8: Host de todo pedido que nao passar `host`, para testes com PULSO_ROOT_DOMAIN).
+ */
+export async function subirApp(prefixo, { hostPadrao = "", ...extra } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `pulso-${prefixo}-`));
   process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
   const { createApp } = await import("../../server/index.mjs");
@@ -31,8 +35,12 @@ export async function subirApp(prefixo, extra = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   const db = created.db;
 
-  /** fetch com cookie e JSON. */
-  async function http(metodo, url, { cookie = "", body, headers = {} } = {}) {
+  /**
+   * fetch com cookie e JSON. Com `host`, o pedido vai por node:http com esse cabecalho Host (o
+   * fetch nao deixa trocar o Host), sem seguir redirecionamento.
+   */
+  async function http(metodo, url, { cookie = "", body, headers = {}, host } = {}) {
+    if (host || hostPadrao) return httpComHost(metodo, url, { cookie, body, headers, host: host || hostPadrao });
     const res = await fetchReal(`${base}${url}`, {
       method: metodo,
       headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers },
@@ -46,6 +54,33 @@ export async function subirApp(prefixo, extra = {}) {
       json = { _texto: text };
     }
     return { status: res.status, json, headers: res.headers, setCookies: res.headers.getSetCookie?.() || [] };
+  }
+
+  function httpComHost(metodo, url, { cookie, body, headers, host }) {
+    const dados = body !== undefined ? Buffer.from(JSON.stringify(body)) : null;
+    const h = { Host: host, ...(dados ? { "Content-Type": "application/json", "Content-Length": String(dados.length) } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers };
+    return new Promise((resolve, reject) => {
+      const req = nodeHttp.request(`${base}${url}`, { method: metodo, headers: h, agent: false }, (res) => {
+        const partes = [];
+        res.on("data", (c) => partes.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(partes).toString("utf8");
+          let json = {};
+          try {
+            json = text ? JSON.parse(text) : {};
+          } catch {
+            json = { _texto: text };
+          }
+          const sc = res.headers["set-cookie"] || [];
+          const hs = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) if (v !== undefined && k !== "set-cookie") hs.set(k, Array.isArray(v) ? v.join(", ") : String(v));
+          resolve({ status: res.statusCode, json, headers: hs, setCookies: sc });
+        });
+      });
+      req.on("error", reject);
+      if (dados) req.write(dados);
+      req.end();
+    });
   }
 
   async function criarUsuario(email, { nome = email } = {}) {
@@ -67,8 +102,8 @@ export async function subirApp(prefixo, extra = {}) {
     return conta;
   }
 
-  async function login(email) {
-    const r = await http("POST", "/api/auth/login", { body: { email, password: SENHA } });
+  async function login(email, { host } = {}) {
+    const r = await http("POST", "/api/auth/login", { body: { email, password: SENHA }, host });
     if (r.status !== 200) throw new Error(`login ${email}: ${r.status} ${JSON.stringify(r.json)}`);
     return r.setCookies.map((c) => c.split(";")[0]).join("; ");
   }

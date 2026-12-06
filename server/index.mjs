@@ -28,6 +28,8 @@ import { validarPlanoPadrao } from "./billing/planos.mjs"; // [trilha B]
 import { createBillingWebhookRouter } from "./billing/webhook.mjs"; // [trilha B]
 import { createBillingRouter } from "./billing/checkout.mjs"; // [trilha B]
 import { createSitePublicoGuard } from "./billing/site-publico.mjs"; // [trilha B]
+import { validarConfigHosts } from "./hosts.mjs"; // [trilha B]
+import { createHostGate } from "./host-gate.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -91,6 +93,7 @@ export async function createApp({
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
+  validarConfigHosts(process.env, log); // [trilha B] M8: PULSO_ROOT_DOMAIN coerente com PULSO_PUBLIC_URL
   if (dbPath !== undefined) {
     // O SQLite saiu na M2-T7: quem ainda pede um arquivo nao pode cair no DATABASE_URL da env.
     throw new Error("createApp: dbPath nao existe mais (SQLite removido na M2-T7); use databaseUrl ou DATABASE_URL");
@@ -140,6 +143,8 @@ export async function createApp({
   app.set("trust proxy", getTrustProxySetting());
 
   app.use(securityHeaders);
+  // [trilha B] M8: host do pedido (app, site da clinica, raiz, dominio proprio); 404 se desconhecido.
+  app.use(createHostGate(db));
 
   const extraOrigins = buildAllowedOrigins();
   app.use(

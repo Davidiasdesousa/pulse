@@ -11,6 +11,7 @@ import {
   getMembershipRole,
 } from "./auth.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { SUBDOMINIOS_RESERVADOS } from "./hosts.mjs";
 import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import { travarLimite } from "./billing/limites.mjs";
 import { getEntitlements, negacaoPorDireitos } from "./billing/entitlements.mjs";
@@ -159,7 +160,8 @@ async function ensureUniqueSlug(db, desiredSlug, excludeClinicId = null) {
     const row = excludeClinicId
       ? await db.one("SELECT id FROM clinics WHERE slug = ? AND id != ? LIMIT 1", [candidate, excludeClinicId])
       : await db.one("SELECT id FROM clinics WHERE slug = ? LIMIT 1", [candidate]);
-    if (!row) return candidate;
+    // M8: subdominio reservado (app, admin, www...) nunca vira slug de clinica (<slug>.<raiz>).
+    if (!row && !SUBDOMINIOS_RESERVADOS.has(candidate)) return candidate;
     suffix += 1;
     candidate = `${slugify(desiredSlug).slice(0, 42)}-${suffix}`;
   }
