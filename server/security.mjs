@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { makeId } from "./db.mjs";
-import { configDeHosts } from "./hosts.mjs";
+import { configDeHosts, normalizarHost } from "./hosts.mjs";
 
 /**
  * Camada de seguranca do Pulso.
@@ -173,6 +173,34 @@ const montarCsp = (turnstile) => [
 const CSP = montarCsp(false);
 const CSP_TURNSTILE = montarCsp(true);
 
+/**
+ * Revisao M11 (publico I-3): HSTS pela classificacao do host (so pela configuracao, sem banco).
+ * `includeSubDomains` so nos hosts da plataforma: a raiz, `www.<raiz>`, o app, o host do
+ * superadmin e `<slug>.<raiz>` (um nivel). No dominio proprio da clinica (e em host que nao e da
+ * plataforma, inclusive sem PULSO_ROOT_DOMAIN) sai so `max-age`: o navegador guardaria por um ano
+ * a regra para todos os subdominios dela (webmail, intranet sem HTTPS), sem volta pelo servidor.
+ * @param {any} req
+ */
+export function hstsDoPedido(req) {
+  const base = "max-age=31536000";
+  let cfg = null;
+  try {
+    cfg = configDeHosts();
+  } catch {
+    cfg = null;
+  }
+  if (!cfg) return base;
+  const host = normalizarHost(req.headers?.host);
+  if (!host) return base;
+  const sufixo = `.${cfg.root}`;
+  const daPlataforma =
+    host === cfg.root ||
+    host === cfg.appHost ||
+    (Boolean(cfg.platformHost) && host === cfg.platformHost) ||
+    (host.endsWith(sufixo) && !host.slice(0, -sufixo.length).includes("."));
+  return daPlataforma ? `${base}; includeSubDomains` : base;
+}
+
 export function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
@@ -182,7 +210,7 @@ export function securityHeaders(req, res, next) {
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   res.setHeader("Content-Security-Policy", comTurnstile() ? CSP_TURNSTILE : CSP);
   if (req.secure) {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    res.setHeader("Strict-Transport-Security", hstsDoPedido(req));
   }
   if (req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");

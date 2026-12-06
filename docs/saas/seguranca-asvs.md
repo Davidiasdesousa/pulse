@@ -198,7 +198,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 
 | ID | Requisito | Status | Evidência |
 |---|---|---|---|
-| 9.1.1 | TLS em tudo | Infra/Atende | TLS no Traefik (D14/D15); HSTS com `req.secure` (`server/security.mjs:169-171`), garantido pelo `PULSO_TRUST_PROXY` (A3) |
+| 9.1.1 | TLS em tudo | Infra/Atende | TLS no Traefik (D14/D15); HSTS com `req.secure` (`server/security.mjs`, `hstsDoPedido`), garantido pelo `PULSO_TRUST_PROXY` (A3) |
 | 9.1.2, 9.1.3 | Cifras e versões fortes | Infra | Traefik (M9a) |
 | 9.2.1 | Saída com TLS confiável | Parcial | Asaas, Meta e provedores de IA em https; o webhook de saída aceita a URL que a clínica cadastrar (http permitido; o SSRF é bloqueado pelo `net-guard`) |
 | 9.2.2 | Conexão ao banco e serviços internos cifrada | Infra | Rede interna do Coolify (M9a) |
@@ -260,7 +260,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 14.4.1 | `Content-Type` com charset | Atende | Express/`res.json`; textos `text/plain; charset=utf-8` |
 | 14.4.3 | CSP | Atende | `server/security.mjs:143-168` (script só `self`; estilo com `unsafe-inline`, aceito) |
 | 14.4.4 | `nosniff` | Atende | `server/security.mjs:162` |
-| 14.4.5 | HSTS | Atende (com A3) | `server/security.mjs:169-171` |
+| 14.4.5 | HSTS | Atende (com A3) | `server/security.mjs` (`hstsDoPedido`): `includeSubDomains` só nos hosts da plataforma (raiz, app, `<slug>.<raiz>`); no domínio próprio da clínica, só `max-age` (revisão M11, `test/hsts-por-host.test.mjs`) |
 | 14.4.6 | `Referrer-Policy` | Atende | `server/security.mjs:164` |
 | 14.4.7 | Proteção contra framing | Atende | `frame-ancestors 'self'` e `X-Frame-Options: SAMEORIGIN` (`server/security.mjs:163`) |
 | 14.5.2 | `Origin` não é prova de autenticação | Atende | Só para CSRF e CORS |
