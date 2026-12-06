@@ -16,7 +16,7 @@ import { makeId, normalizePhoneDigits } from "./db.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
-import { forUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data", "whatsapp");
@@ -234,7 +234,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.
     await db.tx(async (tx) => {
     await getConnection(clinicId);
-    const conn = await tx.one(`SELECT * FROM wa_connections WHERE clinic_id = ?${forUpdate(tx)}`, [clinicId]);
+    const conn = await tx.one(`SELECT * FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
     const all = decryptJson(conn.config_enc, {});
     const current = all[provider] || {};
     const next = { ...current };

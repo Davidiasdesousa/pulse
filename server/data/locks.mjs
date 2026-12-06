@@ -65,3 +65,18 @@ export function forNoKeyUpdate(db, alias) {
   if (db.dialect !== "postgres") return "";
   return alias ? ` FOR NO KEY UPDATE OF ${alias}` : " FOR NO KEY UPDATE";
 }
+
+/**
+ * Tenta a trava de transação sem esperar: true se conseguiu (ou no SQLite, onde a trava global
+ * já serializa), false se outra tx a segura agora. Para quem pode pular a vez quando a decisão
+ * de quem está com a trava já cobre a sua (não segura conexão esperando).
+ * @param {import('./db.mjs').Db} tx
+ * @param {string} namespace
+ * @param {string|number} id
+ * @returns {Promise<boolean>}
+ */
+export async function tryLockResource(tx, namespace, id) {
+  if (tx.dialect !== "postgres") return true;
+  const r = await tx.one("SELECT pg_try_advisory_xact_lock(hashtext(?), hashtext(?)) AS ok", [String(namespace), String(id)]);
+  return Boolean(r?.ok);
+}

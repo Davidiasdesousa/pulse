@@ -11,7 +11,7 @@ import {
 import { generateAppointmentIcs } from "./ics.mjs";
 import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
-import { forUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const TZ_OFFSET = "-03:00";
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;
@@ -634,7 +634,7 @@ export function createPublicRouter(db) {
         );
         // Linha do paciente achado relida com trava: etapa e historico nao perdem escrita paralela.
         const matchedPatient = achado
-          ? (await tx.one(`SELECT * FROM patients WHERE id = ?${forUpdate(tx)}`, [achado.id])) || achado
+          ? (await tx.one(`SELECT * FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [achado.id])) || achado
           : null;
 
         if (matchedPatient) {
@@ -972,7 +972,7 @@ export function createPublicRouter(db) {
       }
       // Status relido dentro da transacao: um cancelamento simultaneo nao pode ser desfeito por esta confirmacao.
       const nextStatus = await db.tx(async (tx) => {
-        const atual = await tx.one(`SELECT status FROM appointments WHERE id = ?${forUpdate(tx)}`, [row.id]);
+        const atual = await tx.one(`SELECT status FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         if (atual?.status === "cancelled") return null;
         const proximo = ["completed", "called", "waiting"].includes(atual?.status)
           ? atual.status
@@ -1011,7 +1011,7 @@ export function createPublicRouter(db) {
       const noteLine = `[${nowIso.slice(0, 16)}] Paciente informou pagamento do sinal Pix pelo portal.`;
       // Situacao do sinal e notas relidas dentro da transacao (nao perde anotacao feita em paralelo).
       const nextDeposit = await db.tx(async (tx) => {
-        const atual = await tx.one(`SELECT deposit_status, notes FROM appointments WHERE id = ?${forUpdate(tx)}`, [row.id]);
+        const atual = await tx.one(`SELECT deposit_status, notes FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         const proximo = atual?.deposit_status === "paid" ? "paid" : "reported";
         const notas = atual?.notes ? `${atual.notes}\n${noteLine}` : noteLine;
         await tx.run(`
@@ -1054,7 +1054,7 @@ export function createPublicRouter(db) {
         // (um cancelamento simultaneo nao pode ser revivido por este reagendamento).
         // Travas (D20, Postgres): agenda do profissional de destino, depois a linha da consulta.
         await lockResource(tx, "agenda", prof.id);
-        const atual = await tx.one(`SELECT status, notes FROM appointments WHERE id = ?${forUpdate(tx)}`, [row.id]);
+        const atual = await tx.one(`SELECT status, notes FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         if (!atual || atual.status === "cancelled") {
           return { ok: false, cancelled: true };
         }
@@ -1107,7 +1107,7 @@ ${noteLine}` : noteLine;
 
       // Notas relidas dentro da transacao (nao sobrescreve anotacao feita em paralelo).
       await db.tx(async (tx) => {
-        const atual = await tx.one(`SELECT notes FROM appointments WHERE id = ?${forUpdate(tx)}`, [row.id]);
+        const atual = await tx.one(`SELECT notes FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         const nextNotes = atual?.notes ? `${atual.notes}\n${noteLine}` : noteLine;
         await tx.run(`
           UPDATE appointments
@@ -1243,7 +1243,7 @@ ${noteLine}` : noteLine;
     await db.tx(async (tx) => {
       if (row.patient_id) {
         // Alergias e remedios relidos na transacao: a ficha so soma, nunca perde o que entrou em paralelo.
-        const ficha = await tx.one(`SELECT allergies, medications FROM patients WHERE id = ?${forUpdate(tx)}`, [row.patient_id]);
+        const ficha = await tx.one(`SELECT allergies, medications FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [row.patient_id]);
         await tx.run(`
           UPDATE patients
           SET chief_complaint = ?,
@@ -1325,7 +1325,7 @@ ${noteLine}` : noteLine;
       if (!viewedAt) {
         // Status relido na transacao: uma aceitacao simultanea nao pode ser rebaixada para "viewed".
         await db.tx(async (tx) => {
-          const atual = await tx.one(`SELECT status, viewed_at FROM proposals WHERE id = ?${forUpdate(tx)}`, [row.id]);
+          const atual = await tx.one(`SELECT status, viewed_at FROM proposals WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
           if (atual?.viewed_at) {
             viewedAt = atual.viewed_at;
             status = atual.status;
@@ -1492,7 +1492,7 @@ ${noteLine}` : noteLine;
 
       const acceptedAt = await db.tx(async (tx) => {
         // Aceite, estagio do paciente e transacao financeira relidos aqui (D20): dois aceites simultaneos nao duplicam.
-        const atualProp = await tx.one(`SELECT accepted_at FROM proposals WHERE id = ?${forUpdate(tx)}`, [row.id]);
+        const atualProp = await tx.one(`SELECT accepted_at FROM proposals WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         const acceptedAt = (atualProp ? atualProp.accepted_at : row.accepted_at) || nowIso;
         await tx.run(`
           UPDATE proposals
@@ -1504,7 +1504,7 @@ ${noteLine}` : noteLine;
           WHERE id = ?
         `, [acceptedAt, pix?.txid || "", pix?.payload || "", nowIso, row.id]);
 
-        const atualPac = await tx.one(`SELECT stage, stage_history_json FROM patients WHERE id = ?${forUpdate(tx)}`, [row.patient_id]);
+        const atualPac = await tx.one(`SELECT stage, stage_history_json FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [row.patient_id]);
         const history = safeJsonParse(atualPac ? atualPac.stage_history_json : row.patient_stage_history, []);
         if ((atualPac ? atualPac.stage : row.patient_stage) !== "active_patient") {
           history.push({

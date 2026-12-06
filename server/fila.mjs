@@ -13,7 +13,7 @@ import path from "node:path";
 import { hasAccess, hasClinicalAccess, parseAccesses, ACCESSES } from "./auth.mjs";
 import { hashPassword, makeId, normalizePhoneDigits, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
-import { forUpdate, lockResource } from "./data/locks.mjs";
+import { forNoKeyUpdate, forUpdate, lockResource } from "./data/locks.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { addDaysToDateStr, getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 
@@ -304,9 +304,9 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     res.status(403).json({ error: msg, code: "ROLE_FORBIDDEN" });
   const who = (req) => req.user?.name || req.user?.email || "equipe";
 
-  /** Dentro de uma tx (h != db) a linha vem travada (FOR UPDATE, D20): transicao de estado sem corrida. */
+  /** Dentro de uma tx (h != db) a linha vem travada (FOR NO KEY UPDATE, D20): transicao de estado sem corrida, sem barrar INSERT de filha. */
   function getAppt(req, h = db) {
-    const trava = h === db ? "" : forUpdate(h);
+    const trava = h === db ? "" : forNoKeyUpdate(h);
     return h.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ? AND kind != 'block' LIMIT 1${trava}`, [req.params.id, req.clinic.id]);
   }
 
@@ -447,10 +447,12 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const escuta = sanitizeEscuta(req.body || {});
     escuta.por = who(req);
     escuta.em = nowIso();
-    const risk = RISKS.includes(req.body?.risk) ? req.body.risk : a.risk || "";
-    await db.run("UPDATE appointments SET escuta_json = ?, risk = ?, chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END, updated_at = ? WHERE id = ?", [
+    // Risco que nao veio no corpo fica o da linha no momento do UPDATE (D20), nao o de uma leitura velha.
+    const temRisco = RISKS.includes(req.body?.risk);
+    await db.run("UPDATE appointments SET escuta_json = ?, risk = CASE WHEN ? = 1 THEN ? ELSE COALESCE(risk, '') END, chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END, updated_at = ? WHERE id = ?", [
       JSON.stringify(escuta),
-      risk,
+      temRisco ? 1 : 0,
+      temRisco ? req.body.risk : "",
       escuta.queixa,
       escuta.queixa,
       nowIso(),
@@ -601,7 +603,6 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     }
     const patient = a.patient_id ? await db.one("SELECT name FROM patients WHERE id = ?", [a.patient_id]) : null;
     const description = `Consulta${patient ? ` · ${patient.name}` : ""}`;
-    let tx = await db.one("SELECT * FROM transactions WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND method = 'pix' AND status = 'pending' AND category = 'consulta' AND amount_cents = ? ORDER BY created_at DESC LIMIT 1", [req.clinic.id, a.id, amount]);
     const qrOpts = {
       key: clinic.pix_key,
       keyType: clinic.pix_key_type,
@@ -610,16 +611,23 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       amountCents: amount,
       description: description.slice(0, 40),
     };
-    const pix = await generatePixQr({ ...qrOpts, txid: tx?.pix_txid || makePixTxid("CNS") });
-    if (!tx) {
-      const id = makeId("tx");
-      await db.run(`
-        INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, pix_txid, pix_payload, due_date, created_at)
-        VALUES (?, ?, ?, ?, ?, 'income', 'consulta', ?, ?, 'pix', 'pending', ?, ?, ?, ?)
-      `, [id, req.clinic.id, a.patient_id, a.id, a.professional_id, description, amount, pix.txid, pix.payload, getSaoPauloTodayDateStr(), nowIso()]);
-      tx = { id };
-    }
-    return res.status(201).json({ transactionId: tx.id, pix: { payload: pix.payload, qrDataUrl: pix.qrDataUrl, amountCents: amount } });
+    // Procura do Pix pendente e criacao numa tx, com a consulta travada (D20; mesma ordem do
+    // pagamento: consulta, depois lancamentos): duas chamadas com o mesmo valor reaproveitam um so.
+    const { t, pix } = await db.tx(async (h) => {
+      await h.one(`SELECT id FROM appointments WHERE id = ?${forNoKeyUpdate(h)}`, [a.id]);
+      let t = await h.one("SELECT * FROM transactions WHERE clinic_id = ? AND appointment_id = ? AND type = 'income' AND method = 'pix' AND status = 'pending' AND category = 'consulta' AND amount_cents = ? ORDER BY created_at DESC LIMIT 1", [req.clinic.id, a.id, amount]);
+      const pix = await generatePixQr({ ...qrOpts, txid: t?.pix_txid || makePixTxid("CNS") });
+      if (!t) {
+        const id = makeId("tx");
+        await h.run(`
+          INSERT INTO transactions (id, clinic_id, patient_id, appointment_id, professional_id, type, category, description, amount_cents, method, status, pix_txid, pix_payload, due_date, created_at)
+          VALUES (?, ?, ?, ?, ?, 'income', 'consulta', ?, ?, 'pix', 'pending', ?, ?, ?, ?)
+        `, [id, req.clinic.id, a.patient_id, a.id, a.professional_id, description, amount, pix.txid, pix.payload, getSaoPauloTodayDateStr(), nowIso()]);
+        t = { id };
+      }
+      return { t, pix };
+    });
+    return res.status(201).json({ transactionId: t.id, pix: { payload: pix.payload, qrDataUrl: pix.qrDataUrl, amountCents: amount } });
   });
 
   /**
@@ -639,7 +647,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     // Checagem e baixa na mesma transacao: dois pagamentos simultaneos nao viram duas transacoes (D20).
     const out = await db.tx(async (tx) => {
       // Linha do atendimento travada (D20, Postgres): os pagamentos da mesma consulta fazem fila.
-      await tx.one(`SELECT id FROM appointments WHERE id = ?${forUpdate(tx)}`, [a.id]);
+      await tx.one(`SELECT id FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [a.id]);
       const pend = transactionId
         ? await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? AND appointment_id = ? AND type = 'income' AND status = 'pending'", [transactionId, req.clinic.id, a.id])
         : null;
@@ -728,7 +736,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   router.post("/tarefas/:id/concluir", async (req, res) => {
     if (!hasAccess(req, "recepcao")) return deny(res);
     const ok = await db.tx(async (tx) => {
-      const t = await tx.one(`SELECT * FROM recepcao_tarefas WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [req.params.id, req.clinic.id]);
+      const t = await tx.one(`SELECT * FROM recepcao_tarefas WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [req.params.id, req.clinic.id]);
       if (!t) return false;
       await tx.run("UPDATE recepcao_tarefas SET done_at = ?, done_by = ? WHERE id = ?", [nowIso(), who(req), t.id]);
       if (t.exam_id && t.kind === "exame_entregar") {
@@ -743,8 +751,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   // ------------------------------------------------------------------ Exames
 
   const EXAM_SELECT = "SELECT e.*, p.name AS patient_name FROM exames e LEFT JOIN patients p ON p.id = e.patient_id";
-  // Dentro de uma tx (h != db) trava a linha do exame (D20); OF e: o LEFT JOIN nao aceita FOR UPDATE puro.
-  const getExam = (req, h = db) => h.one(`${EXAM_SELECT} WHERE e.id = ? AND e.clinic_id = ?${h === db ? "" : forUpdate(h, "e")}`, [req.params.id, req.clinic.id]);
+  // Dentro de uma tx (h != db) trava a linha do exame (D20); OF e: o LEFT JOIN nao aceita a trava sem alvo.
+  const getExam = (req, h = db) => h.one(`${EXAM_SELECT} WHERE e.id = ? AND e.clinic_id = ?${h === db ? "" : forNoKeyUpdate(h, "e")}`, [req.params.id, req.clinic.id]);
 
   router.get("/exames", async (req, res) => {
     const where = ["e.clinic_id = ?"];
@@ -1021,7 +1029,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const negado = (error) => ({ status: 403, body: { error, code: "ROLE_FORBIDDEN" } });
     // Leitura do membro, vinculo com a agenda e gravacao na mesma transacao (D20).
     const out = await db.tx(async (tx) => {
-      const m = await tx.one(`SELECT role, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?${forUpdate(tx)}`, [req.params.userId, req.clinic.id]);
+      const m = await tx.one(`SELECT role, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [req.params.userId, req.clinic.id]);
       if (!m) return { status: 404, body: { error: "Pessoa não encontrada na equipe.", code: "NOT_FOUND" } };
       const list = (Array.isArray(req.body?.accesses) ? req.body.accesses : []).filter((a) => ACCESSES.includes(a));
       if (!list.length) return { status: 400, body: { error: "Escolha ao menos um acesso.", code: "EMPTY" } };
@@ -1095,7 +1103,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const out = await db.tx(async (tx) => {
       // Trava o e-mail (usuario novo) e a linha da conta que ja existe (D20, Postgres).
       await lockResource(tx, "usuario-email", email);
-      let user = await tx.one(`SELECT id, active FROM users WHERE email = ?${forUpdate(tx)}`, [email]);
+      let user = await tx.one(`SELECT id, active FROM users WHERE email = ?${forNoKeyUpdate(tx)}`, [email]);
       if (user && await tx.one("SELECT 1 FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [user.id, req.clinic.id])) {
         return { status: 409, body: { error: "Essa pessoa já faz parte da equipe.", code: "ALREADY_MEMBER" } };
       }
@@ -1169,7 +1177,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       const pm = await podeMexer(req, uid, tx);
       if (pm.erro) return pm.erro;
       // Conta travada: a contagem das outras clinicas e a desativacao nao correm com outra saida (D20).
-      await tx.one(`SELECT id FROM users WHERE id = ?${forUpdate(tx)}`, [uid]);
+      await tx.one(`SELECT id FROM users WHERE id = ?${forNoKeyUpdate(tx)}`, [uid]);
       await tx.run("DELETE FROM clinic_members WHERE clinic_id = ? AND user_id = ?", [req.clinic.id, uid]);
       try {
         // Savepoint: se as tabelas do WhatsApp nao existirem, so isto e desfeito.

@@ -6,7 +6,7 @@
 import express from "express";
 import { makeId } from "./db.mjs";
 import { audit } from "./security.mjs";
-import { forUpdate, lockResource } from "./data/locks.mjs";
+import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
 
 export function ensureProblemSchema(raw) {
   raw.exec(`
@@ -145,7 +145,7 @@ export function createProblemasRouter(db) {
     const by = await whoIs(req);
     // Le o historico e grava a partir dele: atomico, senao duas anotacoes simultaneas perdem uma (D20).
     const out = await db.tx(async (tx) => {
-      const row = await tx.one(`SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?${forUpdate(tx)}`, [req.params.problemId, req.clinic.id, req.params.id]);
+      const row = await tx.one(`SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?${forNoKeyUpdate(tx)}`, [req.params.problemId, req.clinic.id, req.params.id]);
       if (!row) return { status: 404, body: { error: "Problema não encontrado.", code: "NOT_FOUND" } };
       if (status !== undefined && status !== "resolvido" && status !== "pendente") return { status: 400, body: { error: "Situação inválida.", code: "INVALID_STATUS" } };
       if (status === undefined && !note) return { status: 400, body: { error: "Nada para registrar.", code: "EMPTY" } };
