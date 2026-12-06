@@ -39,3 +39,12 @@ test("/api/ready: 200 com banco e fila de pé; 503 com a fila parada; /api/healt
   assert.deepEqual((await parado.json()).checks, { db: "ok", jobs: "falhou" }, "sem detalhe do erro no corpo (vai para o log)");
   assert.equal((await fetch(`${base}/api/health`)).status, 200);
 });
+
+test("revisão do M4, M2: storage inalcançável no boot derruba o createApp com a causa", async () => {
+  banco ??= await criarBancoDeTeste();
+  const quebrado = { driver: "s3", put: async () => {}, getStream: async () => { throw new Error("x"); }, del: async () => {}, exists: async () => false, check: async () => { throw new Error("o bucket pulso nao existe"); } };
+  await assert.rejects(
+    createApp({ databaseUrl: banco.url, role: "api", autoSeed: false, silent: true, whatsappDir: tmpDir, storage: quebrado }),
+    /storage indisponivel no boot: o bucket pulso nao existe/,
+  );
+});

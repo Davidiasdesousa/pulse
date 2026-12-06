@@ -14,6 +14,7 @@ import { StorageNotFoundError, assertKey } from "./common.mjs";
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const HEADERS_TIMEOUT_MS = 30_000;
 
+const codigoS3 = (txt) => /<Code>([^<]+)<\/Code>/.exec(String(txt || ""))?.[1] || "";
 const sha256Hex = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => crypto.createHmac("sha256", key).update(data).digest();
 
@@ -76,11 +77,15 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
   if (!/^https?:$/.test(base.protocol)) throw new TypeError("PULSO_S3_ENDPOINT precisa ser http(s).");
   const prefixo = base.pathname.replace(/\/+$/, "");
 
-  const urlDe = (key) => `${base.origin}${prefixo}/${uriEncode(bucket)}/${uriEncode(assertKey(key), { keepSlash: true })}`;
+  const urlDoBucket = `${base.origin}${prefixo}/${uriEncode(bucket)}`;
+  const urlDe = (key) => `${urlDoBucket}/${uriEncode(assertKey(key), { keepSlash: true })}`;
 
-  /** Requisicao assinada; o timeout vale ate os cabecalhos chegarem (o corpo pode ser longo). */
+  /**
+   * Requisicao assinada; o timeout vale ate os cabecalhos chegarem (o corpo pode ser longo).
+   * `key` null = o proprio bucket (checagem do boot e do /api/ready).
+   */
   async function enviar(method, key, { body = null, headers = {} } = {}) {
-    const url = urlDe(key);
+    const url = key == null ? urlDoBucket : urlDe(key);
     const payloadHash = body ? sha256Hex(body) : EMPTY_SHA256;
     const assinados = signV4({ method, url, headers, payloadHash, region, accessKey, secretKey });
     const ctrl = new AbortController();
@@ -92,9 +97,10 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
     }
   }
 
-  async function falha(res, method, key) {
-    const txt = await res.text().catch(() => "");
-    const code = /<Code>([^<]+)<\/Code>/.exec(txt)?.[1] || "";
+  /** Erro do servidor com o codigo S3 (corpo XML); `txt` ja lido quando quem chama precisou do codigo. */
+  async function falha(res, method, key, txt = null) {
+    const corpo = txt ?? (await res.text().catch(() => ""));
+    const code = codigoS3(corpo);
     const err = new Error(`storage s3: ${method} ${key} respondeu ${res.status}${code ? ` (${code})` : ""}`);
     err.status = res.status;
     err.s3Code = code;
@@ -114,8 +120,11 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
     async getStream(key) {
       const res = await enviar("GET", key);
       if (res.status === 404) {
-        await res.body?.cancel().catch(() => {});
-        throw new StorageNotFoundError(key);
+        // Revisao do M4 (M2): so NoSuchKey e "nao existe". NoSuchBucket (bucket apagado, nome
+        // errado) e falha de configuracao: erro comum, que as rotas devolvem como 503.
+        const txt = await res.text().catch(() => "");
+        if (codigoS3(txt) === "NoSuchKey") throw new StorageNotFoundError(key);
+        throw await falha(res, "GET", key, txt);
       }
       if (!res.ok) throw await falha(res, "GET", key);
       const size = Number(res.headers.get("content-length"));
@@ -128,9 +137,29 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
 
     async del(key) {
       const res = await enviar("DELETE", key);
-      // S3 responde 204 mesmo para o que nao existe; alguns compativeis respondem 404.
-      if (!res.ok && res.status !== 404) throw await falha(res, "DELETE", key);
+      // S3 responde 204 mesmo para o que nao existe; alguns compativeis respondem 404 (NoSuchKey).
+      if (res.status === 404) {
+        const txt = await res.text().catch(() => "");
+        if (codigoS3(txt) === "NoSuchBucket") throw await falha(res, "DELETE", key, txt);
+        return;
+      }
+      if (!res.ok) throw await falha(res, "DELETE", key);
       await res.body?.cancel().catch(() => {});
+    },
+
+    /**
+     * Bucket existe e a credencial alcanca (HEAD Bucket; pede a permissao s3:ListBucket no
+     * bucket). Lanca com a causa: usado no boot e no /api/ready (revisao do M4, M2 e M3).
+     */
+    async check() {
+      const res = await enviar("HEAD", null);
+      await res.body?.cancel().catch(() => {});
+      if (res.ok) return;
+      const motivo =
+        res.status === 404 ? `o bucket ${bucket} nao existe` : res.status === 403 ? `sem permissao no bucket ${bucket} (a credencial precisa de s3:ListBucket, alem de Get/Put/DeleteObject)` : `HEAD do bucket respondeu ${res.status}`;
+      const err = new Error(`storage s3: ${motivo}`);
+      err.status = res.status;
+      throw err;
     },
 
     async exists(key) {

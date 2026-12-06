@@ -53,6 +53,12 @@ export function createLocalStorage({ dir }) {
       await fs.promises.rm(caminho(key), { force: true });
     },
 
+    /** A pasta existe (cria se faltar) e da para ler e gravar nela: boot e /api/ready. */
+    async check() {
+      await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+      await fs.promises.access(root, fs.constants.R_OK | fs.constants.W_OK);
+    },
+
     async exists(key) {
       try {
         return (await fs.promises.stat(caminho(key))).isFile();

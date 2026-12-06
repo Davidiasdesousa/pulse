@@ -128,6 +128,13 @@ export async function createApp({
   let ai;
   let team;
   try {
+    // [trilha A] storage alcancavel antes de subir: bucket que nao existe ou credencial sem
+    // permissao derruba o boot com a causa, em vez de 503 em cada arquivo (revisao do M4, M2).
+    try {
+      await storage.check?.();
+    } catch (e) {
+      throw new Error(`storage indisponivel no boot: ${/** @type {any} */ (e)?.message || e}`);
+    }
     if (!jobs) {
       const urlDaFila = url || providedDb?.url || null;
       if (!urlDaFila) throw new Error("createApp: a fila (pg-boss) precisa da URL do Postgres; passe `jobs` ou um `db` de createPgDb");

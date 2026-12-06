@@ -172,3 +172,41 @@ test("s3: assina o hash do corpo, path-style, e erro do servidor vira exceção 
   assert.equal(await st.exists("clinics/a/exames/x.pdf"), false);
   await st.del("clinics/a/exames/x.pdf");
 });
+
+test("revisão do M4, M2: só NoSuchKey é 'não existe'; NoSuchBucket e 403 são falha (503 nas rotas); check() do bucket", async () => {
+  let resposta = () => new Response(null, { status: 200 });
+  const st = createS3Storage({ endpoint: "http://minio.local:9000", bucket: "pulso", accessKey: "k", secretKey: "s", fetchImpl: async (url, init) => resposta(url, init) });
+  const k = "clinics/a/exames/x.pdf";
+  resposta = () => new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+  await assert.rejects(st.getStream(k), (err) => isNotFound(err));
+  resposta = () => new Response("<Error><Code>NoSuchBucket</Code></Error>", { status: 404 });
+  await assert.rejects(st.getStream(k), (err) => !isNotFound(err) && err.s3Code === "NoSuchBucket");
+  await assert.rejects(st.del(k), (err) => err.s3Code === "NoSuchBucket", "apagar em bucket que não existe não é sucesso");
+  resposta = () => new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+  await assert.rejects(st.getStream(k), (err) => !isNotFound(err) && err.status === 403);
+  resposta = () => new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+  await st.del(k); // 404 de objeto: idempotente
+
+  const vistos = [];
+  resposta = (url, init) => {
+    vistos.push(`${init.method} ${url}`);
+    return new Response(null, { status: 200 });
+  };
+  await st.check();
+  assert.deepEqual(vistos, ["HEAD http://minio.local:9000/pulso"], "HEAD Bucket (s3:ListBucket)");
+  resposta = () => new Response(null, { status: 404 });
+  await assert.rejects(st.check(), /não existe|nao existe/);
+  resposta = () => new Response(null, { status: 403 });
+  await assert.rejects(st.check(), /ListBucket/);
+});
+
+test("revisão do M4, M2: check() do driver local cria a pasta e confere leitura/gravação", async () => {
+  const dir = path.join(tmpDir, "check-local", "sub");
+  await createLocalStorage({ dir }).check();
+  assert.ok(fs.statSync(dir).isDirectory());
+});
+
+test("s3 (MinIO): check() do bucket de teste passa; bucket inexistente falha", { skip: drivers[1].skip }, async () => {
+  await createS3Storage(s3Config()).check();
+  await assert.rejects(createS3Storage({ ...s3Config(), bucket: "pulso-nao-existe" }).check(), /nao existe/);
+});

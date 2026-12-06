@@ -16,6 +16,7 @@ import { pipeline } from "node:stream/promises";
  * @property {(key: string) => Promise<StorageObject>} getStream  rejeita com `code: "STORAGE_NOT_FOUND"` se nao existe
  * @property {(key: string) => Promise<void>} del  idempotente: apagar o que nao existe nao e erro
  * @property {(key: string) => Promise<boolean>} exists
+ * @property {() => Promise<void>} [check]  storage alcancavel (bucket/pasta); lanca com a causa
  */
 
 export const NOT_FOUND = "STORAGE_NOT_FOUND";
