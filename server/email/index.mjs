@@ -6,8 +6,12 @@
 // PULSO_SMTP_HOST, PULSO_SMTP_PORT (587), PULSO_SMTP_SECURE (1 = TLS direto; padrao so na 465),
 // PULSO_SMTP_USER, PULSO_SMTP_PASS, PULSO_SMTP_FROM ("Bio Leitura <nao-responda@dominio>").
 // Nunca chame dentro de db.tx (I/O externo fora de transacao, comum.md).
+// Com a fila do app (pg-boss, trilha A), o driver que envia de verdade (smtp) passa pelo job
+// `email.send`: o worker chama `deliver(id)` com retentativa. O driver `outbox` (sem envio)
+// continua marcando na hora.
 import nodemailer from "nodemailer";
 import { makeId } from "../db.mjs";
+import { QUEUES, jobsDoDb } from "../jobs/boss.mjs";
 import convite from "./templates/convite-equipe.mjs";
 import pagamentoAtrasado from "./templates/pagamento-atrasado.mjs";
 import redefinirSenha from "./templates/redefinir-senha.mjs";
@@ -89,36 +93,70 @@ export function driverFromEnv(env = process.env) {
 
 const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** Relogio do banco em ms (a concessao vale entre instancias com relogios diferentes). */
+const AGORA_MS = "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
+/** Concessao de uma entrega: acima do pior caso do SMTP (15 s + 15 s + 30 s de timeouts). */
+const CONCESSAO_MS = 2 * 60 * 1000;
+
 /**
  * @param {import("../data/types.mjs").Db} db
  * @param {{driver?: EmailDriver, log?: {error?: Function}}} [opts]
  */
 export function createMailer(db, { driver = driverFromEnv(), log = console } = {}) {
-  /** Entrega uma linha da outbox. Nunca lanca: falha vira status 'failed' com o erro. */
-  async function deliver(id) {
-    const row = await db.one("SELECT * FROM email_outbox WHERE id = ?", [id]);
-    if (!row || row.status === "sent") return;
+  /**
+   * Entrega uma linha da outbox. Falha vira status 'failed' com o erro; com `lancar` (o job
+   * `email.send`), a falha tambem lanca para a fila tentar de novo.
+   *
+   * Uma entrega por vez por linha (integracao das trilhas): a concessao `sending_until` e pega
+   * por UPDATE condicional antes do envio; quem nao pega (outra entrega do mesmo id em andamento,
+   * ou a linha ja enviada) nao envia. O envio (I/O externo) fica fora de tx.
+   * @param {string} id
+   * @param {{lancar?: boolean}} [opts]
+   * @returns {Promise<{enviado: boolean, motivo?: string}>}
+   */
+  async function deliver(id, { lancar = false } = {}) {
+    const row = await db.one(
+      `UPDATE email_outbox SET attempts = attempts + 1, sending_until = ${AGORA_MS} + ?
+        WHERE id = ? AND status <> 'sent' AND (sending_until IS NULL OR sending_until < ${AGORA_MS})
+        RETURNING id, template, to_email, payload_json`,
+      [CONCESSAO_MS, id],
+    );
+    if (!row) return { enviado: false, motivo: "enviado ou em andamento" };
     const now = () => new Date().toISOString();
     try {
       const msg = renderEmail(row.template, JSON.parse(row.payload_json || "{}"));
       await driver.send({ to: row.to_email, ...msg });
-      await db.run(
-        `UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL, attempts = attempts + 1${driver.redact ? ", payload_json = '{\"redacted\":true}'" : ""} WHERE id = ?`,
-        [now(), id],
-      );
     } catch (e) {
       const erro = String(/** @type {any} */ (e)?.message || e).slice(0, 500);
       log.error?.(`[email] falha ao enviar ${row.template} (${id}): ${erro}`);
-      await db.run("UPDATE email_outbox SET status = 'failed', error = ?, attempts = attempts + 1 WHERE id = ?", [erro, id]).catch(() => {});
+      await db.run("UPDATE email_outbox SET status = 'failed', error = ?, sending_until = NULL WHERE id = ?", [erro, id]).catch(() => {});
+      if (lancar) throw e;
+      return { enviado: false, motivo: "falhou" };
     }
+    await db.run(
+      `UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL, sending_until = NULL${driver.redact ? ", payload_json = '{\"redacted\":true}'" : ""} WHERE id = ?`,
+      [now(), id],
+    );
+    return { enviado: true };
   }
 
   /**
-   * Ponto unico de despacho. Integracao com a fila da trilha A: trocar o corpo por
-   * `await enqueue('email.send', { id })` (o worker chama `deliver(id)`).
+   * Ponto unico de despacho. Driver que nao envia de verdade (`inline`): marca na hora. Com a
+   * fila do app vinculada ao db (`vincularJobs`), vira o job `email.send` (o worker chama
+   * `deliver(id)`, com retentativa). Sem fila (scripts) ou se o enfileiramento falhar, entrega em
+   * segundo plano no processo, como antes.
    */
   async function despachar(id) {
     if (driver.inline) return deliver(id);
+    const jobs = jobsDoDb(db);
+    if (jobs) {
+      try {
+        await jobs.enqueue(QUEUES.EMAIL_SEND, { id });
+        return;
+      } catch (e) {
+        log.error?.(`[email] ${id} nao entrou na fila ${QUEUES.EMAIL_SEND}, envio no processo: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
     void deliver(id).catch(() => {});
   }
 

@@ -147,6 +147,7 @@ export async function createApp({
   let wa;
   let ai;
   let team;
+  let mailer;
   try {
     // [trilha A] storage alcancavel antes de subir: bucket que nao existe ou credencial sem
     // permissao derruba o boot com a causa, em vez de 503 em cada arquivo (revisao do M4, M2).
@@ -178,7 +179,8 @@ export async function createApp({
     wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage, ...(evolution !== undefined ? { evolution } : {}) }); // [trilha A] midia no storage (M4), Evolution (M5)
     ai = createAiService(db, wa, { log, jobs });
     team = createAtendimentoService(db, wa, { ai });
-    registrarHandlers(jobs, { db, wa, ai, storage, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
+    mailer = createMailer(db, { log }); // [trilha B] M6-T2; [integração] smtp pela fila email.send
+    registrarHandlers(jobs, { db, wa, ai, storage, mailer, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
     if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
   } catch (e) {
     // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
@@ -237,7 +239,6 @@ export async function createApp({
   });
 
   // [trilha B] contas, e-mail e cadastro (M6). Antes do router de auth: desliga o /setup no SaaS.
-  const mailer = createMailer(db, { log });
   app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
   // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
   app.use("/api/platform", csrfGuard);

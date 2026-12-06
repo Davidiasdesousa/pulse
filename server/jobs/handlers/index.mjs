@@ -2,6 +2,7 @@
 // fábrica `(deps) => async (data, job) => ...`; lançar erro = falha (retentativa pela política).
 import { QUEUES } from "../boss.mjs";
 import { createAiReplyHandler } from "./ai-reply.mjs";
+import { createEmailSendHandler } from "./email-send.mjs";
 import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs";
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
 import { createStorageDelHandler } from "./storage-del.mjs";
@@ -14,7 +15,7 @@ export const CRON_TZ = "America/Sao_Paulo";
 
 /**
  * @param {import("../boss.mjs").Jobs} jobs
- * @param {{ db: import("../../data/types.mjs").Db, wa: any, ai: any, storage?: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
+ * @param {{ db: import("../../data/types.mjs").Db, wa: any, ai: any, storage?: any, mailer?: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
@@ -27,6 +28,7 @@ export function registrarHandlers(jobs, deps) {
   jobs.aoParar?.(susSync.parar);
   jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
   if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
+  if (deps.mailer) jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(deps.mailer));
 }
 
 /**

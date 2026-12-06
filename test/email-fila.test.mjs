@@ -1,0 +1,101 @@
+// Integração das trilhas: e-mail transacional (M6-T2, trilha B) pela fila `email.send` (pg-boss,
+// trilha A). O driver que envia de verdade passa pelo worker, com retentativa; duas entregas
+// simultâneas da mesma linha mandam um e-mail só (concessão `sending_until`).
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import { createMailer, createSmtpDriver } from "../server/email/index.mjs";
+import { QUEUES, createJobs, vincularJobs } from "../server/jobs/boss.mjs";
+import { createEmailSendHandler } from "../server/jobs/handlers/email-send.mjs";
+import { criarDbDeTeste } from "./helpers/pg.mjs";
+
+let banco;
+before(async () => {
+  banco = await criarDbDeTeste({ max: 6 });
+});
+after(async () => {
+  await banco?.drop().catch(() => {});
+});
+
+/** Transporte SMTP falso: registra os envios; `falhas` faz os próximos N envios lançarem. */
+function transporteFalso({ demoraMs = 0 } = {}) {
+  const t = {
+    enviados: /** @type {any[]} */ ([]),
+    falhas: 0,
+    async sendMail(m) {
+      if (demoraMs) await new Promise((ok) => setTimeout(ok, demoraMs));
+      if (t.falhas > 0) {
+        t.falhas -= 1;
+        throw new Error("421 servico indisponivel");
+      }
+      t.enviados.push(m);
+    },
+  };
+  return t;
+}
+
+const DADOS = { nome: "Ana", link: "https://app.exemplo.com/redefinir-senha#t=abc" };
+
+test("duas entregas simultâneas do mesmo id mandam um e-mail só; depois de enviado, nada sai de novo", async () => {
+  const transporte = transporteFalso({ demoraMs: 150 });
+  const driver = { ...createSmtpDriver({ host: "smtp.exemplo.com", transport: transporte }), inline: true };
+  const mailer = createMailer(banco.db, { driver, log: {} });
+  // inline: o sendEmail ja entrega; a linha nova abaixo e entregue duas vezes ao mesmo tempo.
+  const id = "eml_corrida";
+  await banco.db.run(
+    "INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, created_at) VALUES (?, 'ana@exemplo.com', 'redefinir-senha', 'x', ?, 'pending', ?)",
+    [id, JSON.stringify(DADOS), new Date().toISOString()],
+  );
+  const r = await Promise.all([mailer.deliver(id), mailer.deliver(id), mailer.deliver(id)]);
+  assert.equal(transporte.enviados.length, 1, JSON.stringify(r));
+  assert.equal(r.filter((x) => x.enviado).length, 1);
+  const row = await banco.db.one("SELECT status, attempts, sending_until FROM email_outbox WHERE id = ?", [id]);
+  assert.equal(row.status, "sent");
+  assert.equal(Number(row.attempts), 1);
+  assert.equal(row.sending_until, null);
+  assert.deepEqual(await mailer.deliver(id), { enviado: false, motivo: "enviado ou em andamento" });
+  assert.equal(transporte.enviados.length, 1);
+});
+
+test("concessão vencida (worker morreu no meio do envio): a próxima entrega envia", async () => {
+  const transporte = transporteFalso();
+  const mailer = createMailer(banco.db, { driver: { ...createSmtpDriver({ host: "smtp.exemplo.com", transport: transporte }), inline: true }, log: {} });
+  const id = "eml_vencida";
+  await banco.db.run(
+    "INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, attempts, sending_until, created_at) VALUES (?, 'ana@exemplo.com', 'redefinir-senha', 'x', ?, 'pending', 1, ?, ?)",
+    [id, JSON.stringify(DADOS), Date.now() + 60_000, new Date().toISOString()],
+  );
+  assert.equal((await mailer.deliver(id)).enviado, false, "concessão de outro envio ainda vale");
+  await banco.db.run("UPDATE email_outbox SET sending_until = ? WHERE id = ?", [Date.now() - 1000, id]);
+  assert.equal((await mailer.deliver(id)).enviado, true);
+  assert.equal(transporte.enviados.length, 1);
+});
+
+test("com a fila vinculada ao db, o smtp sai pelo job email.send e a falha temporária é retentada", async () => {
+  const jobs = await createJobs({
+    databaseUrl: banco.url,
+    pollingIntervalSeconds: 0.5,
+    log: {},
+    overrides: { [QUEUES.EMAIL_SEND]: { retryDelay: 1, retryBackoff: false } },
+  });
+  try {
+    vincularJobs(banco.db, jobs);
+    const transporte = transporteFalso();
+    const mailer = createMailer(banco.db, { driver: createSmtpDriver({ host: "smtp.exemplo.com", transport: transporte }), log: {} });
+    jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(mailer));
+    transporte.falhas = 1;
+    const id = await mailer.sendEmail({ to: "bia@exemplo.com", template: "redefinir-senha", data: DADOS });
+    // O despacho só enfileira: nada saiu ainda na volta do sendEmail.
+    const job = await banco.db.one("SELECT data FROM pgboss.job WHERE name = ? AND data->>'id' = ?", [QUEUES.EMAIL_SEND, id]);
+    assert.deepEqual(job.data, { id }, "payload é só o id da outbox");
+    await jobs.drain({ queues: [QUEUES.EMAIL_SEND], timeoutMs: 20_000 });
+    assert.equal(transporte.enviados.length, 1);
+    assert.equal(transporte.enviados[0].to, "bia@exemplo.com");
+    const row = await banco.db.one("SELECT status, attempts, error, payload_json FROM email_outbox WHERE id = ?", [id]);
+    assert.equal(row.status, "sent");
+    assert.equal(Number(row.attempts), 2, "a primeira falhou, a retentativa da fila enviou");
+    assert.equal(row.error, null);
+    assert.ok(!row.payload_json.includes("#t=abc"), "o link com token sai do banco depois do envio");
+  } finally {
+    await jobs.stop();
+  }
+});

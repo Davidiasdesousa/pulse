@@ -26,6 +26,8 @@ export const QUEUES = Object.freeze({
   STORAGE_DEL: "storage.del",
   // M5-T4: envio pelo WhatsApp gerenciado (Evolution), 1 mensagem/s por instância.
   WA_SEND: "wa.send",
+  // Integração das trilhas: e-mail transacional da outbox (M6-T2) pelo worker, com retentativa.
+  EMAIL_SEND: "email.send",
 });
 
 /**
@@ -72,6 +74,9 @@ export const QUEUE_OPTIONS = Object.freeze({
   // a conversa mostra o motivo e o atendente reenvia).
   [QUEUES.WA_SEND]: { retryLimit: 2, retryDelay: 5, retryBackoff: true, retryDelayMax: 60, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
   [QUEUES.STORAGE_DEL]: { retryLimit: 8, retryDelay: 30, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },
+  // SMTP fora do ar: 6 tentativas (30 s, 1 min ... até 30 min). O payload é só o id da outbox; a
+  // linha fica 'failed' com o erro entre as tentativas e depois da última (o /system mostra).
+  [QUEUES.EMAIL_SEND]: { retryLimit: 5, retryDelay: 30, retryBackoff: true, retryDelayMax: 1800, expireInSeconds: 180, deleteAfterSeconds: 86_400 },
 });
 
 /**
@@ -99,6 +104,7 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.HOUSEKEEPING]: 1,
   [QUEUES.STORAGE_DEL]: 2,
   [QUEUES.WA_SEND]: 4,
+  [QUEUES.EMAIL_SEND]: 4,
 });
 
 /**

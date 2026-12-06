@@ -420,6 +420,7 @@
       "error": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
       "payload_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "sending_until": {"tipo":"bigint","notnull":false,"def":null},
       "sent_at": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"pending"},
       "subject": {"tipo":"text","notnull":true,"def":""},
