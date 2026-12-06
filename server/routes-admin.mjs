@@ -13,6 +13,7 @@ import {
   safeJsonParse,
 } from "./db.mjs";
 import { generatePixQr } from "./pix.mjs";
+import { PATIENT_STAGES, STAGE_KEYS, STAGE_ORDER, appendStageHistory, promotePatientStage } from "./funil.mjs";
 import {
   addDaysToDateStr,
   getSaoPauloTodayDateStr,
@@ -29,17 +30,8 @@ const DATA_DIR = path.resolve(__dirname, "..", "data");
 const DEFAULT_SUS_DB_PATH = path.join(DATA_DIR, "sus.sqlite");
 const DATASUS_PACKAGES_DIR = path.join(DATA_DIR, "datasus");
 
-export const PATIENT_STAGES = [
-  { key: "lead_site", label: "Lead do Site", order: 0 },
-  { key: "agendado", label: "Agendado", order: 1 },
-  { key: "confirmado", label: "Confirmado (Pix)", order: 2 },
-  { key: "avaliado", label: "Avaliado", order: 3 },
-  { key: "em_tratamento", label: "Em Tratamento", order: 4 },
-  { key: "retorno_vip", label: "Retorno VIP", order: 5 },
-];
-
-const STAGE_KEYS = new Set(PATIENT_STAGES.map((s) => s.key));
-const STAGE_ORDER = Object.fromEntries(PATIENT_STAGES.map((s) => [s.key, s.order]));
+// Etapas do funil e promocao: server/funil.mjs (o aceite publico de proposta usa a mesma regra).
+export { PATIENT_STAGES };
 
 const APPOINTMENT_STATUSES = new Set([
   "scheduled",
@@ -358,6 +350,9 @@ function formatAppointmentRow(row, baseOrigin = "", clinicName = "") {
     chiefComplaint: row.chief_complaint || "",
     // Revisao M11 (publico I-1): pre-triagem do link publico, guardada na consulta (o redator clinico esvazia).
     triage: safeJsonParse(row.triage_json || "{}", {}),
+    // Revisao M11 (publico I-1): o que foi digitado no agendamento pelo site (nao entra na ficha
+    // de quem ja era paciente; a recepcao confere aqui).
+    booking: safeJsonParse(row.booking_json || "{}", {}),
     risk: row.risk || "",
     escuta: safeJsonParse(row.escuta_json || "{}", {}),
     desfecho: safeJsonParse(row.desfecho_json || "{}", {}),
@@ -400,41 +395,6 @@ function formatAppointmentRow(row, baseOrigin = "", clinicName = "") {
   };
 }
 
-function appendStageHistory(currentJson, { from, stage, note = "", by = "admin" }) {
-  const history = safeJsonParse(currentJson, []);
-  const list = Array.isArray(history) ? [...history] : [];
-  list.push({
-    from: from || null,
-    stage,
-    at: new Date().toISOString(),
-    note: String(note || "").slice(0, 240),
-    by,
-  });
-  return JSON.stringify(list.slice(-50));
-}
-
-async function promotePatientStage(db, patientId, targetStage, note, by = "sistema") {
-  if (!patientId || !STAGE_KEYS.has(targetStage)) return;
-  // Leitura e escrita dependente na mesma transacao (D20).
-  await db.tx(async (tx) => {
-    const row = await tx.one(`SELECT id, stage, stage_history_json FROM patients WHERE id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [patientId]);
-    if (!row) return;
-    const currentOrder = STAGE_ORDER[row.stage] ?? -1;
-    const targetOrder = STAGE_ORDER[targetStage] ?? -1;
-    if (targetOrder <= currentOrder) return;
-
-    const nowIso = new Date().toISOString();
-    const nextHistory = appendStageHistory(row.stage_history_json, {
-      from: row.stage,
-      stage: targetStage,
-      note,
-      by,
-    });
-    await tx.run(
-      "UPDATE patients SET stage = ?, stage_history_json = ?, updated_at = ? WHERE id = ?", [targetStage, nextHistory, nowIso, patientId]);
-
-  });
-}
 
 async function findAppointmentConflict(
   db,
@@ -2679,8 +2639,9 @@ export function createAdminRouter(db) {
       }
     }
 
-    // Etapa fora do funil so e recusada quando muda de fato: devolver a etapa atual (inclusive
-    // a 'active_patient' que o aceite publico de proposta grava) continua valido. A decisao final
+    // Etapa fora do funil so e recusada quando muda de fato: devolver a etapa atual continua
+    // valido (ex.: 'scheduled' e 'contacted', que o agendamento pelo site ainda grava; o
+    // 'active_patient' do aceite publico de proposta saiu na Q31, migracao 7002). A decisao final
     // usa a leitura dentro da tx.
     if (body.stage !== undefined && body.stage !== current.stage && !STAGE_KEYS.has(body.stage)) {
       return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });

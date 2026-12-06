@@ -2337,7 +2337,24 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                             <dd>{appt.chiefComplaint}</dd>
                           </div>
                         )}
-                        {(appt.triage?.allergies || appt.triage?.medications || appt.triage?.bloodType) && (
+                        {appt.booking?.name && (
+                          <div>
+                            <dt>Dados do agendamento pelo site</dt>
+                            <dd>
+                              {[
+                                appt.booking.name,
+                                appt.booking.email ? `E-mail: ${appt.booking.email}` : "",
+                                appt.booking.cpf ? `CPF: ${appt.booking.cpf}` : "",
+                                appt.booking.birthDate ? `Nascimento: ${appt.booking.birthDate}` : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                              <br />
+                              <small>Digitado por quem agendou; não entra na ficha. Confira com o paciente antes de atualizar o cadastro.</small>
+                            </dd>
+                          </div>
+                        )}
+                        {(appt.triage?.allergies || appt.triage?.medications || appt.triage?.bloodType || appt.triage?.cpf || appt.triage?.birthDate) && (
                           <div>
                             <dt>Pré-triagem do link</dt>
                             <dd>
@@ -2345,6 +2362,8 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                 appt.triage?.allergies ? `Alergias: ${appt.triage.allergies}` : "",
                                 appt.triage?.medications ? `Remédios: ${appt.triage.medications}` : "",
                                 appt.triage?.bloodType ? `Tipo sanguíneo: ${appt.triage.bloodType}` : "",
+                                appt.triage?.cpf ? `CPF: ${appt.triage.cpf}` : "",
+                                appt.triage?.birthDate ? `Nascimento: ${appt.triage.birthDate}` : "",
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}

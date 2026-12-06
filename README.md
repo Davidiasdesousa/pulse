@@ -83,6 +83,8 @@ Para criar o primeiro superadmin (ele cadastra o TOTP no primeiro acesso a `/sup
 node scripts/superadmin.mjs --email voce@dominio.com --role owner --senha 'SenhaForte!2026'
 ```
 
+Use um e-mail só da plataforma: o script recusa promover quem é membro de clínica ou dono de conta. Com `--senha` num usuário que já existe, a senha é trocada e as sessões dele caem.
+
 Para trocar a senha de um usuário do painel: `node scripts/usuario.mjs --email voce@clinica.com --senha '...' --clinica <id>`.
 
 ## Testes

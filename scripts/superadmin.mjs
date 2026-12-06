@@ -9,6 +9,9 @@
  *   node scripts/superadmin.mjs --email voce@pulso.app --remover
  *
  * O usuario precisa existir (cadastro ou scripts/usuario.mjs) ou ser criado com --senha.
+ * Usuario existente so vira superadmin se nao for membro de clinica nem dono de conta (revisao
+ * M11): a conta de um cliente nao vira admin da plataforma. Com --senha num usuario existente, a
+ * senha e trocada e as sessoes dele caem.
  * No primeiro acesso a /superadmin ele cadastra o TOTP no app autenticador, com o codigo de
  * ativacao que esta CLI imprime (uso unico, 24 h). Sem o codigo, quem tem so a senha nao
  * consegue cadastrar o proprio autenticador.
@@ -104,9 +107,38 @@ try {
     if (!user) throw new Error("Usuario nao encontrado.");
     if (!(await mostrarCodigo(user.id))) throw new Error(`${email} nao e superadmin ou ja tem o autenticador ativo (use --reset-totp).`);
   } else {
+    const senha = arg("senha") !== undefined ? String(arg("senha")) : null;
+    if (user) {
+      const jaAdmin = await db.one("SELECT 1 AS x FROM platform_admins WHERE user_id = ?", [user.id]);
+      if (!jaAdmin) {
+        // Revisao M11 (verificacao de C1): so promove quem nao tem vinculo com clinica nem e dono
+        // de conta (viva). Um cliente promovido continuaria sob a gestao da clinica dele (troca de
+        // senha, desativacao) e misturaria o acesso da plataforma com o de uma conta.
+        const laco = await db.one(
+          `SELECT
+             (SELECT COUNT(*) FROM clinic_members WHERE user_id = ?) AS membro,
+             (SELECT COUNT(*) FROM accounts WHERE owner_user_id = ? AND purged_at IS NULL) AS dono`,
+          [user.id, user.id],
+        );
+        if (Number(laco?.membro) > 0 || Number(laco?.dono) > 0) {
+          throw new Error(
+            `${email} e membro de clinica ou dono de conta: nao vira superadmin. Crie um login so para a plataforma (outro e-mail, com --senha).`,
+          );
+        }
+      }
+      if (senha !== null) {
+        if (senha.length < 10) throw new Error("--senha precisa de 10+ caracteres.");
+        // Senha informada: sempre gravada, e as sessoes abertas do usuario caem (quem tinha a
+        // senha antiga nao continua logado).
+        await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(senha), user.id]);
+        await db.run("DELETE FROM sessions WHERE user_id = ?", [user.id]);
+        await encerrarImpersonacoes(user.id);
+        await auditar("admin.password", user.id);
+        console.log(`Senha de ${email} trocada e sessoes encerradas.`);
+      }
+    }
     if (!user) {
-      const senha = String(arg("senha") || "");
-      if (senha.length < 10) throw new Error("Usuario nao existe: informe --senha (10+ caracteres) para criar.");
+      if (!senha || senha.length < 10) throw new Error("Usuario nao existe: informe --senha (10+ caracteres) para criar.");
       const id = makeId("usr");
       await db.run(
         `INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at, email_verified_at)

@@ -97,6 +97,8 @@ const SUPPORT_KEYS = new Set([
   "whatsappMessage",
   "whatsappConfirmUrl",
   "whatsappUrl",
+  // Revisao M11 (publico I-1): dados digitados no agendamento pelo site (CPF, e-mail).
+  "booking",
   // Revisao M7a (I3): a ficha nao traz propostas (token/link publico de aceite) nem lancamentos
   // financeiros; o risco da triagem e a nota do historico de etapas saem vazios.
   "proposals",

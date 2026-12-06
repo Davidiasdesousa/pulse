@@ -14,6 +14,7 @@ import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { createLimitePublico } from "./limite-publico.mjs";
+import { promotePatientStage } from "./funil.mjs";
 
 const TZ_OFFSET = "-03:00";
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;
@@ -423,6 +424,18 @@ function soDaClinicaDoHost(req, coluna) {
   return doHost ? { sql: ` AND ${coluna} = ?`, params: [doHost.id] } : { sql: "", params: [] };
 }
 
+/**
+ * Revisao M11 (publico I-1): primeiro nome para os links publicos (confirmacao, triagem). O da
+ * consulta marcada pelo site e o que a pessoa digitou no agendamento (com o telefone de outra
+ * pessoa, o link nao responde de quem e a ficha); o da ficha so vale para consulta marcada pela
+ * clinica, cujo link a propria clinica manda.
+ */
+function primeiroNomeDoAgendamento(row) {
+  const digitado = String(safeJsonParse(row.booking_json || "{}", {})?.name || "").trim();
+  const nome = digitado || String(row.patient_name || "").trim();
+  return nome.split(/\s+/)[0] || "Paciente";
+}
+
 async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token", req = null) {
   const column = tokenColumn === "triage_token" ? "a.triage_token" : "a.confirm_token";
   const host = soDaClinicaDoHost(req, "a.clinic_id");
@@ -597,6 +610,13 @@ export function createPublicRouter(db) {
       const serviceId = String(body.serviceId || "").trim();
       const requestedProfId = String(body.professionalId || "").trim();
       const startsAtRaw = String(body.startsAt || "").trim();
+      // O que a pessoa digitou, como digitou (limitado): fica na consulta (revisao M11, publico I-1).
+      const dadosDoAgendamento = {
+        name: patientName.slice(0, 120),
+        email: patientEmail.slice(0, 160),
+        cpf: patientCpf.slice(0, 20),
+        birthDate: patientBirthDate.slice(0, 10),
+      };
 
       if (patientName.length < 2) {
         return res.status(400).json({ error: "Informe seu nome completo.", code: "INVALID_NAME" });
@@ -695,34 +715,22 @@ export function createPublicRouter(db) {
               note: `Agendou ${service.name} pelo site`,
             });
           }
-          // Quem agenda pelo site não está logado: só completa o que a ficha ainda não tem.
-          // Nome, e-mail, CPF e nascimento de quem já é paciente nunca são trocados daqui.
-          // Revisao M11 (publico I-1): a queixa de quem ja e paciente fica so na consulta (quem
-          // agenda pode nao ser o dono da ficha; a equipe confere na consulta).
+          // Revisao M11 (publico I-1): quem agenda pelo site nao esta logado e pode nao ser o dono
+          // da ficha (basta saber o telefone). Nada do que digitou entra na ficha de quem ja e
+          // paciente, nem em campo vazio: nome, e-mail, CPF, nascimento e queixa ficam na consulta
+          // (booking_json, chief_complaint) e a recepcao confere la. O historico leva uma nota
+          // neutra, sem o nome digitado.
           if (patientName && patientName.toLowerCase() !== String(matchedPatient.name || "").trim().toLowerCase()) {
-            history.push({ stage: nextStage, at: nowIso, note: `Agendou pelo site com o nome "${patientName.slice(0, 80)}"` });
+            history.push({ stage: nextStage, at: nowIso, note: "Agendou pelo site com dados diferentes da ficha: confira na consulta" });
           }
           await tx.run(`
             UPDATE patients
-            SET name = CASE WHEN TRIM(COALESCE(name, '')) = '' THEN ? ELSE name END,
-                phone = CASE WHEN TRIM(COALESCE(phone, '')) = '' THEN ? ELSE phone END,
-                email = CASE WHEN ? != '' AND TRIM(COALESCE(email, '')) = '' THEN ? ELSE email END,
-                cpf = CASE WHEN ? != '' AND TRIM(COALESCE(cpf, '')) = '' THEN ? ELSE cpf END,
-                birth_date = CASE WHEN ? != '' AND TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
-                stage = ?,
+            SET stage = ?,
                 estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
                 stage_history_json = ?,
                 updated_at = ?
             WHERE id = ?
           `, [
-            patientName,
-            patientPhoneRaw,
-            patientEmail,
-            patientEmail,
-            patientCpf,
-            patientCpf,
-            patientBirthDate,
-            patientBirthDate,
             nextStage,
             service.price_cents,
             service.price_cents,
@@ -769,8 +777,8 @@ export function createPublicRouter(db) {
             id, clinic_id, patient_id, professional_id, service_id, kind, title,
             starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
             deposit_status, pix_txid, pix_payload, confirm_token, triage_token,
-            chief_complaint, channel, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
+            chief_complaint, booking_json, channel, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
         `, [
           appointmentId,
           clinic.id,
@@ -789,6 +797,7 @@ export function createPublicRouter(db) {
           confirmToken,
           triageToken,
           chiefComplaint,
+          JSON.stringify(dadosDoAgendamento),
           nowIso,
           nowIso,
         ]);
@@ -973,9 +982,9 @@ export function createPublicRouter(db) {
           depositPolicy: row.clinic_deposit_policy,
         },
         // Revisao M11 (publico I-1): o link vai para quem agendou, que pode nao ser o dono da
-        // ficha (basta saber o telefone). So o primeiro nome, como na triagem; sem telefone.
+        // ficha (basta saber o telefone). So o primeiro nome que ELE digitou; sem telefone.
         patient: {
-          name: String(row.patient_name || "Paciente").trim().split(/\s+/)[0] || "Paciente",
+          name: primeiroNomeDoAgendamento(row),
           phone: "",
         },
         professional: {
@@ -1245,7 +1254,7 @@ ${noteLine}` : noteLine;
       // O link vai para quem agendou, que pode não ser o dono da ficha (basta saber o telefone):
       // nada do cadastro antigo sai daqui. Só o primeiro nome e o formulário em branco.
       patient: {
-        name: String(row.patient_name || "Paciente").trim().split(/\s+/)[0],
+        name: primeiroNomeDoAgendamento(row),
         cpf: "",
         birthDate: "",
         allergies: "",
@@ -1290,6 +1299,8 @@ ${noteLine}` : noteLine;
       allergies,
       medications,
       bloodType,
+      cpf: cpf.slice(0, 20),
+      birthDate: birthDate.slice(0, 10),
       symptomsDuration: String(body.symptomsDuration || "").trim(),
       conditions: Array.isArray(body.conditions)
         ? body.conditions.map((c) => String(c).trim()).filter(Boolean)
@@ -1304,27 +1315,14 @@ ${noteLine}` : noteLine;
 
     const nowIso = new Date().toISOString();
 
-    await db.tx(async (tx) => {
-      // Revisao M11 (publico I-1): o link vai para quem agendou, que pode nao ser o dono da ficha.
-      // Queixa, triagem, alergias e remedios ficam na consulta (a equipe confere la); da ficha, so
-      // tipo sanguineo, CPF e nascimento, e so quando estao vazios.
-      if (row.patient_id) {
-        await tx.run(`
-          UPDATE patients
-          SET blood_type = CASE WHEN ? != '' AND TRIM(COALESCE(blood_type, '')) = '' THEN ? ELSE blood_type END,
-              cpf = CASE WHEN ? != '' AND TRIM(COALESCE(cpf, '')) = '' THEN ? ELSE cpf END,
-              birth_date = CASE WHEN ? != '' AND TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
-              updated_at = ?
-          WHERE id = ?
-        `, [bloodType, bloodType, cpf, cpf, birthDate, birthDate, nowIso, row.patient_id]);
-      }
-
-      await tx.run(`
-        UPDATE appointments
-        SET chief_complaint = ?, triage_json = ?, triage_completed_at = ?, updated_at = ?
-        WHERE id = ?
-      `, [chiefComplaint, JSON.stringify(mergedTriage), nowIso, nowIso, row.id]);
-    });
+    // Revisao M11 (publico I-1): o link vai para quem agendou, que pode nao ser o dono da ficha.
+    // Nada entra na ficha: queixa, alergias, remedios, tipo sanguineo, CPF e nascimento ficam na
+    // consulta (triage_json) e a equipe confere la antes de passar para a ficha.
+    await db.run(`
+      UPDATE appointments
+      SET chief_complaint = ?, triage_json = ?, triage_completed_at = ?, updated_at = ?
+      WHERE id = ?
+    `, [chiefComplaint, JSON.stringify(mergedTriage), nowIso, nowIso, row.id]);
 
     void dispatchWebhookEvent(db, row.clinic_id, "triage.completed", {
       appointment_id: row.id,
@@ -1554,22 +1552,16 @@ ${noteLine}` : noteLine;
           WHERE id = ?
         `, [acceptedAt, pix?.txid || "", pix?.payload || "", nowIso, row.id]);
 
-        const atualPac = await tx.one(`SELECT stage, stage_history_json FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [row.patient_id]);
-        const history = safeJsonParse(atualPac ? atualPac.stage_history_json : row.patient_stage_history, []);
-        if ((atualPac ? atualPac.stage : row.patient_stage) !== "active_patient") {
-          history.push({
-            stage: "active_patient",
-            at: nowIso,
-            note: `Aceitou proposta "${row.title}"`,
-          });
+        // DUVIDAS Q31 (revisao M11): mesma etapa e mesma regra do aceite pelo painel
+        // ('em_tratamento', so promove, passagem no historico). Antes gravava 'active_patient',
+        // fora do funil, e o paciente sumia das colunas do CRM.
+        const promovido = await promotePatientStage(tx, row.patient_id, "em_tratamento", `Proposta aceita: ${row.title}`, "paciente (link)");
+        if (promovido) {
           await tx.run(`
             UPDATE patients
-            SET stage = 'active_patient',
-                estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
-                stage_history_json = ?,
-                updated_at = ?
+            SET estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END
             WHERE id = ?
-          `, [row.final_cents, row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
+          `, [row.final_cents, row.final_cents, row.patient_id]);
         }
 
         const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? AND clinic_id = ? LIMIT 1", [row.id, row.clinic_id]);
