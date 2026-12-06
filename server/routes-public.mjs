@@ -434,8 +434,12 @@ async function loadAppointmentByToken(db, token, tokenColumn = "confirm_token") 
 export function createPublicRouter(db) {
   const router = express.Router();
 
-  // Lista publica de clinicas (para switcher ou descoberta)
+  // Lista publica de clinicas (para switcher ou descoberta). No SaaS (PULSO_SAAS=1 ou com
+  // PULSO_ROOT_DOMAIN) nao existe: listaria todos os clientes da plataforma (revisao M7b, Minor 7).
   router.get("/clinics", async (_req, res) => {
+    if (process.env.PULSO_SAAS === "1" || String(process.env.PULSO_ROOT_DOMAIN || "").trim()) {
+      return res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" });
+    }
     const rows = await db.all(`
         SELECT id, slug, name, specialty, tagline, palette, primary_color,
                city, state, hero_image, google_rating, google_reviews_count, is_demo

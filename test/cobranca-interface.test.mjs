@@ -59,6 +59,13 @@ test("site publico: no ar com a conta ativa, em teste ou na carencia; fora do ar
   // Rotas fora do site (lista e clinica inexistente) seguem o router publico.
   await conta("status = 'read_only'");
   assert.equal((await A.http("GET", "/api/public/clinics")).status, 200);
+  // No SaaS a lista de todas as clinicas nao e publica (revisao M7b, Minor 7).
+  process.env.PULSO_SAAS = "1";
+  try {
+    assert.equal((await A.http("GET", "/api/public/clinics")).status, 404);
+  } finally {
+    delete process.env.PULSO_SAAS;
+  }
   assert.equal((await A.http("GET", "/api/public/clinic/nao-existe")).status, 404);
   await conta("");
 });
