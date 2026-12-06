@@ -25,7 +25,8 @@
 // Upgrade pendente (I4): `subscriptions.pending_plan_id` so vira o plano no PAGO de uma cobranca
 // com valor >= o preco do plano novo. Downgrade vale na hora (checkout).
 //
-// Idempotencia: `billing_events.event_id` e unico; o mesmo evento de novo nao tem efeito.
+// Idempotencia: `billing_events.event_id` e unico; o mesmo evento ja processado nao tem efeito.
+// A linha de uma tentativa que falhou (processed_at nulo) e retomada (revisao M8, I-4).
 // Travas (M2-T5): consultiva `billing-account` antes da linha da conta (FOR NO KEY UPDATE).
 // Nada de I/O externo aqui: os e-mails saem depois do commit, pelo chamador (`avisos`).
 import { lockResource, forNoKeyUpdate } from "../data/locks.mjs";
@@ -214,9 +215,14 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
   return db.tx(async (tx) => {
     if (accountId) await lockResource(tx, "billing-account", accountId);
     const agoraIso = agora.toISOString();
+    // Revisao M8 (I-4): linha de uma tentativa que falhou (processed_at nulo) e retomada; so o
+    // evento ja processado e duplicado. Concorrentes esperam a trava da linha e, depois do
+    // commit do outro, veem processed_at preenchido (duplicado).
     const ins = await tx.run(
       `INSERT INTO billing_events (id, provider, event_id, type, account_id, payment_id, payload_json, event_at, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (event_id) DO UPDATE SET account_id = excluded.account_id, payment_id = excluded.payment_id, event_at = excluded.event_at
+       WHERE billing_events.processed_at IS NULL`,
       [makeId("bev"), provider, ev.eventId, ev.tipo, accountId, ev.paymentId || null, payloadParaGravar(payload), ev.eventAt, agoraIso],
     );
     if (!ins.changes) return { duplicado: true, avisos: [] };
@@ -327,6 +333,22 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     const avisos = t.aplicar && t.para === "overdue" ? [{ tipo: "pagamento-atrasado", accountId }] : [];
     return { accountId, aplicado: t.aplicar, de: conta.status, para: t.para, motivo: t.motivo, avisos, planoPromovido: promover };
   });
+}
+
+/** SQLSTATE de erro transitorio do Postgres (vale tentar de novo). */
+const SQLSTATE_TRANSITORIO = new Set(["40001", "40P01", "53300", "53400", "55P03", "57014", "57P01", "57P02", "57P03"]);
+
+/**
+ * O erro e transitorio (conexao, deadlock, serializacao, conexoes demais, tempo esgotado)? O
+ * webhook responde 503 para o Asaas reenviar; erro de dados segue 200 registrado (revisao M8, I-4).
+ * @param {any} e
+ */
+export function erroTransitorio(e) {
+  if (!e) return false;
+  const code = String(e.code || "");
+  if (SQLSTATE_TRANSITORIO.has(code) || /^08/.test(code)) return true;
+  if (["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN"].includes(code)) return true;
+  return /timeout|timed out|connection terminated|too many clients|connection refused|could not connect/i.test(String(e.message || ""));
 }
 
 const LIMITE_PAYLOAD = 20_000;

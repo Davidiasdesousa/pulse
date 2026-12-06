@@ -248,6 +248,14 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
       return exigirIdNaResposta(await chamar("PUT", caminho, { body: corpo }));
     },
 
+    /**
+     * Uma assinatura (reconciliacao, revisao M8 I-4): `status` ACTIVE/INACTIVE/EXPIRED e `deleted`.
+     * @param {string} id
+     */
+    async getSubscription(id) {
+      return chamar("GET", `/subscriptions/${exigirId(id, "Assinatura")}`);
+    },
+
     /** Cancela (remove) a assinatura. O Asaas devolve {deleted: true, id}. */
     async cancelSubscription(id) {
       return chamar("DELETE", `/subscriptions/${exigirId(id, "Assinatura")}`);

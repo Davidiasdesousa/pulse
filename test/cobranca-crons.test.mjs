@@ -205,6 +205,34 @@ test("I-3 (revisao M8): a reconciliacao refaz a lista de atrasos pelo Asaas e ti
   assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_talvez"]]);
 });
 
+test("I-4 (revisao M8): a reconciliacao consulta a assinatura no Asaas e cancela a conta se o SUBSCRIPTION_DELETED se perdeu", async () => {
+  const apagada = await conta("status = 'active'");
+  const sumiu = await conta("status = 'active'");
+  const viva = await conta("status = 'active'");
+  const agora = new Date().toISOString();
+  for (const [acc, sub] of [[apagada, "sub_i4a"], [sumiu, "sub_i4b"], [viva, "sub_i4c"]]) {
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES (?, ?, 'essencial', 'active', ?, ?, ?)",
+      [`s_${sub}`, acc, sub, agora, agora],
+    );
+  }
+  const asaas = {
+    async listPayments() {
+      return { data: [], hasMore: false };
+    },
+    async getSubscription(id) {
+      if (id === "sub_i4a") return { id, status: "INACTIVE", deleted: true };
+      if (id === "sub_i4b") throw Object.assign(new Error("nao achou"), { status: 404, code: "ASAAS_HTTP_404" });
+      return { id, status: "ACTIVE", deleted: false };
+    },
+  };
+  await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  assert.equal(await status(apagada), "cancelled");
+  assert.equal(await status(sumiu), "cancelled");
+  assert.equal(await status(viva), "active");
+  assert.equal((await A.db.one("SELECT status FROM subscriptions WHERE id = 's_sub_i4a'")).status, "cancelled");
+});
+
 test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma vez; antes disso nada", async () => {
   const velha = await conta("status = 'cancelled', cancelled_at = ?", [em(-91)]);
   const nova = await conta("status = 'cancelled', cancelled_at = ?", [em(-10)]);

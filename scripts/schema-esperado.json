@@ -193,6 +193,7 @@
   "billing_events": {
     "colunas": {
       "account_id": {"tipo":"text","notnull":false,"def":null},
+      "attempts": {"tipo":"integer","notnull":true,"def":"0"},
       "error": {"tipo":"text","notnull":false,"def":null},
       "event_at": {"tipo":"text","notnull":false,"def":null},
       "event_id": {"tipo":"text","notnull":true,"def":null},
@@ -209,6 +210,7 @@
       "billing_events_event_id_key": {"cols":"event_id","unico":true,"pred":null},
       "idx_billing_events_account": {"cols":"account_id,received_at","unico":false,"pred":null},
       "idx_billing_events_payment": {"cols":"payment_id,type","unico":false,"pred":null},
+      "idx_billing_events_pendentes": {"cols":"received_at","unico":false,"pred":"processed_at is null"},
       "idx_billing_events_received": {"cols":"received_at","unico":false,"pred":null}
     },
     "fks": [
