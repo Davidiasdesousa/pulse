@@ -12,6 +12,7 @@ import {
 } from "./auth.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
 import { lockResource } from "./data/locks.mjs";
+import { assertLimit, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import {
   hashSecret,
   makeId,
@@ -216,6 +217,51 @@ export async function inserirClinicaNova(tx, { id, accountId, body, nowIso }) {
     accountId]);
 
   return slug;
+}
+
+/**
+ * Conta onde o Modo Agencia cria ou clona uma clinica (M6-T5). So o dono da conta pode:
+ * a conta pedida (`body.accountId`), a da clinica ativa ou a que o usuario ja tem. Quem so
+ * tem clinicas de exemplo (primeiro acesso) ganha a propria conta (`nova`). O resto: 403.
+ * @returns {Promise<{account?: Record<string, any>, nova?: boolean, erro?: [number, Record<string, any>]}>}
+ */
+async function contaParaNovaClinica(db, req) {
+  const userId = req.user.id;
+  const pedida = req.body?.accountId ? String(req.body.accountId).trim() : "";
+  if (pedida) return contaDoDono(db, { userId, accountId: pedida });
+  if (req.clinic?.account_id) {
+    const ativa = await contaDoDono(db, { userId, accountId: req.clinic.account_id });
+    if (ativa.account) return ativa;
+  }
+  const propria = await db.one("SELECT * FROM accounts WHERE owner_user_id = ? ORDER BY created_at ASC, id ASC LIMIT 1", [userId]);
+  if (propria) return { account: propria };
+  const minhas = await db.all("SELECT c.exemplo FROM clinics c JOIN clinic_members m ON m.clinic_id = c.id WHERE m.user_id = ?", [userId]);
+  if (minhas.length > 0 && minhas.every((c) => Number(c.exemplo) === 1)) return { nova: true };
+  return contaDoDono(db, { userId, accountId: null });
+}
+
+/**
+ * Dentro da tx: trava por dono (duas criacoes do primeiro acesso nao abrem duas contas),
+ * resolve a conta, cria a do primeiro acesso e passa pelo limite de clinicas do plano.
+ * @returns {Promise<{accountId?: string, erro?: [number, Record<string, any>]}>}
+ */
+async function contaNaTx(tx, req, nome) {
+  await lockResource(tx, "account-owner", req.user.id);
+  const r = await contaParaNovaClinica(tx, req);
+  if (r.erro) return { erro: r.erro };
+  let accountId = r.account?.id;
+  if (!accountId) {
+    const now = new Date();
+    accountId = await criarConta(tx, {
+      name: nome,
+      ownerUserId: req.user.id,
+      status: isSaasMode() ? "trial" : "active",
+      trialEndsAt: isSaasMode() ? new Date(now.getTime() + trialDias() * 86_400_000).toISOString() : null,
+      now,
+    });
+  }
+  await assertLimit(tx, accountId, "clinics");
+  return { accountId };
 }
 
 function isValidTimeHHMM(val) {
@@ -2118,12 +2164,19 @@ export function createGrowthAdminRouter(db) {
     }
     const id = makeId("cli");
     const nowIso = new Date().toISOString();
-    const accountId = req.clinic.account_id; // M6-T1: a clinica nova fica na conta da ativa
-    await db.tx(async (tx) => {
-    await inserirClinicaNova(tx, { id, accountId, body: { ...body, name }, nowIso });
-    await addClinicMember(tx, req.user.id, id, "owner");
+    // M6-T5: so dentro da conta do usuario, e so o dono da conta cria.
+    const out = await db.tx(async (tx) => {
+      const conta = await contaNaTx(tx, req, name);
+      if (conta.erro) return conta;
+      await inserirClinicaNova(tx, { id, accountId: conta.accountId, body: { ...body, name }, nowIso });
+      await addClinicMember(tx, req.user.id, id, "owner");
+      return conta;
     });
-    await audit(db, req, "clinic.create", { clinicId: id, status: 201 });
+    if (out.erro) {
+      await audit(db, req, "clinic.create_denied", { status: out.erro[0], meta: { accountId: req.body?.accountId || req.clinic?.account_id || null } });
+      return res.status(out.erro[0]).json(out.erro[1]);
+    }
+    await audit(db, req, "clinic.create", { clinicId: id, status: 201, meta: { accountId: out.accountId } });
     const created = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [id]);
     return res.status(201).json({ clinic: formatClinicFull(created, getBaseOrigin(req)) });
   });
@@ -2138,14 +2191,24 @@ export function createGrowthAdminRouter(db) {
       });
     }
 
+    // M6-T5: o clone nasce na conta do usuario, e so o dono da conta clona.
+    const previa = await contaParaNovaClinica(db, req);
+    if (previa.erro) {
+      await audit(db, req, "clinic.clone_denied", { status: previa.erro[0] });
+      return res.status(previa.erro[0]).json(previa.erro[1]);
+    }
     const sourceId = String(body.sourceClinicId || req.clinic.id || "cli_helena").trim();
-    // So da para clonar uma clinica da qual voce e membro.
-    const source =
-      await db.one(`
+    // So da para clonar uma clinica da qual voce e membro, da mesma conta ou de exemplo.
+    const origemValida = (c) => c && (Number(c.exemplo) === 1 || (previa.account && c.account_id === previa.account.id));
+    const pedida = await db.one(`
           SELECT c.* FROM clinics c
           JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
           WHERE c.id = ? OR c.slug = ? LIMIT 1
-        `, [req.user.id, sourceId, sourceId]) || req.clinic;
+        `, [req.user.id, sourceId, sourceId]);
+    const source = origemValida(pedida) ? pedida : origemValida(req.clinic) ? req.clinic : null;
+    if (!source) {
+      return res.status(404).json({ error: "Escolha uma clínica da sua conta para servir de modelo.", code: "SOURCE_NOT_FOUND" });
+    }
 
     const specialty = String(body.specialty || source.specialty).trim().slice(0, 160);
     const palette = String(body.palette || source.palette || "azul").trim().toLowerCase();
@@ -2180,9 +2243,15 @@ export function createGrowthAdminRouter(db) {
     const profIdMap = new Map();
     const srvIdMap = new Map();
 
-    const accountId = req.clinic.account_id; // M6-T1: o clone fica na conta da clinica ativa
+    let negado = null;
     try {
       await db.tx(async (tx) => {
+      const conta = await contaNaTx(tx, req, name);
+      if (conta.erro) {
+        negado = conta.erro;
+        return;
+      }
+      const accountId = conta.accountId;
       const slug = await ensureUniqueSlug(tx, body.slug || name);
       await tx.run(`
         INSERT INTO clinics (
@@ -2416,6 +2485,7 @@ export function createGrowthAdminRouter(db) {
     } catch (err) {
       return res.status(500).json({ error: err?.message || "Erro ao clonar clínica demonstrativa." });
     }
+    if (negado) return res.status(negado[0]).json(negado[1]);
     // Cópia de uma clínica pronta: já nasce configurada, sem o assistente de primeiro acesso.
     await db.run("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?", [new Date().toISOString(), newClinicId]);
     await audit(db, req, "clinic.clone", { clinicId: newClinicId, status: 201, meta: { from: source.id } });
@@ -2451,6 +2521,13 @@ export function createGrowthAdminRouter(db) {
     if ((await getMembershipRole(db, req.user.id, targetId)) !== "owner") {
       await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
+    }
+    // M6-T5: e so o dono da conta da clinica.
+    const alvo = await db.one("SELECT account_id FROM clinics WHERE id = ?", [targetId]);
+    const dono = await contaDoDono(db, { userId: req.user.id, accountId: alvo?.account_id || null });
+    if (dono.erro) {
+      await audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 403 });
+      return res.status(dono.erro[0]).json(dono.erro[1]);
     }
     const out = await db.tx(async (tx) => {
     const totalClinics =
