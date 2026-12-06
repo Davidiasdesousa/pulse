@@ -3,7 +3,7 @@
 // cookie `pulso_suporte`; a sessao normal do superadmin continua intacta.
 import { hashSecret, makeId, makeToken } from "../db.mjs";
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
-import { getClientIp } from "../security.mjs";
+import { getClientIp, soCookieHost } from "../security.mjs";
 import { auditarPlataforma } from "./audit.mjs";
 
 export const SUPORTE_COOKIE = "pulso_suporte";
@@ -17,8 +17,14 @@ function cookieSuporte(req, nome, valor, maxAge) {
   return partes.join("; ");
 }
 
-/** Token de suporte do pedido: o __Host- primeiro; o nome antigo vale por uma versao. */
-export function lerCookieSuporte(cookies) {
+/**
+ * Token de suporte do pedido. Revisao M11 (publico I-2): em HTTPS (ou com a raiz em producao) so o
+ * __Host-; o nome antigo so em HTTP de dev.
+ * @param {Record<string, string>} cookies
+ * @param {{ secure?: boolean } | null} [req]
+ */
+export function lerCookieSuporte(cookies, req = null) {
+  if (soCookieHost(req)) return cookies[SUPORTE_COOKIE_HOST] || "";
   return cookies[SUPORTE_COOKIE_HOST] || cookies[SUPORTE_COOKIE] || "";
 }
 

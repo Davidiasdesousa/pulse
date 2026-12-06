@@ -116,7 +116,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 3.4.1 | Cookie `Secure` | Atende (com A3) | `server/auth.mjs:232` com `req.secure`; o boot exige `PULSO_TRUST_PROXY` (`server/contas.mjs`, `validarConfigSaas`) |
 | 3.4.2 | `HttpOnly` | Atende | `server/auth.mjs:225` |
 | 3.4.3 | `SameSite` | Atende | `Strict` (`server/auth.mjs:227`) |
-| 3.4.4 | Prefixo `__Host-` | Atende | `server/auth.mjs:35-43`, `:238-250` (revisão M8); suporte `server/platform/impersonacao.mjs:26-29` |
+| 3.4.4 | Prefixo `__Host-` | Atende (corrigido na M11-REV) | `server/auth.mjs` (`lerCookieSessao`, `setSessionCookie`, revisão M8); suporte `server/platform/impersonacao.mjs` (`lerCookieSuporte`). A revisão M11 achou o nome antigo (`pulso_session`, `pulso_suporte`) ainda aceito em HTTPS, o que anulava o prefixo (um subdomínio irmão grava o nome antigo com `Domain=<raiz>`). Agora, em HTTPS e sempre que a raiz está configurada com a URL pública em https, só o `__Host-` vale; o nome antigo fica só para HTTP de dev (`server/security.mjs`, `soCookieHost`; `test/cookie-host.test.mjs`) |
 | 3.4.5 | Path do cookie | Atende | `Path=/`, sem `Domain` (o subdomínio de clínica não lê nem grava) |
 | 3.5.2 | Segredo estático de API: escopo e revogação | Atende | Chave da API com hash, escopos `read`/`write`, desativar e apagar (`server/routes-growth.mjs:2689-2769`); limite de chave errada (`server/auth.mjs:788`) |
 | 3.5.3 | Token sem estado (JWT) | n.a. | Sessão com estado no Postgres (D8) |

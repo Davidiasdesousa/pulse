@@ -73,7 +73,7 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
   // Encerrar o acesso de suporte (M6-T9): o proprio cookie de suporte e a prova de posse, entao
   // funciona mesmo com o 2FA vencido ou a impersonacao ja expirada (so limpa o cookie).
   router.post("/impersonate/end", async (req, res) => {
-    const raw = lerCookieSuporte(parseCookies(req));
+    const raw = lerCookieSuporte(parseCookies(req), req);
     const fim = raw ? await encerrarImpersonacao(db, req, raw) : null;
     clearSuporteCookie(req, res);
     return res.json({ ok: true, ended: fim ? fim.id : null });

@@ -31,6 +31,19 @@ export const DEMO_PASSWORD = "pulso2026";
 /** Chave de API da clinica de exemplo (valor publico no repositorio): so vale com o demo ligado. */
 export const DEMO_API_KEY = "pls_live_demo_helena_2026_pulso";
 
+/**
+ * Revisao M11 (publico I-2): so o cookie com prefixo __Host- vale neste pedido? Sim em HTTPS e
+ * sempre que a raiz (PULSO_ROOT_DOMAIN) estiver configurada com a URL publica em https (producao):
+ * o nome antigo, sem prefixo, pode ser gravado por um subdominio irmao com Domain=<raiz> (cookie
+ * tossing). Em HTTP de dev, o nome antigo e o unico que existe.
+ * @param {{ secure?: boolean } | null | undefined} req
+ */
+export function soCookieHost(req, env = process.env) {
+  if (req?.secure) return true;
+  if (!String(env.PULSO_ROOT_DOMAIN || "").trim()) return false;
+  return /^https:\/\//i.test(String(env.PULSO_PUBLIC_URL || "").trim());
+}
+
 export function getTrustProxySetting() {
   const raw = String(process.env.PULSO_TRUST_PROXY || "").trim();
   if (!raw) return "loopback";

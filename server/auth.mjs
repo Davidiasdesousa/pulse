@@ -27,6 +27,7 @@ import {
   isDemoEnabled,
   isSetupTokenRequired,
   lembrarOrigem,
+  soCookieHost,
 } from "./security.mjs";
 
 export { getClientIp } from "./security.mjs";
@@ -39,8 +40,14 @@ export const SESSION_COOKIE_NAME = "pulso_session";
  */
 export const SESSION_COOKIE_HOST = `__Host-${SESSION_COOKIE_NAME}`;
 
-/** Token da sessao do pedido: o __Host- primeiro; o nome antigo vale por uma versao. */
-export function lerCookieSessao(cookies) {
+/**
+ * Token da sessao do pedido. Revisao M11 (publico I-2): em HTTPS (ou com a raiz em producao) so o
+ * __Host-; o nome antigo so vale em HTTP de dev, onde e o unico que o app grava.
+ * @param {Record<string, string>} cookies
+ * @param {{ secure?: boolean } | null} [req]
+ */
+export function lerCookieSessao(cookies, req = null) {
+  if (soCookieHost(req)) return cookies[SESSION_COOKIE_HOST] || "";
   return cookies[SESSION_COOKIE_HOST] || cookies[SESSION_COOKIE_NAME] || "";
 }
 /** Sessao de impersonacao de suporte (M6-T9): cookie proprio, a sessao do superadmin fica intacta. */
@@ -649,9 +656,9 @@ export async function createSession(db, userId, req, { lembrar = true } = {}) {
  */
 export async function getSessionUser(db, req, { suporte = true } = {}) {
   const cookies = parseCookies(req);
-  const tokenSuporte = lerCookieSuporte(cookies);
+  const tokenSuporte = lerCookieSuporte(cookies, req);
   if (suporte && tokenSuporte) return getSuporteSession(db, tokenSuporte);
-  const rawToken = lerCookieSessao(cookies);
+  const rawToken = lerCookieSessao(cookies, req);
   if (!rawToken) return null;
 
   const tokenHash = hashSecret(rawToken);
@@ -975,7 +982,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     const session = await getSessionUser(db, req);
     if (!session) {
       // Acesso de suporte que acabou (expirou ou foi encerrado): limpa o cookie e avisa a tela.
-      if (lerCookieSuporte(parseCookies(req))) {
+      if (lerCookieSuporte(parseCookies(req), req)) {
         clearSuporteCookie(req, res);
         return res.json({ authenticated: false, user: null, suporteEncerrado: true, ...meta });
       }
@@ -1246,7 +1253,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
 
   router.post("/logout", async (req, res) => {
     const cookies = parseCookies(req);
-    const rawToken = lerCookieSessao(cookies);
+    const rawToken = lerCookieSessao(cookies, req);
     if (rawToken) {
       const session = await getSessionUser(db, req, { suporte: false });
       await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashSecret(rawToken)]);
@@ -1254,14 +1261,14 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     }
     clearSessionCookie(req, res);
     // Sair durante o acesso de suporte (M6-T9) encerra a impersonacao tambem.
-    if (lerCookieSuporte(cookies)) {
+    if (lerCookieSuporte(cookies, req)) {
       const sup = await getSessionUser(db, req);
       if (sup?.impersonation) {
         // Revisao M7a: a saida do suporte tambem fica na trilha da clinica.
         req.impersonation = sup.impersonation;
         await audit(db, req, "support.logout", { userId: sup.user.id, clinicId: sup.impersonation.clinicId, status: 200 });
       }
-      await encerrarImpersonacao(db, req, lerCookieSuporte(cookies));
+      await encerrarImpersonacao(db, req, lerCookieSuporte(cookies, req));
       clearSuporteCookie(req, res);
     }
     return res.json({ ok: true, authenticated: false });

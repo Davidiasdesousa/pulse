@@ -39,8 +39,9 @@ test("HTTPS: __Host-pulso_session (Secure, Path=/, sem Domain) e o nome antigo e
   assert.ok(antigo && /Max-Age=0/.test(antigo), "o nome antigo sai");
   const tok = valor(r.setCookies, "__Host-pulso_session");
   assert.equal((await me(`__Host-pulso_session=${encodeURIComponent(tok)}`)).json.authenticated, true);
-  // Compatibilidade por uma versao: a sessao no nome antigo ainda vale.
-  assert.equal((await me(`pulso_session=${encodeURIComponent(tok)}`)).json.authenticated, true);
+  // Revisao M11 (publico I-2): em HTTPS o nome antigo nao vale (um subdominio irmao conseguiria
+  // grava-lo com Domain=<raiz> e logar a vitima na conta do atacante).
+  assert.equal((await me(`pulso_session=${encodeURIComponent(tok)}`)).json.authenticated, false);
   // O __Host- vem primeiro: um pulso_session jogado por outro host nao troca a sessao.
   const dupla = await me(`pulso_session=lixo; __Host-pulso_session=${encodeURIComponent(tok)}`);
   assert.equal(dupla.json.authenticated, true);
@@ -55,6 +56,34 @@ test("HTTP (dev): segue pulso_session sem Secure (o __Host- exige HTTPS)", async
   assert.equal(r.status, 200);
   assert.ok(r.setCookies.some((c) => c.startsWith("pulso_session=") && !/Max-Age=0/.test(c)));
   assert.ok(!r.setCookies.some((c) => c.startsWith("__Host-")));
+  // Em HTTP o nome antigo e o unico que existe.
+  const tok = valor(r.setCookies, "pulso_session");
+  assert.equal((await me(`pulso_session=${encodeURIComponent(tok)}`, {})).json.authenticated, true);
+});
+
+test("cookie de suporte: em HTTPS so o __Host- vale (revisao M11, publico I-2)", async () => {
+  const { lerCookieSuporte } = await import("../server/platform/impersonacao.mjs");
+  const { lerCookieSessao } = await import("../server/auth.mjs");
+  const seguro = { secure: true };
+  const http = { secure: false };
+  assert.equal(lerCookieSuporte({ pulso_suporte: "x" }, seguro), "");
+  assert.equal(lerCookieSuporte({ "__Host-pulso_suporte": "y", pulso_suporte: "x" }, seguro), "y");
+  assert.equal(lerCookieSuporte({ pulso_suporte: "x" }, http), "x");
+  assert.equal(lerCookieSessao({ pulso_session: "x" }, seguro), "");
+  assert.equal(lerCookieSessao({ pulso_session: "x" }, http), "x");
+  // Com a raiz configurada e a URL publica em https (producao), nem em HTTP o nome antigo vale.
+  const antes = { r: process.env.PULSO_ROOT_DOMAIN, u: process.env.PULSO_PUBLIC_URL };
+  process.env.PULSO_ROOT_DOMAIN = "pulso.test";
+  process.env.PULSO_PUBLIC_URL = "https://app.pulso.test";
+  try {
+    assert.equal(lerCookieSessao({ pulso_session: "x" }, http), "");
+    assert.equal(lerCookieSuporte({ pulso_suporte: "x" }, http), "");
+  } finally {
+    for (const [k, v] of [["PULSO_ROOT_DOMAIN", antes.r], ["PULSO_PUBLIC_URL", antes.u]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });
 
 test("parseCookies: nome repetido fica com o primeiro valor", () => {
