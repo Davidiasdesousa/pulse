@@ -3,7 +3,9 @@
 //   1. aviso de fim do teste (D-3 e D-0, e-mail);
 //   2. teste vencido -> read_only (e-mail);
 //   3. carencia vencida -> read_only (e-mail);
-//   4. reconciliacao com listPayments (pagamento que o webhook perdeu);
+//   4. reprocessa os webhooks que falharam (processed_at nulo) ate o limite de tentativas, e
+//      reconciliacao com listPayments e getSubscription (pagamento ou cancelamento que o webhook
+//      perdeu);
 //   5. cancelada ha N dias (90, Q7) -> enfileira tenant.export e tenant.purge (dry-run; M10).
 // Tudo com relogio injetado (`agora`) para os testes.
 //
@@ -15,12 +17,14 @@ import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { makeId } from "../db.mjs";
 import { enviarAvisoCobranca } from "./avisos.mjs";
 import { dataSp } from "./checkout.mjs";
-import { EVENTOS_PAGO, carenciaDias, dataDoEvento, lerAtrasos, processarEvento } from "./estado.mjs";
+import { EVENTOS_PAGO, carenciaDias, dataDoEvento, lerAtrasos, normalizarEvento, processarEvento, saiDoAtraso } from "./estado.mjs";
 
 export const FILA_COBRANCA = "billing.daily";
 export const CRON_COBRANCA = "0 8 * * *";
 export const FUSO_COBRANCA = "America/Sao_Paulo";
 export const DIAS_ATE_PURGE_PADRAO = 90;
+/** Tentativas de processar um webhook que falhou ate o cron desistir (revisao M8, I-4). */
+export const MAX_TENTATIVAS_WEBHOOK = 5;
 const DIA = 86_400_000;
 
 /** Dias de leitura e exportacao depois do cancelamento (PULSO_DIAS_ATE_PURGE, padrao 90). */
@@ -142,9 +146,84 @@ function dataDaCobranca(p, tipo) {
 }
 
 /**
+ * Reprocessa os webhooks do Asaas que falharam (linha com `error` e processed_at nulo), na ordem
+ * de chegada, ate MAX_TENTATIVAS_WEBHOOK tentativas. Sucesso fecha a linha (processarEvento
+ * retoma a linha pendente); falha conta mais uma tentativa.
+ * @param {import("../data/types.mjs").Db} db
+ */
+export async function reprocessarWebhooks(db, { agora = new Date(), env = process.env, log = console, maxTentativas = MAX_TENTATIVAS_WEBHOOK } = {}) {
+  const linhas = await db.all(
+    `SELECT event_id, payload_json, attempts FROM billing_events
+      WHERE provider = 'asaas' AND processed_at IS NULL AND error IS NOT NULL AND attempts < ? AND event_id NOT LIKE 'invalid:%'
+      ORDER BY received_at, id LIMIT 200`,
+    [maxTentativas],
+  );
+  const out = { reprocessados: 0, falhas: 0 };
+  for (const l of linhas) {
+    try {
+      const payload = JSON.parse(l.payload_json || "{}");
+      const ev = normalizarEvento(payload, { agora });
+      if (ev.eventId !== l.event_id) throw new Error("payload nao confere com o evento");
+      await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload });
+      out.reprocessados += 1;
+    } catch (e) {
+      out.falhas += 1;
+      const msg = `reprocessamento ${Number(l.attempts) + 1} falhou: ${/** @type {any} */ (e)?.message || e}`.slice(0, 300);
+      await db.run("UPDATE billing_events SET attempts = attempts + 1, error = ? WHERE event_id = ? AND processed_at IS NULL", [msg, l.event_id]).catch(() => {});
+      log?.error?.(`[cobranca] webhook ${l.event_id}: ${msg}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Refaz `overdue_payment_ids` pelo que o Asaas listou (revisao M8, I-3). Com a listagem completa
+ * de todas as assinaturas da conta, a lista passa a ser exatamente as cobrancas OVERDUE listadas
+ * (a que nao aparece mais sai); com listagem parcial (outra pagina, erro), so sai o id que o Asaas
+ * mostrou com outro status. Se a lista esvaziar, a conta presa so pelo atraso volta a ativa.
+ * @param {import("../data/types.mjs").Db} db
+ * @param {string} accountId
+ * @param {{vistos: Map<string, string>, completo: boolean, agora: Date}} dados
+ * @returns {Promise<boolean>} se a conta saiu do atraso
+ */
+async function refazerAtrasos(db, accountId, { vistos, completo, agora }) {
+  return db.tx(async (tx) => {
+    await lockResource(tx, "billing-account", accountId);
+    const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [accountId]);
+    if (!conta || conta.status === "cancelled") return false;
+    const atrasos = lerAtrasos(conta.overdue_payment_ids);
+    const vencidas = [...vistos].filter(([, st]) => st === "OVERDUE").map(([id]) => id);
+    const nova = completo
+      ? [...atrasos.filter((id) => vencidas.includes(id)), ...vencidas.filter((id) => !atrasos.includes(id))].slice(-50)
+      : atrasos.filter((id) => !vistos.has(id) || vistos.get(id) === "OVERDUE");
+    const igual = nova.length === atrasos.length && nova.every((id, k) => id === atrasos[k]);
+    if (igual) return false;
+    const iso = agora.toISOString();
+    const set = { overdue_payment_ids: JSON.stringify(nova), updated_at: iso };
+    const sai = atrasos.length > 0 && nova.length === 0 && saiDoAtraso(conta);
+    if (sai) {
+      set.status = "active";
+      set.grace_until = null;
+      set.billing_state_at = conta.billing_state_at && conta.billing_state_at > iso ? conta.billing_state_at : iso;
+    }
+    const cols = Object.keys(set);
+    await tx.run(`UPDATE accounts SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => set[c]), accountId]);
+    await marcar(tx, {
+      eventId: `reconc:atrasos:${accountId}:${iso}`,
+      tipo: "OVERDUE_LIST_REBUILT",
+      accountId,
+      agora,
+      payload: { antes: atrasos, depois: nova, completo, ...(sai ? { de: conta.status, para: "active" } : {}) },
+    });
+    return sai;
+  });
+}
+
+/**
  * 4. Reconciliacao: le as cobrancas de cada assinatura no Asaas (fora de tx) e passa as que
  * mudam status pela mesma maquina de estados do webhook, em ordem de data. Evento sintetico com
  * id `reconc:<cobranca>:<status>`: o que o webhook ja aplicou fica sem efeito (ordem por data).
+ * Depois refaz a lista de cobrancas em atraso da conta pelo que o Asaas listou (I-3).
  * @param {import("../data/types.mjs").Db} db
  * @param {{agora?: Date, asaas?: any, log?: any, env?: Record<string, string|undefined>}} [opts]
  */
@@ -156,50 +235,107 @@ export async function reconciliar(db, { agora = new Date(), asaas = null, log = 
         AND a.status IN ('trial', 'active', 'overdue', 'read_only')
       ORDER BY s.account_id`,
   );
+  const porConta = new Map();
+  for (const s of subs) {
+    if (!porConta.has(s.account_id)) porConta.set(s.account_id, []);
+    porConta.get(s.account_id).push(s);
+  }
   let eventos = 0;
   let erros = 0;
-  for (const s of subs) {
-    let cobrancas;
-    try {
-      cobrancas = (await asaas.listPayments({ subscription: s.asaas_subscription_id, limit: 100 })).data;
-    } catch (e) {
-      erros += 1;
-      log?.error?.(`[cobranca] reconciliacao da conta ${s.account_id} falhou: ${/** @type {any} */ (e)?.code || e}`);
-      continue;
-    }
-    // Revisao M7b (I2): o status listado e a verdade de agora. A data do pagamento so tem o dia
-    // (00:00), mais antiga que o OVERDUE do mesmo dia; o pagamento de uma cobranca que a conta
-    // tem em atraso entra com a data de agora.
-    const emAtraso = new Set(lerAtrasos((await db.one("SELECT overdue_payment_ids FROM accounts WHERE id = ?", [s.account_id]))?.overdue_payment_ids));
-    const evs = [];
-    for (const p of cobrancas) {
-      const tipo = EVENTO_POR_STATUS[String(p?.status || "")];
-      if (!tipo || !p?.id) continue;
-      const eventAt = EVENTOS_PAGO.has(tipo) && emAtraso.has(String(p.id)) ? agora.toISOString() : dataDaCobranca(p, tipo);
-      if (!eventAt) continue;
-      evs.push({
-        eventId: `reconc:${String(p.id).slice(0, 120)}:${p.status}`,
-        tipo,
-        eventAt,
-        paymentId: String(p.id).slice(0, 200),
-        subscriptionId: s.asaas_subscription_id,
-        customerId: p.customer ? String(p.customer).slice(0, 200) : null,
-        externalReference: null,
-        invoiceUrl: p.invoiceUrl ? String(p.invoiceUrl).slice(0, 500) : null,
-        dueDate: p.dueDate ? String(p.dueDate).slice(0, 20) : null,
-        valor: typeof p.value === "number" ? p.value : null,
-      });
-    }
-    evs.sort((a, b) => (a.eventAt < b.eventAt ? -1 : a.eventAt > b.eventAt ? 1 : 0));
-    for (const ev of evs) {
+  for (const [accountId, assinaturas] of porConta) {
+    /** cobranca -> status no Asaas, de todas as assinaturas da conta */
+    const vistos = new Map();
+    let completo = true;
+    for (const s of assinaturas) {
+      let lista;
       try {
-        // Descartado so pela ordem: o id sintetico nao e queimado (a proxima reconciliacao tenta de novo).
-        const r = await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload: { reconciliacao: true, status: ev.tipo }, provider: "asaas", descartarForaDeOrdem: true });
-        if (!r.duplicado && r.aplicado) eventos += 1;
+        lista = await asaas.listPayments({ subscription: s.asaas_subscription_id, limit: 100 });
       } catch (e) {
         erros += 1;
-        log?.error?.(`[cobranca] reconciliacao: ${ev.eventId} falhou: ${/** @type {any} */ (e)?.message || e}`);
+        completo = false;
+        log?.error?.(`[cobranca] reconciliacao da conta ${s.account_id} falhou: ${/** @type {any} */ (e)?.code || e}`);
+        continue;
       }
+      const cobrancas = lista.data || [];
+      if (lista.hasMore) completo = false;
+      for (const p of cobrancas) if (p?.id) vistos.set(String(p.id).slice(0, 200), String(p.status || ""));
+      // Revisao M7b (I2): o status listado e a verdade de agora. A data do pagamento so tem o dia
+      // (00:00), mais antiga que o OVERDUE do mesmo dia; o pagamento de uma cobranca que a conta
+      // tem em atraso entra com a data de agora.
+      const emAtraso = new Set(lerAtrasos((await db.one("SELECT overdue_payment_ids FROM accounts WHERE id = ?", [s.account_id]))?.overdue_payment_ids));
+      const evs = [];
+      for (const p of cobrancas) {
+        const tipo = EVENTO_POR_STATUS[String(p?.status || "")];
+        if (!tipo || !p?.id) continue;
+        const eventAt = EVENTOS_PAGO.has(tipo) && emAtraso.has(String(p.id)) ? agora.toISOString() : dataDaCobranca(p, tipo);
+        if (!eventAt) continue;
+        evs.push({
+          eventId: `reconc:${String(p.id).slice(0, 120)}:${p.status}`,
+          tipo,
+          eventAt,
+          paymentId: String(p.id).slice(0, 200),
+          subscriptionId: s.asaas_subscription_id,
+          customerId: p.customer ? String(p.customer).slice(0, 200) : null,
+          externalReference: null,
+          invoiceUrl: p.invoiceUrl ? String(p.invoiceUrl).slice(0, 500) : null,
+          dueDate: p.dueDate ? String(p.dueDate).slice(0, 20) : null,
+          valor: typeof p.value === "number" ? p.value : null,
+        });
+      }
+      evs.sort((a, b) => (a.eventAt < b.eventAt ? -1 : a.eventAt > b.eventAt ? 1 : 0));
+      for (const ev of evs) {
+        try {
+          // Descartado so pela ordem: o id sintetico nao e queimado (a proxima reconciliacao tenta de novo).
+          const r = await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload: { reconciliacao: true, status: ev.tipo }, provider: "asaas", descartarForaDeOrdem: true });
+          if (!r.duplicado && r.aplicado) eventos += 1;
+        } catch (e) {
+          erros += 1;
+          log?.error?.(`[cobranca] reconciliacao: ${ev.eventId} falhou: ${/** @type {any} */ (e)?.message || e}`);
+        }
+      }
+    }
+    // Assinatura cancelada no Asaas com o SUBSCRIPTION_DELETED perdido (revisao M8, I-4).
+    if (typeof asaas.getSubscription === "function") {
+      for (const s of assinaturas) {
+        let apagada = false;
+        try {
+          const sub = await asaas.getSubscription(s.asaas_subscription_id);
+          apagada = sub?.deleted === true;
+        } catch (e) {
+          if (/** @type {any} */ (e)?.status === 404) apagada = true;
+          else {
+            erros += 1;
+            log?.error?.(`[cobranca] reconciliacao: assinatura ${s.asaas_subscription_id} nao consultada: ${/** @type {any} */ (e)?.code || e}`);
+          }
+        }
+        if (!apagada) continue;
+        try {
+          const ev = {
+            eventId: `reconc:sub:${String(s.asaas_subscription_id).slice(0, 120)}:deleted`,
+            tipo: "SUBSCRIPTION_DELETED",
+            eventAt: agora.toISOString(),
+            paymentId: null,
+            subscriptionId: s.asaas_subscription_id,
+            customerId: null,
+            externalReference: null,
+            invoiceUrl: null,
+            dueDate: null,
+            valor: null,
+          };
+          const r = await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload: { reconciliacao: true, status: "SUBSCRIPTION_DELETED" }, provider: "asaas", descartarForaDeOrdem: true });
+          if (!r.duplicado && r.aplicado) eventos += 1;
+        } catch (e) {
+          erros += 1;
+          log?.error?.(`[cobranca] reconciliacao: cancelamento de ${s.asaas_subscription_id} falhou: ${/** @type {any} */ (e)?.message || e}`);
+        }
+      }
+    }
+    if (!vistos.size && !completo) continue;
+    try {
+      if (await refazerAtrasos(db, accountId, { vistos, completo, agora })) eventos += 1;
+    } catch (e) {
+      erros += 1;
+      log?.error?.(`[cobranca] reconciliacao: lista de atrasos da conta ${accountId} falhou: ${/** @type {any} */ (e)?.message || e}`);
     }
   }
   return { contas: subs.length, eventos, erros };
@@ -239,7 +375,7 @@ export async function agendarPurges(db, { agora = new Date(), enfileirar = null,
  * @param {import("../data/types.mjs").Db} db
  */
 export async function rodarCronsCobranca(db, { agora = new Date(), mailer = null, asaas = null, enfileirar = null, env = process.env, log = console } = {}) {
-  const out = { avisosTeste: 0, testesVencidos: 0, carenciasVencidas: 0, reconciliacao: { contas: 0, eventos: 0, erros: 0 }, purgesAgendados: 0, erros: [] };
+  const out = { avisosTeste: 0, testesVencidos: 0, carenciasVencidas: 0, webhooks: { reprocessados: 0, falhas: 0 }, reconciliacao: { contas: 0, eventos: 0, erros: 0 }, purgesAgendados: 0, erros: [] };
   const etapa = async (nome, fn) => {
     try {
       return await fn();
@@ -252,6 +388,7 @@ export async function rodarCronsCobranca(db, { agora = new Date(), mailer = null
   out.avisosTeste = (await etapa("avisos-teste", () => avisarFimDoTeste(db, { agora, mailer, log }))) ?? 0;
   out.testesVencidos = (await etapa("testes-vencidos", () => expirarTestes(db, { agora, mailer, log, env }))) ?? 0;
   out.carenciasVencidas = (await etapa("carencias-vencidas", () => expirarCarencias(db, { agora, mailer, log, env }))) ?? 0;
+  out.webhooks = (await etapa("webhooks", () => reprocessarWebhooks(db, { agora, env, log }))) ?? out.webhooks;
   out.reconciliacao = (await etapa("reconciliacao", () => reconciliar(db, { agora, asaas, log, env }))) ?? out.reconciliacao;
   out.purgesAgendados = (await etapa("purges", () => agendarPurges(db, { agora, enfileirar, env, log }))) ?? 0;
   return out;

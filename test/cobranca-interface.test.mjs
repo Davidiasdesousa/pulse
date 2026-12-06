@@ -103,6 +103,15 @@ test("superadmin: painel da cobranca (todo admin, auditado) e forcar status (so 
   const aud = await A.db.one("SELECT reason, meta_json FROM platform_audit WHERE action = 'account.billing_status' AND target_id = 'acc_ui' ORDER BY created_at DESC LIMIT 1");
   assert.equal(aud.reason, "teste manual por status");
   assert.deepEqual([JSON.parse(aud.meta_json).de, JSON.parse(aud.meta_json).para], ["active", "overdue"]);
+  // Revisao M8 (I-3): forcar active zera a lista de cobrancas em atraso (senao o proximo PAGO de
+  // outra cobranca nao reativaria a conta).
+  await A.db.run("UPDATE accounts SET overdue_payment_ids = '[\"pay_velha\"]' WHERE id = 'acc_ui'");
+  assert.equal((await forcar(dono.cookie, { status: "active", reason: "resolvido com o cliente" })).status, 200);
+  assert.equal((await A.db.one("SELECT overdue_payment_ids FROM accounts WHERE id = 'acc_ui'")).overdue_payment_ids, "[]");
+  // Reativar (suspensa -> ativa) tambem zera.
+  await A.db.run("UPDATE accounts SET status = 'suspended', plan_id = 'essencial', overdue_payment_ids = '[\"pay_velha\"]' WHERE id = 'acc_ui'");
+  assert.equal((await A.http("POST", "/api/platform/accounts/acc_ui/reactivate", { cookie: dono.cookie, body: { reason: "resolvido" } })).status, 200);
+  assert.equal((await A.db.one("SELECT overdue_payment_ids FROM accounts WHERE id = 'acc_ui'")).overdue_payment_ids, "[]");
   await conta("");
 });
 

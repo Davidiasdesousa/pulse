@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ARQUIVO_TRAEFIK, gravarAtomico, nomeDoRouter, registerDomainJobs, renderTraefikDomains, sincronizarDominios } from "../server/dominios-traefik.mjs";
+import { lockResource } from "../server/data/locks.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
 const dirTraefik = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-traefik-"));
@@ -19,6 +20,8 @@ let A, dona;
 before(async () => {
   A = await subirApp("dominios-traefik", {
     hostPadrao: "app.localhost:4320",
+    // O desafio HTTP chega no proprio app (o dominio "aponta" para a plataforma).
+    verificarHttp: async (dominio, token) => (await A.http("GET", `/.well-known/pulso/${token}`, { host: dominio })).json._texto,
     resolverTxt: async (nome) => {
       if (!txt.has(nome)) throw Object.assign(new Error("x"), { code: "ENOTFOUND" });
       return [[txt.get(nome)]];
@@ -35,7 +38,7 @@ after(async () => {
 });
 
 const SNAPSHOT = `# Gerado pelo Bio Leitura (M8-T3, job domains.sync). Nao edite: o arquivo e regravado a cada mudanca.
-# Dominios ativos: 2
+# Dominios ativos: 2; so desafio (pendentes): 1
 http:
   routers:
     bioleitura-dominio-clinica-com-br:
@@ -45,6 +48,16 @@ http:
       service: bioleitura-dominios
       tls:
         certResolver: letsencrypt
+    bioleitura-dominio-clinica-com-br-desafio:
+      rule: "Host(\`clinica.com.br\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
+    bioleitura-dominio-pendente-com-br-desafio:
+      rule: "Host(\`pendente.com.br\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
     bioleitura-dominio-www-dra--ana-com:
       rule: "Host(\`www.dra-ana.com\`)"
       entryPoints:
@@ -52,6 +65,11 @@ http:
       service: bioleitura-dominios
       tls:
         certResolver: letsencrypt
+    bioleitura-dominio-www-dra--ana-com-desafio:
+      rule: "Host(\`www.dra-ana.com\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
   services:
     bioleitura-dominios:
       loadBalancer:
@@ -60,9 +78,16 @@ http:
           - url: "http://pulso-app:4320"
 `;
 
-test("renderTraefikDomains: snapshot com um router por dominio (ordem alfabetica, sem repetidos nem invalidos)", () => {
+test("renderTraefikDomains: snapshot (HTTPS para ativo, so o desafio HTTP para pendente; ordem alfabetica, sem repetidos nem invalidos)", () => {
   const yaml = renderTraefikDomains(
-    [{ domain: "www.dra-ana.com" }, { domain: "clinica.com.br" }, { domain: "CLINICA.com.br" }, { domain: "nao valido`) || Host(`x" }, { domain: "" }],
+    [
+      { domain: "www.dra-ana.com" },
+      { domain: "clinica.com.br", status: "active" },
+      { domain: "CLINICA.com.br", status: "pending" },
+      { domain: "pendente.com.br", status: "pending" },
+      { domain: "nao valido`) || Host(`x" },
+      { domain: "" },
+    ],
     "http://pulso-app:4320/qualquer",
   );
   assert.equal(yaml, SNAPSHOT);
@@ -88,7 +113,7 @@ test("gravarAtomico: grava, nao regrava igual, nao deixa temporario e escritas s
   }
 });
 
-test("disparo: ativar escreve o YAML com o dominio; remover tira; dominio pendente nunca entra", async () => {
+test("disparo: cadastrar poe o desafio; ativar poe o router HTTPS; remover tira; pendente nunca ganha HTTPS", async () => {
   const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
   const r = await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: "clinicatr.com.br" } });
   assert.equal(r.status, 201);
@@ -102,10 +127,14 @@ test("disparo: ativar escreve o YAML com o dominio; remover tira; dominio penden
     }
     assert.fail("o YAML nao chegou ao estado esperado");
   };
-  const yaml = await esperar((t) => t.includes("Host(`clinicatr.com.br`)"));
-  assert.ok(!yaml.includes("pendente-tr"));
+  const yaml = await esperar((t) => t.includes('rule: "Host(`clinicatr.com.br`)"'));
+  assert.ok(!yaml.includes('rule: "Host(`pendente-tr.com.br`)"'));
+  assert.ok(yaml.includes("Host(`pendente-tr.com.br`) && PathPrefix"));
   assert.equal((await A.http("DELETE", "/api/admin/domains/clinicatr.com.br", { cookie: dona })).status, 200);
   await esperar((t) => !t.includes("clinicatr") && t.includes("Dominios ativos: 0"));
+  // O sync marcou routed_at no ativo enquanto ele existiu (o pendente nunca).
+  assert.equal((await A.db.one("SELECT routed_at FROM clinic_domains WHERE domain = 'pendente-tr.com.br'")).routed_at, null);
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'pendente-tr.com.br'");
 });
 
 test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a cada 10 min e handler)", async () => {
@@ -115,15 +144,67 @@ test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a ca
   assert.deepEqual(r1, { gravado: true, dominios: 1 });
   assert.deepEqual(await sincronizarDominios(A.db, { log: {} }), { gravado: false, dominios: 1 }, "sem mudanca, nao regrava");
   assert.equal((await sincronizarDominios(A.db, { env: {}, log: {} })).gravado, false, "sem diretorio, nao grava");
-  // Fila do app (Jobs da trilha A): handler e cron com a mesma chave do disparo.
+  // Fila do app (Jobs da trilha A): handler, cron e o sync do boot do worker.
   const chamadas = [];
+  /** @type {any} */
+  let handler;
   const jobs = {
-    handle: (f, h) => chamadas.push(["handle", f, typeof h]),
+    handle: (f, h) => chamadas.push(["handle", f, typeof h]) && (handler = h),
     schedule: async (f, cron, _dados, opts) => chamadas.push(["schedule", f, cron, opts]),
+    enqueue: async (f, dados, opts) => chamadas.push(["enqueue", f, dados.motivo, opts.singletonKey]),
   };
   await registerDomainJobs(/** @type {any} */ (jobs), { db: A.db, log: {} });
   assert.deepEqual(chamadas, [
     ["handle", "domains.sync", "function"],
-    ["schedule", "domains.sync", "*/10 * * * *", { singletonKey: "domains.sync" }],
+    // O cron tem chave propria: um disparo esperando na fila `stately` nao engole a reverificacao.
+    ["schedule", "domains.sync", "*/10 * * * *", { singletonKey: "domains.sync:cron" }],
+    ["enqueue", "domains.sync", "boot", "domains.sync"],
   ]);
+  // Integracao com a revisao M8: so o job do cron (sem motivo) reverifica os ativos.
+  assert.equal((await handler({ motivo: "verify" })).reverificacao, undefined, "disparo por mudanca nao reverifica");
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'job.com.br'");
+  // Sem ativo, a reverificacao nao consulta DNS de verdade.
+  assert.equal(Number((await A.db.one("SELECT COUNT(*) AS n FROM clinic_domains WHERE status = 'active'")).n), 0);
+  assert.deepEqual((await handler({}))?.reverificacao, { ok: 0, falhas: 0, suspensos: 0 }, "cron reverifica");
+});
+
+test("sync serializado (revisao M8, menor 4): espera a trava domains-sync e le o banco depois dela", async () => {
+  const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
+  await sincronizarDominios(A.db, { log: {} });
+  let soltar;
+  const segurando = new Promise((r) => (soltar = r));
+  let travou;
+  const travado = new Promise((r) => (travou = r));
+  const outro = A.db.tx(async (tx) => {
+    await lockResource(tx, "domains-sync", ARQUIVO_TRAEFIK);
+    travou();
+    await segurando;
+  });
+  await travado;
+  const sync = sincronizarDominios(A.db, { log: {} });
+  await new Promise((r) => setTimeout(r, 200));
+  // Enquanto a trava esta com o outro, nada foi gravado; o dominio entra no banco nesse meio tempo.
+  const agora = new Date().toISOString();
+  await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('serial.com.br', 'cli_tr', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
+  assert.ok(!fs.readFileSync(arquivo, "utf8").includes("serial.com.br"));
+  soltar();
+  await outro;
+  assert.equal((await sync).dominios, 1);
+  assert.ok(fs.readFileSync(arquivo, "utf8").includes('rule: "Host(`serial.com.br`)"'), "leu o banco depois da trava");
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'serial.com.br'");
+});
+
+test("remover a clinica dispara o sync: os routers dos dominios dela saem (revisao M8, menor 4)", async () => {
+  const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
+  const conta = (await A.db.one("SELECT account_id FROM clinics WHERE id = 'cli_tr'")).account_id;
+  const u = (await A.db.one("SELECT user_id FROM clinic_members WHERE clinic_id = 'cli_tr'")).user_id;
+  await A.criarClinicaComDono("cli_tr2", u, { accountId: conta });
+  const agora = new Date().toISOString();
+  await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('removida.com.br', 'cli_tr2', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
+  await sincronizarDominios(A.db, { log: {} });
+  assert.ok(fs.readFileSync(arquivo, "utf8").includes("removida.com.br"));
+  const r = await A.http("DELETE", "/api/admin/agency/clinics/cli_tr2", { cookie: dona });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  for (let i = 0; i < 100 && fs.readFileSync(arquivo, "utf8").includes("removida.com.br"); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.ok(!fs.readFileSync(arquivo, "utf8").includes("removida.com.br"));
 });

@@ -5,7 +5,6 @@
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
 import { asaasConfigurado, ambienteDe, createAsaasClient } from "./asaas.mjs";
-import { assinaturaAtual } from "./estado.mjs";
 import { STATUS_CONTA } from "./entitlements.mjs";
 
 const DIA = 86_400_000;
@@ -95,13 +94,20 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       await lockResource(tx, "billing-account", id);
       const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
       if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
+      // Revisao M8 (menor 6): cancelada de novo = tentar de novo o cancelamento no Asaas.
+      if (conta.status === status && status === "cancelled") return { repetir: true };
       if (conta.status === status) return { erro: [409, "A conta já está nesse status.", "SAME_STATUS"] };
       const agora = new Date();
       const iso = agora.toISOString();
       const set = { status, updated_at: iso };
       // Atrasada precisa de prazo (dias negativos = carencia ja vencida, para testar o cron).
       if (status === "overdue") set.grace_until = new Date(agora.getTime() + dias * DIA).toISOString();
-      if (status === "active") set.grace_until = null;
+      // Revisao M8 (I-3): ativar na mao zera as cobrancas em atraso (senao a proxima fatura paga
+      // nao reativaria a conta, presa a um id antigo).
+      if (status === "active") {
+        set.grace_until = null;
+        set.overdue_payment_ids = "[]";
+      }
       if (status === "cancelled") set.cancelled_at = iso;
       if (status === "trial" && !conta.trial_ends_at) set.trial_ends_at = new Date(agora.getTime() + 14 * DIA).toISOString();
       const cols = Object.keys(set);
@@ -112,24 +118,50 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
     if (out.erro) return erro(res, out.erro[0], out.erro[1], out.erro[2]);
     // Revisao M7b (Minor 3): forcar `cancelled` cancela tambem a assinatura no Asaas (fora da tx,
     // melhor esforco), senao o Asaas segue cobrando uma conta cancelada. O resultado vai para a
-    // auditoria e para a resposta (a tela avisa quando falha).
+    // auditoria e para a resposta (a tela avisa quando falha). Revisao M8 (menor 6): cancela TODAS
+    // as assinaturas vivas da conta (as locais nao canceladas e as ACTIVE do cliente no Asaas), e
+    // forcar cancelled de novo tenta outra vez (409 so quando nao sobrou nada a cancelar).
     let asaasCancel = "none";
     if (status === "cancelled") {
-      const sub = await assinaturaAtual(db, id);
-      if (sub?.asaas_subscription_id && !clienteAsaas) asaasCancel = "not_configured";
-      else if (sub?.asaas_subscription_id) {
+      const conta = await db.one("SELECT asaas_customer_id FROM accounts WHERE id = ?", [id]);
+      const locais = await db.all("SELECT id, asaas_subscription_id FROM subscriptions WHERE account_id = ? AND asaas_subscription_id IS NOT NULL AND status <> 'cancelled'", [id]);
+      const alvos = new Map(locais.map((l) => [l.asaas_subscription_id, l.id]));
+      let falhou = false;
+      const cli = clienteAsaas ? clienteAsaas() : null;
+      if (cli && conta?.asaas_customer_id && typeof cli.listSubscriptions === "function") {
         try {
-          await clienteAsaas().cancelSubscription(sub.asaas_subscription_id);
-          asaasCancel = "done";
-          const iso = new Date().toISOString();
-          await db.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND status <> 'cancelled'", [iso, iso, sub.id]);
+          const lista = await cli.listSubscriptions({ customer: conta.asaas_customer_id, status: "ACTIVE", limit: 100 });
+          for (const x of lista.data || []) if (x?.id && !x.deleted && !alvos.has(x.id)) alvos.set(String(x.id), null);
         } catch (e) {
-          asaasCancel = "failed";
-          log?.error?.(`[cobranca] cancelar a assinatura ${sub.asaas_subscription_id} da conta ${id} no Asaas falhou: ${/** @type {any} */ (e)?.code || e}`);
+          falhou = true;
+          log?.error?.(`[cobranca] listar as assinaturas da conta ${id} no Asaas falhou: ${/** @type {any} */ (e)?.code || e}`);
         }
       }
+      if (out.repetir && !alvos.size && !falhou) return erro(res, 409, "A conta já está nesse status.", "SAME_STATUS");
+      if (alvos.size && !cli) asaasCancel = "not_configured";
+      else if (alvos.size || falhou) {
+        for (const [asaasId, localId] of alvos) {
+          try {
+            await cli.cancelSubscription(asaasId);
+            if (localId) {
+              const iso = new Date().toISOString();
+              await db.run("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ? AND status <> 'cancelled'", [iso, iso, localId]);
+            }
+          } catch (e) {
+            falhou = true;
+            log?.error?.(`[cobranca] cancelar a assinatura ${asaasId} da conta ${id} no Asaas falhou: ${/** @type {any} */ (e)?.code || e}`);
+          }
+        }
+        asaasCancel = falhou ? "failed" : "done";
+      }
       if (asaasCancel !== "none") {
-        await auditarPlataforma(db, req, { action: "account.asaas_cancel", targetType: "account", targetId: id, reason, meta: { resultado: asaasCancel, assinatura: sub?.asaas_subscription_id || null } }).catch(() => {});
+        await auditarPlataforma(db, req, {
+          action: "account.asaas_cancel",
+          targetType: "account",
+          targetId: id,
+          reason,
+          meta: { resultado: asaasCancel, assinaturas: [...alvos.keys()], repetida: Boolean(out.repetir) },
+        }).catch(() => {});
       }
     }
     return res.json({ ok: true, asaasCancel });

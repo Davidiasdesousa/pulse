@@ -51,7 +51,11 @@ before(async () => {
         const filtrar = (lista) => lista.filter((x) => Object.entries(Object.fromEntries(u.searchParams)).every(([k, v]) => ["limit", "offset"].includes(k) || String(x[k]) === v));
         if (req.method === "GET" && u.pathname === "/v3/customers") return responder(200, { hasMore: false, data: filtrar(criados.customers) });
         if (req.method === "GET" && u.pathname === "/v3/subscriptions") return responder(200, { hasMore: false, data: filtrar(criados.subscriptions) });
-        if (req.method === "PUT" && u.pathname.startsWith("/v3/subscriptions/")) return responder(200, { object: "subscription", id: u.pathname.split("/").pop() });
+        if (req.method === "PUT" && u.pathname.startsWith("/v3/subscriptions/")) {
+          if (comportamento.atrasoPut) return setTimeout(() => responder(200, { object: "subscription", id: u.pathname.split("/").pop() }), comportamento.atrasoPut);
+          if (comportamento.falharAtualizacao) return responder(400, { errors: [{ code: "invalid_action", description: "Nao permitido" }] });
+          return responder(200, { object: "subscription", id: u.pathname.split("/").pop() });
+        }
         if (req.method === "GET" && u.pathname === "/v3/payments") {
           return responder(200, { hasMore: false, totalCount: 1, limit: 1, offset: 0, data: [{ id: `pay_falso_${n}`, invoiceUrl: `https://sandbox.asaas.com/i/fatura_${n}`, dueDate: "2026-12-20", status: "PENDING" }] });
         }
@@ -273,6 +277,35 @@ test("I3 cliente: busca pela referencia (id da conta) antes de criar; rede caida
   assert.deepEqual((await A.db.all("SELECT id FROM subscriptions WHERE account_id = 'acc_i3_5'")).map((x) => x.id), [reserva.id]);
 });
 
+test("menor 5 (revisao M8): na adocao, 4xx ao atualizar o valor nao desfaz a reserva da assinatura viva; marca para conferir e a proxima tentativa resolve", async () => {
+  const { RESERVA_MS } = await import("../server/billing/checkout.mjs");
+  assert.ok(RESERVA_MS >= 5 * 60_000, "reserva maior que o pior caso das chamadas ao Asaas (8 x 15 s)");
+  const ir = await contaNova(6);
+  const velho = new Date(Date.now() - 10 * 60_000).toISOString();
+  await A.db.run("UPDATE accounts SET asaas_customer_id = 'cus_i3_6' WHERE id = 'acc_i3_6'");
+  await A.db.run("INSERT INTO subscriptions (id, account_id, plan_id, status, created_at, updated_at) VALUES ('sub_reserva_m5', 'acc_i3_6', 'essencial', 'pending', ?, ?)", [velho, velho]);
+  criados.subscriptions.push({ object: "subscription", id: "sub_asaas_viva_m5", customer: "cus_i3_6", externalReference: "sub_reserva_m5", value: 99, status: "ACTIVE" });
+  comportamento.falharAtualizacao = true;
+  let r;
+  try {
+    r = await ir({ planId: "profissional" });
+  } finally {
+    comportamento.falharAtualizacao = false;
+  }
+  assert.deepEqual([r.status, r.json.code], [502, "ASAAS_FAILED"]);
+  let sub = await A.db.one("SELECT status, asaas_subscription_id, last_error, cancelled_at FROM subscriptions WHERE id = 'sub_reserva_m5'");
+  assert.equal(sub.status, "pending", "a reserva da assinatura viva nao e desfeita");
+  assert.equal(sub.cancelled_at, null);
+  assert.match(sub.last_error, /conferir/);
+  assert.match(sub.last_error, /sub_asaas_viva_m5/);
+  // Proxima tentativa (passado o prazo da reserva): adota e atualiza o valor.
+  await A.db.run("UPDATE subscriptions SET updated_at = ? WHERE id = 'sub_reserva_m5'", [velho]);
+  r = await ir({ planId: "profissional" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  sub = await A.db.one("SELECT status, asaas_subscription_id, last_error FROM subscriptions WHERE id = 'sub_reserva_m5'");
+  assert.deepEqual([sub.asaas_subscription_id, sub.last_error], ["sub_asaas_viva_m5", null]);
+});
+
 // Revisao M7b, I4: plano publico; upgrade so no pagamento da fatura com o valor novo.
 test("I4 plano nao publico nao se contrata pelo painel", async () => {
   const ir = await contaNova(4);
@@ -320,6 +353,59 @@ test("I4 sobe, desce, paga, sobe: o Premium nunca sai pelo preco do Essencial", 
   }
 });
 
+test("menor 7 (revisao M8): a troca compara o preco com o plano da conta (sob medida), nao com o da assinatura", async () => {
+  const ir = await contaNova(7);
+  const agora = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO plans (id, code, name, price_cents, billing_interval, features_json, limits_json, active, public, sort_order, created_at, updated_at) VALUES ('sob_medida_ck', 'sob_medida_ck', 'Sob medida', 50000, 'month', '[\"site\"]', '{}', 1, 0, 9, ?, ?)",
+    [agora, agora],
+  );
+  await A.db.run("UPDATE plans SET price_cents = 29900 WHERE id = 'agencia'");
+  try {
+    await A.db.run("UPDATE accounts SET plan_id = 'sob_medida_ck' WHERE id = 'acc_i3_7'");
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_m7', 'acc_i3_7', 'profissional', 'active', 'sub_asaas_m7', ?, ?)",
+      [agora, agora],
+    );
+    // Agencia (299) e mais cara que a da assinatura (199), mas mais barata que a da conta (500): desce na hora.
+    const r = await ir({ planId: "agencia" });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.pending, false);
+    assert.equal((await A.db.one("SELECT plan_id FROM accounts WHERE id = 'acc_i3_7'")).plan_id, "agencia");
+  } finally {
+    await A.db.run("UPDATE plans SET price_cents = 0 WHERE id = 'agencia'");
+  }
+});
+
+test("menor 8 (revisao M8): trocas de plano ao mesmo tempo: uma so passa (as outras 409), e o Asaas e o banco ficam no mesmo plano", async () => {
+  const ir = await contaNova(8);
+  const agora = new Date().toISOString();
+  await A.db.run("UPDATE accounts SET plan_id = 'essencial' WHERE id = 'acc_i3_8'");
+  await A.db.run(
+    "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_m8', 'acc_i3_8', 'essencial', 'active', 'sub_asaas_m8', ?, ?)",
+    [agora, agora],
+  );
+  comportamento.atrasoPut = 300;
+  const antes = pedidos.length;
+  let rs;
+  try {
+    rs = await Promise.all(["profissional", "essencial", "profissional", "essencial"].map((planId) => ir({ planId })));
+  } finally {
+    comportamento.atrasoPut = 0;
+  }
+  const ok = rs.filter((r) => r.status === 200);
+  assert.equal(ok.length, 1, rs.map((r) => `${r.status}:${r.json.code || ""}`).join(","));
+  assert.ok(rs.filter((r) => r.status !== 200).every((r) => r.json.code === "CHECKOUT_IN_PROGRESS" || r.json.code === "SAME_PLAN"));
+  const puts = pedidos.slice(antes).filter((p) => p.method === "PUT");
+  assert.equal(puts.length, 1, "uma chamada so ao Asaas");
+  const sub = await A.db.one("SELECT pending_plan_id, change_reserved_at FROM subscriptions WHERE id = 'sub_m8'");
+  assert.equal(sub.pending_plan_id, "profissional");
+  assert.equal(puts[0].body.value, 199);
+  assert.equal(sub.change_reserved_at, null, "a reserva da troca e solta no fim");
+  // Depois da primeira, a seguinte passa.
+  assert.equal((await ir({ planId: "essencial" })).status, 200);
+});
+
 test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); falha do Asaas vira aviso e auditoria (Minor 3)", async () => {
   const dono = await A.superadmin("dono-cancel@checkout.com", "owner");
   const sub = await A.db.one("SELECT asaas_subscription_id FROM subscriptions WHERE account_id = 'acc_i3_1'");
@@ -336,6 +422,20 @@ test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); fa
   assert.equal((await A.db.one("SELECT status FROM accounts WHERE id = 'acc_i3_2'")).status, "cancelled");
   const aud = await A.db.one("SELECT meta_json FROM platform_audit WHERE action = 'account.asaas_cancel' AND target_id = 'acc_i3_2'");
   assert.match(aud.meta_json, /failed/);
+  // Revisao M8 (menor 6): forcar cancelled de novo, com o cancelamento no Asaas pendente, tenta de
+  // novo (nao 409) e cancela todas as assinaturas vivas da conta, inclusive a que so existe no Asaas.
+  criados.subscriptions.push({ object: "subscription", id: "sub_asaas_so_la", customer: "cus_i3_2", externalReference: "outra", value: 99, status: "ACTIVE" });
+  const subLocal = (await A.db.one("SELECT asaas_subscription_id FROM subscriptions WHERE account_id = 'acc_i3_2' AND asaas_subscription_id IS NOT NULL")).asaas_subscription_id;
+  const antes3 = pedidos.length;
+  const r3 = await A.http("POST", "/api/platform/accounts/acc_i3_2/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "tentar de novo" } });
+  assert.deepEqual([r3.status, r3.json.asaasCancel], [200, "done"], JSON.stringify(r3.json));
+  const apagadas = pedidos.slice(antes3).filter((p) => p.method === "DELETE").map((p) => p.path.split("/").pop()).sort();
+  assert.deepEqual(apagadas, [subLocal, "sub_asaas_so_la"].sort());
+  assert.equal((await A.db.one("SELECT COUNT(*) AS n FROM subscriptions WHERE account_id = 'acc_i3_2' AND status <> 'cancelled'")).n, 0);
+  // Nada mais a cancelar: agora sim 409.
+  for (const x of criados.subscriptions) if (x.customer === "cus_i3_2") x.status = "INACTIVE";
+  const r4 = await A.http("POST", "/api/platform/accounts/acc_i3_2/billing-status", { cookie: dono.cookie, body: { status: "cancelled", reason: "de novo" } });
+  assert.deepEqual([r4.status, r4.json.code], [409, "SAME_STATUS"]);
 });
 
 test("primeiro vencimento: fim do teste se ainda vale; senao hoje (Brasilia)", () => {
