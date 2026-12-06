@@ -247,6 +247,9 @@ test("revisão do M5a, I-1: a guarda da mídia do WhatsApp não apaga enquanto o
   assert.equal(await real.exists(key), true);
   const nova = await db.all("SELECT start_after FROM pgboss.job WHERE name = 'storage.del' AND data->>'key' = ? AND state = 'created'", [key]);
   assert.equal(nova.length, 1, "a guarda foi reagendada");
+  // Revisão da M5b (M-7): `_` no nome não é curinga (wa_PENDENTE_.jpg não é wa_PENDENTE1.jpg).
+  await real.put("clinics/cli_a/whatsapp/wa_PENDENTE_.jpg", Buffer.from("jpg"));
+  assert.deepEqual(await handler({ key: "clinics/cli_a/whatsapp/wa_PENDENTE_.jpg", seSemUso: true }), { apagado: true });
   // Outra clínica com o mesmo nome de arquivo não segura a chave desta.
   assert.deepEqual(await handler({ key: "clinics/cli_b/whatsapp/wa_PENDENTE1.jpg", seSemUso: true }), { apagado: true });
   // O job saiu da fila sem gravar (ex.: foi para a fila de falhas): a guarda seguinte apaga.

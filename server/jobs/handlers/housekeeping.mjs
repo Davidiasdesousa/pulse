@@ -19,7 +19,7 @@ export const MOTIVO_ENVIO_PRESO = "Não enviada (ficou parada na fila). Tente de
  * @param {{ db: import("../../data/types.mjs").Db, log?: any }} deps
  * @param {{ agora?: () => number }} [opts]
  */
-export function createHousekeepingHandler({ db, log = console }, { agora = Date.now } = {}) {
+export function createHousekeepingHandler({ db, wa = null, log = console }, { agora = Date.now } = {}) {
   return async () => {
     const t = agora();
     const apagadas = {
@@ -35,6 +35,8 @@ export function createHousekeepingHandler({ db, log = console }, { agora = Date.
         )
       ).changes,
     };
+    // Revisao da M5b (I-1): connect do WhatsApp gerenciado interrompido (processo caiu no meio).
+    if (wa?.limparConnectsInterrompidos) apagadas.connects_interrompidos = await wa.limparConnectsInterrompidos();
     log.log?.(`[housekeeping] ${Object.entries(apagadas).map(([k, n]) => `${k}=${n}`).join(" ")}`);
     return apagadas;
   };

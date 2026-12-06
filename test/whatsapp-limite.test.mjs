@@ -198,3 +198,87 @@ test("integração: com o assertLimit real, a segunda clínica da conta passa do
   const n = await banco.db.one("SELECT COUNT(*) AS n FROM wa_connections w WHERE clinic_id IN ('cli_lim_i', 'cli_lim_j') AND config_enc <> ''");
   assert.equal(Number(n.n), 1);
 });
+
+// ---------------------------------------------------------------- revisão da M5b, I-1
+const reqCom = (token) => ({ query: { token }, headers: {} });
+const tokenNaEvolution = (id) => new URL(evo.instancias.get(`pulso_${id}`).webhook).searchParams.get("token");
+const confere = async (svc, id, token) => (await svc.checkWebhookAuth(id, reqCom(token))).ok;
+
+test("revisão da M5b, I-1: setWebhook que falha no reconnect mantém o token de antes valendo (sem prazo)", async () => {
+  const now = new Date().toISOString();
+  await inserirClinica(banco.db, { id: "cli_tok_a", name: "Tok A", now });
+  await conectar("cli_tok_a", null);
+  const t0 = tokenNaEvolution("cli_tok_a");
+  assert.equal(await confere(wa, "cli_tok_a", t0), true);
+  evo.ctl.falharSetWebhook = true;
+  try {
+    await assert.rejects(conectar("cli_tok_a", null), (e) => e.status === 502);
+  } finally {
+    evo.ctl.falharSetWebhook = false;
+  }
+  assert.equal(tokenNaEvolution("cli_tok_a"), t0, "a Evolution ficou com o token de antes");
+  const c = await conexao("cli_tok_a");
+  assert.equal(c.managed_token_prev_until, null, "o anterior vale até o novo confirmar");
+  assert.equal(await confere(wa, "cli_tok_a", t0), true, "eventos com o token de antes continuam entrando");
+  assert.equal(c.provider, "evolution_managed", "continua no gerenciado");
+  assert.notEqual(c.config_enc, "", "a clínica já estava no gerenciado: a marca fica");
+  // Muito depois (o prazo de 5 min não existe enquanto não confirmar).
+  await banco.db.run("UPDATE wa_connections SET managed_state_at = '2000-01-01T00:00:00.000Z' WHERE clinic_id = 'cli_tok_a'");
+  assert.equal(await confere(wa, "cli_tok_a", t0), true);
+  // Reconnect que dá certo: o token de antes (o que a Evolution tinha) ganha os 5 min, pelo relógio do banco.
+  await conectar("cli_tok_a", null);
+  const t2 = tokenNaEvolution("cli_tok_a");
+  assert.notEqual(t2, t0);
+  assert.equal(await confere(wa, "cli_tok_a", t2), true);
+  assert.equal(await confere(wa, "cli_tok_a", t0), true, "ainda na janela de 5 min");
+  const c2 = await banco.db.one(`SELECT managed_token_prev_until - (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS falta FROM wa_connections WHERE clinic_id = 'cli_tok_a'`);
+  assert.ok(Number(c2.falta) > 4 * 60_000 && Number(c2.falta) <= 5 * 60_000, String(c2.falta));
+  await banco.db.run("UPDATE wa_connections SET managed_token_prev_until = (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint - 1 WHERE clinic_id = 'cli_tok_a'");
+  assert.equal(await confere(wa, "cli_tok_a", t0), false, "depois da janela, não");
+});
+
+test("revisão da M5b, I-1: queda entre a tx e a Evolution não derruba o token de antes nem deixa marca órfã", async () => {
+  const now = new Date().toISOString();
+  await inserirClinica(banco.db, { id: "cli_tok_b", name: "Tok B", now });
+  await inserirClinica(banco.db, { id: "cli_tok_c", name: "Tok C", now });
+  // Processo que "cai" depois da tx: a chamada à Evolution nunca volta.
+  const travada = createWhatsAppService(banco.db, {
+    dataDir: tmpDir,
+    log: { error: () => {} },
+    storage: createLocalStorage({ dir: path.join(tmpDir, "storage") }),
+    evolution: createEvolutionClient({ baseUrl: evo.url, apiKey: evo.apiKey, fetchImpl: () => new Promise(() => {}) }),
+    env: {},
+    limite: limiteFalso,
+  });
+  const esperarConcessao = async (id) => {
+    for (let i = 0; i < 100 && !(await conexao(id))?.managed_connect_until; i++) await new Promise((ok) => setTimeout(ok, 20));
+  };
+  // Clínica já conectada (token t0 na Evolution) que cai no reconnect.
+  await conectar("cli_tok_b", null);
+  const t0 = tokenNaEvolution("cli_tok_b");
+  void travada.connectManaged("cli_tok_b", { webhookBase: "http://127.0.0.1:1" }).catch(() => {});
+  await esperarConcessao("cli_tok_b");
+  assert.equal(await confere(wa, "cli_tok_b", t0), true, "o token que a Evolution tem continua valendo");
+  // Primeiro connect de outra clínica que cai: a marca não pode ficar ocupando número.
+  void travada.connectManaged("cli_tok_c", { webhookBase: "http://127.0.0.1:1" }).catch(() => {});
+  await esperarConcessao("cli_tok_c");
+  assert.notEqual((await conexao("cli_tok_c")).config_enc, "");
+  // A concessão vence (90 s) e a limpeza de hora em hora arruma.
+  await banco.db.run("UPDATE wa_connections SET managed_connect_until = 1 WHERE clinic_id IN ('cli_tok_b', 'cli_tok_c')");
+  // (a limpeza de hora em hora chama isto; ver test/housekeeping.test.mjs)
+  assert.equal(await wa.limparConnectsInterrompidos(), 2);
+  const c = await conexao("cli_tok_c");
+  assert.equal(c.config_enc, "", "sem marca órfã");
+  assert.equal(c.managed_connect_until, null);
+  assert.notEqual(c.provider, "evolution_managed");
+  const b = await conexao("cli_tok_b");
+  assert.equal(b.provider, "evolution_managed");
+  assert.notEqual(b.config_enc, "");
+  assert.equal(await confere(wa, "cli_tok_b", t0), true);
+  // O próximo connect da clínica que caiu funciona e confirma.
+  assert.equal((await conectar("cli_tok_b", null)).status, "qr");
+});
+
+test("revisão da M5b, M-5: salvar config do gerenciado é recusado (só pelo Conectar)", async () => {
+  await assert.rejects(wa.saveConfig("cli_lim_f", "evolution_managed", {}), (e) => e.status === 400 && e.code === "USE_CONNECT");
+});

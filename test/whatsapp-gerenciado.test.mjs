@@ -500,3 +500,100 @@ test("revisão do M5a, menor 8: reentrega de mídia já gravada não sobe de nov
   await svc.prepararMidiaEvolution(CLI, { ...m, waId: "3EB0NOVAIMG0001" });
   assert.deepEqual(puts, [`clinics/${CLI}/whatsapp/wa_3EB0NOVAIMG0001.jpg`]);
 });
+
+test("revisão da M5b, M-3: a janela do eco conta da tentativa de envio, não da criação", async () => {
+  const contato = await conversaAberta();
+  const velha = new Date(Date.now() - 30 * 60_000).toISOString();
+  // Ficou 30 min na fila e saiu agora (o envio estourou o prazo).
+  await app.db.run(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at, send_attempt_at) VALUES ('wam_m3_fila', ?, ?, 'out', 'Equipe', 'Saiu tarde', '{}', 'uncertain', ?, ?)",
+    [CLI, contato, velha, new Date().toISOString()],
+  );
+  // Sem tentativa registrada e criada há 30 min: fora da janela.
+  await app.db.run(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES ('wam_m3_velha', ?, ?, 'out', 'Equipe', 'Muito antiga', '{}', 'failed', ?)",
+    [CLI, contato, velha],
+  );
+  await postarFixture(ecoDe("Saiu tarde", "3EB0M3TARDE01"));
+  await postarFixture(ecoDe("Muito antiga", "3EB0M3VELHA01"));
+  await drenar();
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m3_fila'")).wa_id, "3EB0M3TARDE01");
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m3_velha'")).wa_id, null);
+  assert.equal((await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0M3VELHA01'")).author, "Celular");
+  // O worker grava a tentativa antes de chamar a Evolution.
+  const m = await msgNaFila(contato, "Com tentativa");
+  await app.wa.processarEnvio(CLI, m.id);
+  assert.ok((await app.db.one("SELECT send_attempt_at FROM wa_messages WHERE id = ?", [m.id])).send_attempt_at);
+});
+
+test("revisão da M5b, M-1: o eco casa a saída mais provável (incerta antes de não enviada) e nunca a que falhou desconectada", async () => {
+  const contato = await conversaAberta();
+  const t = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const ins = (id, status, error, quando) =>
+    app.db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, error, created_at) VALUES (?, ?, ?, 'out', 'Equipe', 'Mesmo texto M1', '{}', ?, ?, ?)", [
+      id, CLI, contato, status, error, quando,
+    ]);
+  await ins("wam_m1_desc", "failed", "Não enviada: WhatsApp desconectado. Leia o QR em Conexões.", t(3));
+  await ins("wam_m1_falha", "failed", "Não foi possível enviar.", t(2));
+  await ins("wam_m1_incerta", "uncertain", "Pode ter sido enviada.", t(1));
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0001"));
+  await drenar();
+  const st = Object.fromEntries((await app.db.all("SELECT id, wa_id FROM wa_messages WHERE id LIKE 'wam_m1_%'")).map((x) => [x.id, x.wa_id]));
+  assert.deepEqual(st, { wam_m1_desc: null, wam_m1_falha: null, wam_m1_incerta: "3EB0M1ECO0001" });
+  // Segundo eco do mesmo texto: sobra a que falhou (chegou à Evolution); a desconectada nunca.
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0002"));
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0003"));
+  await drenar();
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m1_falha'")).wa_id, "3EB0M1ECO0002");
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m1_desc'")).wa_id, null);
+  assert.equal((await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0M1ECO0003'")).author, "Celular");
+});
+
+test("revisão da M5b, M-2: eco que confirma antes da resposta do sendText dispara o onEnviada uma vez só", async () => {
+  const contato = await conversaAberta();
+  const enviadas = [];
+  app.wa.setHooks({ onEnviada: (p) => enviadas.push(p.messageId) });
+  const m = await msgNaFila(contato, "Eco antes da resposta");
+  evo.ctl.atrasoEnvioMs = 800;
+  let envio;
+  try {
+    envio = app.wa.processarEnvio(CLI, m.id);
+    // A Evolution já mandou (o eco chega) mas ainda não respondeu ao sendText.
+    for (let i = 0; i < 50 && !(await app.db.one("SELECT send_attempt_at FROM wa_messages WHERE id = ?", [m.id])).send_attempt_at; i++) await new Promise((ok) => setTimeout(ok, 20));
+    await postarFixture(ecoDe("Eco antes da resposta", "3EB0M2ECO0001"));
+    await drenar();
+    assert.deepEqual(enviadas.filter((id) => id === m.id), [m.id], "o eco confirmou e disparou");
+    await envio;
+  } finally {
+    evo.ctl.atrasoEnvioMs = 0;
+  }
+  assert.deepEqual(enviadas.filter((id) => id === m.id), [m.id], "a resposta do sendText não dispara de novo");
+  const linha = await app.db.one("SELECT status, wa_id FROM wa_messages WHERE id = ?", [m.id]);
+  assert.deepEqual({ ...linha }, { status: "sent", wa_id: "3EB0M2ECO0001" });
+  // Incerta confirmada pelo eco também dispara.
+  const inc = await app.db.one(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES ('wam_m2_inc', ?, ?, 'out', 'Equipe', 'Incerta M2', '{}', 'uncertain', ?) RETURNING id",
+    [CLI, contato, new Date().toISOString()],
+  );
+  await postarFixture(ecoDe("Incerta M2", "3EB0M2ECO0002"));
+  await drenar();
+  assert.ok(enviadas.includes(inc.id));
+});
+
+test("revisão da M5b, M-4: instância reconectando volta para a fila; só fechada falha na hora", async () => {
+  const contato = await conversaAberta();
+  await app.db.run("UPDATE wa_connections SET managed_state = 'connecting' WHERE clinic_id = ?", [CLI]);
+  const antes = evo.chamadas.length;
+  const m = await msgNaFila(contato, "Durante a reconexão");
+  await assert.rejects(app.wa.processarEnvio(CLI, m.id, { ultima: false }), (e) => e.code === "WA_MANAGED_CONNECTING");
+  assert.equal((await app.db.one("SELECT status FROM wa_messages WHERE id = ?", [m.id])).status, "queued");
+  // A instância voltou: a próxima tentativa envia.
+  await app.db.run("UPDATE wa_connections SET managed_state = 'open' WHERE clinic_id = ?", [CLI]);
+  assert.equal((await app.wa.processarEnvio(CLI, m.id, { ultima: false })).enviada, true);
+  // Reconectando até a última tentativa: aí sim "não enviada".
+  await app.db.run("UPDATE wa_connections SET managed_state = 'connecting' WHERE clinic_id = ?", [CLI]);
+  const m2 = await msgNaFila(contato, "Não voltou");
+  assert.equal((await app.wa.processarEnvio(CLI, m2.id, { ultima: true })).falhou, true);
+  assert.equal(evo.chamadas.slice(antes).filter((c) => c.path.startsWith("/message/") && c.body?.text === "Não voltou").length, 0);
+  await app.db.run("UPDATE wa_connections SET managed_state = 'open' WHERE clinic_id = ?", [CLI]);
+});

@@ -8,6 +8,7 @@
 //                                                    deixa a instancia e grava o QR em PNG (para
 //                                                    o checklist com celular do runbook)
 //   node scripts/evolution-smoke.mjs --apagar pulso_teste   apaga a instancia mantida
+//   Nomes aceitos: pulso_smoke_* e pulso_teste*; outro (instancia de clinica) so com --forcar.
 //
 // Ambiente: PULSO_EVOLUTION_URL (padrao http://127.0.0.1:8095), PULSO_EVOLUTION_API_KEY (padrao
 // pulso-evolution-dev), EVOLUTION_SMOKE_HOOK_PORT (porta do receptor de webhook no host; padrao
@@ -36,6 +37,16 @@ const PORTA_HOOK = Number(process.env.EVOLUTION_SMOKE_HOOK_PORT || 8096);
 const NOME_PEDIDO = opt("--nome");
 const NOME = NOME_PEDIDO || `pulso_smoke_${randomBytes(3).toString("hex")}`;
 const ESCUTAR_S = Number(opt("--escutar") || 0);
+const FORCAR = args.includes("--forcar");
+// Revisao da M5b (M-9): o smoke so mexe em instancia de teste. `pulso_<clinicId>` de clinica real
+// (reaproveitar com --nome ou apagar com --apagar) so com --forcar.
+const NOME_DE_TESTE = /^pulso_(smoke_|teste)[\w-]*$/;
+function conferirNome(nome, acao) {
+  if (NOME_DE_TESTE.test(nome) || FORCAR) return true;
+  console.error(`FALHOU  ${acao} ${nome}: so nomes pulso_smoke_* ou pulso_teste* (instancia de clinica real exige --forcar)`);
+  process.exitCode = 2;
+  return false;
+}
 
 const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let falhas = 0;
@@ -99,9 +110,13 @@ const evo = createEvolutionClient({ baseUrl: BASE, apiKey: CHAVE });
 // nenhum: no Windows ele derruba o libuv (handles ainda fechando); o processo termina sozinho.
 const APAGAR = opt("--apagar");
 if (APAGAR) {
-  await evo.logout(APAGAR).catch(() => {});
-  await evo.remove(APAGAR);
-  console.log(`ok      instancia ${APAGAR} apagada`);
+  if (conferirNome(APAGAR, "--apagar")) {
+    await evo.logout(APAGAR).catch(() => {});
+    await evo.remove(APAGAR);
+    console.log(`ok      instancia ${APAGAR} apagada`);
+  }
+} else if (NOME_PEDIDO && !conferirNome(NOME_PEDIDO, "--nome")) {
+  // nada: nome recusado
 } else {
 const hook = await receptor();
 const urlHook = `http://host.docker.internal:${PORTA_HOOK}/api/public/whatsapp/smoke/webhook?token=pevo_smoke`;

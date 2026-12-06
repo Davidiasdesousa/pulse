@@ -158,8 +158,9 @@ services:
       LOG_LEVEL: ERROR,WARN,INFO
       LOG_BAILEYS: error
       TELEMETRY_ENABLED: "false"
+    # So no loopback do host (revisao da M5b, M-8): a Evolution nunca fica exposta na rede.
     ports:
-      - "${PULSO_EVOLUTION_PORT:-8095}:8080"
+      - "127.0.0.1:${PULSO_EVOLUTION_PORT:-8095}:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
