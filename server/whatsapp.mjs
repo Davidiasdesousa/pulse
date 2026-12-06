@@ -415,7 +415,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * `wa.inbound` espera a distribuicao e a IA (que so enfileira `ai.reply`) terminarem; quem
    * responde HTTP na hora (Baileys no processo) nao espera.
    */
-  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }, { esperarGanchos = false } = {}) {
+  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }, { esperarGanchos = false, refazerGanchos = false } = {}) {
     const body = String(text || "").trim().slice(0, 8000);
     if (!digitsOnly(phone) || !body) return null;
     // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
@@ -426,7 +426,19 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       const message = await insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received" }, tx);
       return { contact, message, isNew };
     });
-    if (!gravado) return { duplicate: true };
+    if (!gravado) {
+      // Retentativa do job `wa.inbound` (o worker caiu ou falhou depois de gravar): a mensagem ja
+      // esta no banco, mas a distribuicao e a IA podem nao ter rodado. Dispara de novo (a IA so
+      // agenda; o ticket descarta a resposta repetida). Reentrega do provedor continua ignorada.
+      if (refazerGanchos && waId) {
+        const ja = await db.one("SELECT id, contact_id FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId]);
+        if (ja) {
+          const ganchos = fireHook("onInbound", { clinicId, contactId: ja.contact_id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew: false });
+          if (esperarGanchos) await ganchos;
+        }
+      }
+      return { duplicate: true };
+    }
     const { contact, message, isNew } = gravado;
     // Fora da tx. Sem esperarGanchos, sem aguardar: regras automaticas mandam mensagem pelo WhatsApp.
     const ganchos = fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
@@ -845,10 +857,10 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * Grava as mensagens ja normalizadas (ver parseWebhookMessages), na ordem. Usado pelo worker da
    * fila `wa.inbound` (M3-T4). Devolve quantas entraram (repetidas nao contam).
    */
-  async function processInbound(clinicId, messages = [], { esperarGanchos = true } = {}) {
+  async function processInbound(clinicId, messages = [], { esperarGanchos = true, refazerGanchos = false } = {}) {
     let count = 0;
     for (const m of messages) {
-      const r = await handleInbound(clinicId, m, { esperarGanchos });
+      const r = await handleInbound(clinicId, m, { esperarGanchos, refazerGanchos });
       if (r && !r.duplicate) count += 1;
     }
     return count;

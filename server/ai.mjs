@@ -863,7 +863,9 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
     if (!mediaOnly) {
       const rule = await pickRule(clinicId, contact, text, isNew);
       if (rule) {
-        if (rule.text) await sendAuto(clinicId, contactId, rule.text, { rule: rule.kind });
+        // O envio vai para a fila (job `ai.reply` do tipo regra): um provedor lento ou fora do ar
+        // nao segura a entrada `wa.inbound` das outras conversas e clinicas.
+        if (rule.text) await enfileirarOuEscalar(contactId, { kind: "rule", clinicId, contactId, text: rule.text, rule: rule.kind });
         // Boas-vindas deixa a IA continuar; palavra-chave e fora do horario encerram.
         if (rule.kind !== "boas-vindas") return;
       }
@@ -874,7 +876,23 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
     const ticket = await novoTicket(contactId);
     if (ticket == null) return;
     const debounceSec = Math.max(0, Number(s.debounceSec) || 0);
-    await fila.enqueue(QUEUES.AI_REPLY, { clinicId, contactId, ticket }, debounceSec > 0 ? { startAfter: debounceSec } : {});
+    await enfileirarOuEscalar(contactId, { clinicId, contactId, ticket }, debounceSec > 0 ? { startAfter: debounceSec } : {});
+  }
+
+  /** Conversa que a IA nao vai conseguir atender vai para a equipe, com o motivo. */
+  async function escalar(contactId, motivo) {
+    await db.run("UPDATE wa_contacts SET needs_human = 1, ai_error = ? WHERE id = ?", [String(motivo || "A IA não respondeu.").slice(0, 300), contactId]);
+  }
+
+  /** Enfileira `ai.reply`; se a fila falhar, a conversa nao fica sem ninguem: vai para a equipe. */
+  async function enfileirarOuEscalar(contactId, data, opts = {}) {
+    try {
+      await fila.enqueue(QUEUES.AI_REPLY, data, opts);
+    } catch (err) {
+      log.error?.("[ia] falha ao agendar a resposta:", err?.message || err);
+      await escalar(contactId, "A resposta automática não pôde ser agendada.");
+      throw err;
+    }
   }
 
   /** Incrementa e devolve wa_contacts.ai_ticket (atomico no banco). */
@@ -883,14 +901,25 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
     return row ? Number(row.ai_ticket) : null;
   }
 
-  /** Handler de `ai.reply`: responde so se nenhuma mensagem mais nova (ou humano) mudou o ticket. */
-  async function processReplyJob({ clinicId, contactId, ticket }) {
+  /**
+   * Handler de `ai.reply`. Tipo `rule`: manda a mensagem automatica (boas-vindas, palavra-chave,
+   * fora do horario) que o onInbound escolheu. Senao: responde so se nenhuma mensagem mais nova
+   * (ou humano) mudou o ticket. Erro de banco ao ler o ticket relanca (fica no job); falha da
+   * resposta manda a conversa para a equipe.
+   */
+  async function processReplyJob({ kind = "reply", clinicId, contactId, ticket, text, rule }) {
+    if (kind === "rule") {
+      const msg = await sendAuto(clinicId, contactId, text, { rule });
+      return { regra: rule, enviada: Boolean(msg) };
+    }
     const atual = await db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
     if (!atual || Number(atual.ai_ticket) !== Number(ticket)) return { descartado: true };
     try {
       await replyWithAi(clinicId, contactId);
     } catch (err) {
       log.error?.("[ia] falha na resposta:", err?.message || err);
+      await escalar(contactId, `A IA falhou: ${err?.message || err}`).catch(() => {});
+      return { falhou: true };
     }
     return { respondido: true };
   }

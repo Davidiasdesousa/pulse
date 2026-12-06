@@ -756,7 +756,17 @@ export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
       }
       const messages = parseWebhookMessages(req.body || {});
       // Evento sem mensagem de paciente (status, presenca, grupo): nem entra na fila.
-      if (messages.length) await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, messages });
+      // Um job por contato, no grupo do contato: a ordem vale por conversa e uma conversa lenta
+      // nao segura as outras. O grupo usa os 8 ultimos digitos, como a busca do contato.
+      const porContato = new Map();
+      for (const m of messages) {
+        const fone = String(m.phone || "").replace(/\D/g, "").slice(-8);
+        if (!porContato.has(fone)) porContato.set(fone, []);
+        porContato.get(fone).push(m);
+      }
+      for (const [fone, lista] of porContato) {
+        await jobs.enqueue(QUEUES.WA_INBOUND, { clinicId, messages: lista }, { group: { id: `${clinicId}:${fone}` } });
+      }
       return res.json({ ok: true, queued: messages.length });
     } catch (err) {
       return res.status(500).json({ error: "Erro ao processar webhook." });

@@ -98,10 +98,28 @@ test("atendente responde dentro do debounce: a IA agendada não responde", async
 test("fora do horário: um aviso por hora, guardado no banco", async () => {
   await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 0, away: { enabled: true, days: [], text: "Estamos fechados." } });
   const r = await app.wa.handleInbound(clinicId, { phone: "5511955550003", name: "Caio", text: "Oi", waId: "away-1" }, ESPERA);
+  // O aviso sai por um job ai.reply do tipo regra (o wa.inbound não envia nada ao provedor).
+  await app.jobs.drain({ queues: [QUEUES.AI_REPLY], timeoutMs: 15_000 });
   const avisos = async () =>
     (await app.db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ? AND body = 'Estamos fechados.'", [r.contactId])).n;
   assert.equal(await avisos(), 1);
   assert.ok((await app.db.one("SELECT last_away_at FROM wa_contacts WHERE id = ?", [r.contactId])).last_away_at);
   await app.wa.handleInbound(clinicId, { phone: "5511955550003", name: "Caio", text: "alguém?", waId: "away-2" }, ESPERA);
+  await app.jobs.drain({ queues: [QUEUES.AI_REPLY], timeoutMs: 15_000 });
   assert.equal(await avisos(), 1, "o segundo aviso só depois de uma hora");
+});
+
+test("retentativa do wa.inbound refaz os ganchos da mensagem já gravada; reentrega comum não", async () => {
+  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 30, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
+  const msg = { phone: "5511955550009", name: "Lia", text: "Oi", waId: "retry-1" };
+  const r = await app.wa.processInbound(clinicId, [msg], ESPERA);
+  assert.equal(r, 1);
+  const contato = await app.db.one("SELECT id, ai_ticket FROM wa_contacts WHERE phone LIKE ?", ["%55550009"]);
+  const ticket = Number(contato.ai_ticket);
+  assert.equal(await app.wa.processInbound(clinicId, [msg], ESPERA), 0, "reentrega do provedor: ignorada");
+  assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [contato.id])).ai_ticket), ticket);
+  assert.equal(await app.wa.processInbound(clinicId, [msg], { ...ESPERA, refazerGanchos: true }), 0, "não grava de novo");
+  assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [contato.id])).ai_ticket), ticket + 1, "a IA foi chamada de novo");
+  assert.equal(Number((await app.db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ? AND direction = 'in'", [contato.id])).n), 1);
+  await app.ai.salvarSettings(clinicId, { autoReply: false });
 });
