@@ -27,6 +27,11 @@
 //   menor 4  chave do storage que nao passa no `assertKey` e pulada com log;
 //   menor 5  e-mails apagados pela conta (`email_outbox.account_id`); sem conta, so os de
 //        verificacao e de senha dos usuarios apagados.
+//
+// Revisao M11 (filas):
+//   menor 4  na tx do passo 5 saem do `pgboss.job` os jobs com `data->>'clinicId'` das clinicas
+//        apagadas, em todas as filas (inclusive `*.dead` e os concluidos): o payload do
+//        `wa.inbound`, `webhook.deliver`, `ai.reply` e `wa.send` tem telefone, nome e texto.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { diasAtePurge } from "../billing/crons.mjs";
 import { QUEUES } from "../jobs/boss.mjs";
@@ -290,8 +295,12 @@ export async function purgarConta(db, deps, data) {
     const c = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [conta.id]);
     if (!c || c.purged_at) return { jaApagada: true };
     const usuarios = await usuariosSoDaConta(tx, c, ids);
-    const n = { clinicas: 0, usuarios: 0, auditLog: 0, emails: 0 };
+    const n = { clinicas: 0, usuarios: 0, auditLog: 0, emails: 0, jobs: 0 };
     if (ids.length) {
+      // Revisao M11 (filas, menor 4): jobs das clinicas (o worker que ainda segura um deles so
+      // nao consegue concluir; a clinica ja nao existe).
+      const temFila = await tx.one("SELECT to_regclass('pgboss.job') IS NOT NULL AS ok");
+      if (temFila?.ok) n.jobs = (await tx.run(`DELETE FROM pgboss.job WHERE data->>'clinicId' IN (${marcas(ids.length)})`, ids)).changes;
       n.auditLog = (await tx.run(`DELETE FROM audit_log WHERE clinic_id IN (${marcas(ids.length)})`, ids)).changes;
       n.clinicas = (await tx.run(`DELETE FROM clinics WHERE id IN (${marcas(ids.length)}) AND account_id = ?`, [...ids, c.id])).changes;
     }
