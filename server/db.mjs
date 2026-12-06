@@ -133,12 +133,18 @@ export function normalizePhoneDigits(phone) {
  * comportamento antigo para quem ja usa. Usuarios novos so enxergam clinicas vinculadas.
  */
 export async function backfillClinicMembers(db) {
+  // Revisao M11 (dados menor 1): no SaaS nao ha banco antigo do Pulso; o backfill faria do
+  // superadmin (criado sem vinculo) dono das clinicas de exemplo. (Sem importar contas.mjs, que
+  // importa este arquivo.)
+  if (process.env.PULSO_SAAS === "1") return 0;
   // So no banco antigo, quando a tabela de vinculos ainda esta vazia. Depois disso, quem
   // fica sem vinculo foi tirado da clinica de proposito e nao pode voltar sozinho.
   if (await db.one("SELECT 1 FROM clinic_members LIMIT 1", [])) return 0;
+  // Admin da plataforma nunca vira membro de clinica por aqui.
   const orphans = await db.all(`
       SELECT u.id, u.role FROM users u
       WHERE u.active = 1 AND NOT EXISTS (SELECT 1 FROM clinic_members m WHERE m.user_id = u.id)
+        AND NOT EXISTS (SELECT 1 FROM platform_admins p WHERE p.user_id = u.id)
     `, []);
   if (!orphans.length) return 0;
   const clinics = await db.all("SELECT id FROM clinics", []);
