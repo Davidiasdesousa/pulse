@@ -76,6 +76,11 @@ for (const c of clinics) {
     "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?) ON CONFLICT DO NOTHING",
     [userId, c.id, now],
   );
+  // M6-T1: como no /setup, a conta sem dono dessa clinica (ex.: a de exemplo) passa a ser dele.
+  await db.run(
+    "UPDATE accounts SET owner_user_id = ?, updated_at = ? WHERE owner_user_id IS NULL AND id = (SELECT account_id FROM clinics WHERE id = ?)",
+    [userId, now, c.id],
+  );
 }
 
 console.log(`${existing ? "Atualizado" : "Criado"}: ${email} (dono de ${clinics.length} clinica(s)).`);
