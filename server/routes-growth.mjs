@@ -11,6 +11,7 @@ import {
   getMembershipRole,
 } from "./auth.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { lockResource } from "./data/locks.mjs";
 import {
   hashSecret,
   makeId,
@@ -137,6 +138,9 @@ function slugify(value) {
 }
 
 async function ensureUniqueSlug(db, desiredSlug, excludeClinicId = null) {
+  // Uma trava so para todo slug de clinica (D20): a busca do sufixo livre e a gravacao ficam
+  // serializadas entre transacoes. Criar clinica e raro; sem tx (ou no SQLite) e no-op.
+  await lockResource(db, "clinic-slug", "*");
   let candidate = slugify(desiredSlug);
   if (candidate.length < 3) {
     candidate = `${candidate}-clinica`;
@@ -150,6 +154,68 @@ async function ensureUniqueSlug(db, desiredSlug, excludeClinicId = null) {
     suffix += 1;
     candidate = `${slugify(desiredSlug).slice(0, 42)}-${suffix}`;
   }
+}
+
+/**
+ * Insere uma clinica nova (Modo Agencia, primeiro acesso e cadastro aberto) com os padroes do
+ * site. Chame dentro de db.tx: o slug unico sai sob a trava `clinic-slug` (D20).
+ * @param {import("./data/db.mjs").Db} tx
+ * @param {{id: string, accountId: string, body: Record<string, any>, nowIso: string}} p
+ * @returns {Promise<string>} slug gravado
+ */
+export async function inserirClinicaNova(tx, { id, accountId, body, nowIso }) {
+  const name = String(body.name || "").trim().slice(0, 140);
+  const specialty = String(body.specialty || "Clínica Médica & Especialidades").trim().slice(0, 160);
+  const palette = String(body.palette || "azul").trim().toLowerCase();
+  const preset = PALETTE_PRESETS.find((p) => p.key === palette) || PALETTE_PRESETS[0];
+  const primaryColor =
+    body.primaryColor && /^#[0-9a-fA-F]{6}$/.test(String(body.primaryColor))
+      ? String(body.primaryColor)
+      : preset.primaryColor;
+
+  const pixKey = String(body.pixKey || "").trim();
+  const pixKeyType = body.pixKeyType ? String(body.pixKeyType) : detectPixKeyType(pixKey);
+  const city = String(body.city || "São Paulo").trim().slice(0, 80);
+  const state = String(body.state || "SP").trim().toUpperCase().slice(0, 2);
+
+  const slug = await ensureUniqueSlug(tx, body.slug || name);
+  await tx.run(`
+    INSERT INTO clinics (
+      id, slug, name, specialty, tagline, hero_headline, hero_subheadline,
+      palette, primary_color, phone, whatsapp, email, address, city, state, maps_url,
+      google_rating, google_reviews_count, pix_key, pix_key_type, pix_merchant_name, pix_merchant_city,
+      deposit_policy, deposit_required, avg_ticket_cents, opening_hours_json, opening_hours_label,
+      hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at, account_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?, ?, ?, ?, 1, ?, ?, 'Segunda a sexta, 8h às 19h', '/clinica/medico-1.webp', '[]', '[]', '[]', ?, ?, ?, ?, ?)
+  `, [id,
+    slug,
+    name,
+    specialty,
+    String(body.tagline || "Atendimento pontual com agendamento online e sinal no Pix.").slice(0, 240),
+    String(body.heroHeadline || `${name}: agende seu horário online sem fila de espera.`).slice(0, 240),
+    String(body.heroSubheadline || "Escolha o especialista, garanta a vaga com sinal abatido na consulta e chegue com a pré-triagem pronta.").slice(0, 420),
+    preset.key,
+    primaryColor,
+    String(body.phone || "").trim().slice(0, 40),
+    normalizePhoneDigits(body.whatsapp || body.phone || ""),
+    String(body.email || "").trim().slice(0, 120),
+    String(body.address || "").trim().slice(0, 240),
+    city,
+    state,
+    pixKey,
+    pixKeyType,
+    String(body.pixMerchantName || name).slice(0, 25),
+    String(body.pixMerchantCity || city).slice(0, 15),
+    String(body.depositPolicy || "Sinal abatido integralmente na consulta. Reagendamento gratuito com até 12h de antecedência."),
+    Math.max(0, Math.round(Number(body.avgTicketCents || 38000))),
+    JSON.stringify(DEFAULT_OPENING_HOURS),
+    "Bem-vindo! Acompanhe sua chamada no painel da recepção.",
+    body.isDemo ? 1 : 0,
+    nowIso,
+    nowIso,
+    accountId]);
+
+  return slug;
 }
 
 function isValidTimeHHMM(val) {
@@ -2050,58 +2116,11 @@ export function createGrowthAdminRouter(db) {
     if (!name) {
       return res.status(400).json({ error: "Informe o nome da clínica.", code: "MISSING_NAME" });
     }
-    const specialty = String(body.specialty || "Clínica Médica & Especialidades").trim().slice(0, 160);
-    const palette = String(body.palette || "azul").trim().toLowerCase();
-    const preset = PALETTE_PRESETS.find((p) => p.key === palette) || PALETTE_PRESETS[0];
-    const primaryColor =
-      body.primaryColor && /^#[0-9a-fA-F]{6}$/.test(String(body.primaryColor))
-        ? String(body.primaryColor)
-        : preset.primaryColor;
-
     const id = makeId("cli");
     const nowIso = new Date().toISOString();
-    const pixKey = String(body.pixKey || "").trim();
-    const pixKeyType = body.pixKeyType ? String(body.pixKeyType) : detectPixKeyType(pixKey);
-    const city = String(body.city || "São Paulo").trim().slice(0, 80);
-    const state = String(body.state || "SP").trim().toUpperCase().slice(0, 2);
-
+    const accountId = req.clinic.account_id; // M6-T1: a clinica nova fica na conta da ativa
     await db.tx(async (tx) => {
-    const slug = await ensureUniqueSlug(tx, body.slug || name);
-    await tx.run(`
-      INSERT INTO clinics (
-        id, slug, name, specialty, tagline, hero_headline, hero_subheadline,
-        palette, primary_color, phone, whatsapp, email, address, city, state, maps_url,
-        google_rating, google_reviews_count, pix_key, pix_key_type, pix_merchant_name, pix_merchant_city,
-        deposit_policy, deposit_required, avg_ticket_cents, opening_hours_json, opening_hours_label,
-        hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?, ?, ?, ?, 1, ?, ?, 'Segunda a sexta, 8h às 19h', '/clinica/medico-1.webp', '[]', '[]', '[]', ?, ?, ?, ?)
-    `, [id,
-      slug,
-      name,
-      specialty,
-      String(body.tagline || "Atendimento pontual com agendamento online e sinal no Pix.").slice(0, 240),
-      String(body.heroHeadline || `${name}: agende seu horário online sem fila de espera.`).slice(0, 240),
-      String(body.heroSubheadline || "Escolha o especialista, garanta a vaga com sinal abatido na consulta e chegue com a pré-triagem pronta.").slice(0, 420),
-      preset.key,
-      primaryColor,
-      String(body.phone || "").trim().slice(0, 40),
-      normalizePhoneDigits(body.whatsapp || body.phone || ""),
-      String(body.email || "").trim().slice(0, 120),
-      String(body.address || "").trim().slice(0, 240),
-      city,
-      state,
-      pixKey,
-      pixKeyType,
-      String(body.pixMerchantName || name).slice(0, 25),
-      String(body.pixMerchantCity || city).slice(0, 15),
-      String(body.depositPolicy || "Sinal abatido integralmente na consulta. Reagendamento gratuito com até 12h de antecedência."),
-      Math.max(0, Math.round(Number(body.avgTicketCents || 38000))),
-      JSON.stringify(DEFAULT_OPENING_HOURS),
-      "Bem-vindo! Acompanhe sua chamada no painel da recepção.",
-      body.isDemo ? 1 : 0,
-      nowIso,
-      nowIso]);
-
+    await inserirClinicaNova(tx, { id, accountId, body: { ...body, name }, nowIso });
     await addClinicMember(tx, req.user.id, id, "owner");
     });
     await audit(db, req, "clinic.create", { clinicId: id, status: 201 });
@@ -2161,6 +2180,7 @@ export function createGrowthAdminRouter(db) {
     const profIdMap = new Map();
     const srvIdMap = new Map();
 
+    const accountId = req.clinic.account_id; // M6-T1: o clone fica na conta da clinica ativa
     try {
       await db.tx(async (tx) => {
       const slug = await ensureUniqueSlug(tx, body.slug || name);
@@ -2170,8 +2190,8 @@ export function createGrowthAdminRouter(db) {
           palette, primary_color, phone, whatsapp, email, address, city, state, maps_url,
           google_rating, google_reviews_count, pix_key, pix_key_type, pix_merchant_name, pix_merchant_city,
           deposit_policy, deposit_required, avg_ticket_cents, opening_hours_json, opening_hours_label,
-          hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          hero_image, gallery_json, testimonials_json, faqs_json, tv_notice, is_demo, created_at, updated_at, account_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
       `, [newClinicId,
         slug,
         name,
@@ -2205,7 +2225,8 @@ export function createGrowthAdminRouter(db) {
         source.faqs_json,
         `Bem-vindo à ${name}! Acompanhe sua chamada no painel ou confirme pelo celular.`,
         nowIso,
-        nowIso]);
+        nowIso,
+        accountId]);
 
       for (let i = 0; i < sourceProfessionals.length; i += 1) {
         const sp = sourceProfessionals[i];

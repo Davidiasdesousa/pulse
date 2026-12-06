@@ -632,9 +632,11 @@ try {
     const userId = `usr_${crypto.randomBytes(6).toString("hex")}`;
     const clinicId = `cli_${crypto.randomBytes(6).toString("hex")}`;
     const now = new Date().toISOString();
+    // M6-T1: toda clinica tem conta; o usuario vira dono dela logo abaixo.
+    await db.run("INSERT INTO accounts (id, name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)", [`acc_${clinicId}`, `Conta de ${email}`, now, now]);
     await db.run(
-      "INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [clinicId, clinicId.replace("_", "-"), `Clinica de ${email}`, "Teste", now, now]);
+      "INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at, account_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [clinicId, clinicId.replace("_", "-"), `Clinica de ${email}`, "Teste", now, now, `acc_${clinicId}`]);
     let hash = hashPassword(password);
     if (legacyHash) {
       const salt = crypto.randomBytes(16).toString("hex");
@@ -644,6 +646,7 @@ try {
       "INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES (?, ?, ?, ?, 'owner', ?, 1, ?)",
     [userId, email, email, hash, clinicId, now]);
     await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [userId, clinicId, now]);
+    await db.run("UPDATE accounts SET owner_user_id = ? WHERE id = ?", [userId, `acc_${clinicId}`]);
     return { userId, clinicId };
   }
 

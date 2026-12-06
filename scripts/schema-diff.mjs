@@ -18,6 +18,8 @@ export const DIFERENCAS_ESPERADAS = [
   "wa_messages.seq: so no Postgres",
   "indice wa_messages.idx_wa_messages_contact: so no SQLite",
   "indice wa_messages.idx_wa_messages_contact_seq: so no Postgres",
+  // M6-T1: o SQLite nao aceita ADD COLUMN NOT NULL sem default; o app sempre grava a conta.
+  "clinics.account_id: NOT NULL SQLite false x Postgres true",
 ];
 const ON_DELETE_PG = { a: "NO ACTION", c: "CASCADE", n: "SET NULL", r: "RESTRICT", d: "SET DEFAULT" };
 

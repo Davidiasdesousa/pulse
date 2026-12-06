@@ -6,6 +6,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
 import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { definirDonoDaConta, inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-auth-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -59,9 +60,7 @@ test("membro de A não acessa B", async () => {
   const { user } = await res.json();
 
   const now = new Date().toISOString();
-  for (const id of ["cli_a", "cli_b"]) {
-    await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, ?, 'geral', ?, ?)", [id, id, id, now, now]);
-  }
+  for (const id of ["cli_a", "cli_b"]) await inserirClinica(db, { id, now });
   await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
 
   const ok = await fetch(`${base}/api/admin/context`, { headers: { Cookie: cookie, "X-Clinic-Id": "cli_a" } });
@@ -94,9 +93,10 @@ test("dono apaga a própria clínica", async () => {
   const { user } = await res.json();
   const now = new Date().toISOString();
   for (const id of ["cli_a", "cli_b"]) {
-    await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, ?, 'geral', ?, ?)", [id, id, id, now, now]);
+    await inserirClinica(db, { id, now, accountId: "acc_dono" });
     await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [user.id, id, now]);
   }
+  await definirDonoDaConta(db, "cli_a", user.id);
   const del = await fetch(`${base}/api/admin/agency/clinics/cli_b`, { method: "DELETE", headers: { Cookie: cookie } });
   assert.equal(del.status, 200);
   assert.equal(await db.one("SELECT id FROM clinics WHERE id = 'cli_b'"), undefined);

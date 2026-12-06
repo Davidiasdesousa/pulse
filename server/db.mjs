@@ -1,3 +1,4 @@
+import { ensureContasSchemaSqlite } from "./contas-sqlite.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -540,6 +541,7 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   // Serviço ligado ao procedimento da tabela SUS (SIGTAP): código de 10 dígitos e o nome oficial.
   ensureColumn(raw, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(raw, "services", "sigtap_name", "TEXT NOT NULL DEFAULT ''");
+  ensureContasSchemaSqlite(raw); // M6-T1 (M2-T7: remover junto com o SQLite)
   return raw;
 }
 

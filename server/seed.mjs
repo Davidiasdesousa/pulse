@@ -151,6 +151,9 @@ async function inserirHistoricoFinanceiro(tx, now) {
   return n;
 }
 
+/** Conta das clinicas de exemplo (M6-T1). */
+export const SEED_ACCOUNT_ID = "acc_exemplo";
+
 export async function seedDatabase(db, { force = false, now = new Date(), withDemoUser = true } = {}) {
   const nowIso = now.toISOString();
 
@@ -177,6 +180,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         DELETE FROM sessions;
         DELETE FROM users;
         DELETE FROM clinics;
+        DELETE FROM accounts;
       `);
     }
 
@@ -335,11 +339,18 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         pix_merchant_name, pix_merchant_city, deposit_policy, deposit_required,
         avg_ticket_cents, opening_hours_json, opening_hours_label, hero_image,
         gallery_json, testimonials_json, faqs_json, tv_notice, is_demo,
-        created_at, updated_at
+        created_at, updated_at, account_id
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `;
+
+    // M6-T1: as clinicas de exemplo ficam numa conta propria (ativa, sem plano). O dono entra
+    // depois: a conta demo (abaixo) ou quem fizer o /setup da instalacao.
+    await tx.run(
+      "INSERT INTO accounts (id, name, owner_user_id, status, created_at, updated_at) VALUES (?, ?, NULL, 'active', ?, ?) ON CONFLICT (id) DO NOTHING",
+      [SEED_ACCOUNT_ID, "Clínicas de exemplo", nowIso, nowIso],
+    );
 
     // created_at distinto por clinica (1 ms, na ordem da lista): "ORDER BY created_at" nao
     // depende da ordem fisica das linhas para desempatar (o SQLite devolve na ordem de
@@ -353,7 +364,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         c.pix_merchant_name, c.pix_merchant_city, c.deposit_policy, c.deposit_required,
         c.avg_ticket_cents, c.opening_hours_json, c.opening_hours_label, c.hero_image,
         c.gallery_json, c.testimonials_json, c.faqs_json, c.tv_notice, c.is_demo,
-        criadaEm(i), nowIso
+        criadaEm(i), nowIso, SEED_ACCOUNT_ID
 ]);
     }
 
@@ -376,6 +387,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
 ]);
       const memberInsert = "INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?) ON CONFLICT DO NOTHING";
       for (const c of clinics) await tx.run(memberInsert, ["usr_admin", c.id, nowIso]);
+      await tx.run("UPDATE accounts SET owner_user_id = ? WHERE id = ?", ["usr_admin", SEED_ACCOUNT_ID]);
     }
 
     const professionals = [

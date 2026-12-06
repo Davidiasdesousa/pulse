@@ -7,6 +7,7 @@ import { createApp } from "../server/index.mjs";
 import { makeId } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
 import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-contratos-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -50,7 +51,7 @@ before(async () => {
   const cookie = setup.headers.get("set-cookie").split(";")[0];
   const { user } = await setup.json();
   const now = new Date().toISOString();
-  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, ?, 'geral', ?, ?)", ["cli_contratos", "contratos", "Clinica Contratos", now, now]);
+  await inserirClinica(db, { id: "cli_contratos", slug: "contratos", name: "Clinica Contratos", now });
   await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [user.id, "cli_contratos", now]);
   headers = { "Content-Type": "application/json", Cookie: cookie, "X-Clinic-Id": "cli_contratos" };
   patientId = makeId("pat");

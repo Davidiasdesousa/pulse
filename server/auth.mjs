@@ -775,6 +775,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
       // O dono da instalacao assume as clinicas que ja existem nela.
       for (const c of await tx.all("SELECT id FROM clinics")) await addClinicMember(tx, userId, c.id, "owner");
+      // ...e as contas sem dono (as clinicas de exemplo do seed). M6-T1.
+      await tx.run("UPDATE accounts SET owner_user_id = ?, updated_at = ? WHERE owner_user_id IS NULL", [userId, nowIso]);
       return true;
     });
     if (!created) return alreadyConfigured(res);

@@ -7,6 +7,7 @@ import { createApp } from "../server/index.mjs";
 import { hashSecret } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
 import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { definirDonoDaConta, inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-growth-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -77,8 +78,9 @@ test("criação e clonagem simultâneas de clínica com o mesmo nome: todas 201,
   const cookie = res.headers.get("set-cookie").split(";")[0];
   const { user } = await res.json();
   const now = new Date().toISOString();
-  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_a','cli-a','A','geral',?,?)", [now, now]);
+  await inserirClinica(db, { id: "cli_a", slug: "cli-a", name: "A", now });
   await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
+  await definirDonoDaConta(db, "cli_a", user.id);
   for (let i = 0; i < 3; i++) {
     await db.run("INSERT INTO professionals (id, clinic_id, name, role, active, created_at) VALUES (?, 'cli_a', ?, 'med', 1, ?)", [`p${i}`, `P${i}`, now]);
     await db.run("INSERT INTO services (id, clinic_id, name, active, sort_order, created_at, price_cents) VALUES (?, 'cli_a', ?, 1, ?, ?, 10000)", [`s${i}`, `S${i}`, i, now]);
