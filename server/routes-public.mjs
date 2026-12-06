@@ -1149,7 +1149,9 @@ ${noteLine}` : noteLine;
         endsAt: row.ends_at,
         status: row.status,
         triageCompletedAt: row.triage_completed_at,
-        chiefComplaint: row.chief_complaint || "",
+        // Queixa e dado clinico: o link de triagem nao a devolve (revisao M6b); o formulario
+        // comeca em branco.
+        chiefComplaint: "",
         confirmToken: row.confirm_token,
       },
       clinic: {
@@ -1174,7 +1176,7 @@ ${noteLine}` : noteLine;
         allergies: "",
         medications: "",
         bloodType: "",
-        chiefComplaint: row.chief_complaint || "",
+        chiefComplaint: "",
         triage: {},
       },
     });
