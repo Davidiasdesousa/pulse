@@ -16,8 +16,7 @@
 // Redirecionamento so para origens conhecidas (app, plataforma, site de uma clinica que existe),
 // nunca para o Host do pedido.
 import { normalizarCaminho } from "./billing/feature-map.mjs";
-import { classifyHost, configDeHosts } from "./hosts.mjs";
-import { publicOriginFor } from "./origens.mjs";
+import { SUBDOMINIOS_RESERVADOS, classifyHost, configDeHosts } from "./hosts.mjs";
 
 /** Healthcheck do Coolify/Docker chega pelo IP ou pelo nome do container: nunca passa pelo host. */
 const LIVRE_DE_HOST = new Set(["/api/health"]);
@@ -72,8 +71,10 @@ export function createHostGate(db, { env = process.env } = {}) {
         return false;
       }
       const clinic = await db.one("SELECT id, slug FROM clinics WHERE slug = ? LIMIT 1", [slug]);
-      if (!clinic) return false;
-      ir(await publicOriginFor(db, clinic, { env }), m[1] === "agendar" ? "/agendar" : "/");
+      if (!clinic || SUBDOMINIOS_RESERVADOS.has(clinic.slug) || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(clinic.slug)) return false;
+      // Sempre <slug>.<raiz>, nunca o dominio proprio (revisao M8, menor 3): o subdominio e da
+      // plataforma e sempre roteia; o dominio proprio depende do DNS da clinica.
+      ir(cfg.origem(`${clinic.slug}.${cfg.root}`), m[1] === "agendar" ? "/agendar" : "/");
       return true;
     }
 
