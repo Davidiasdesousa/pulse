@@ -1,0 +1,180 @@
+// M6-T3: cadastro aberto (POST /api/auth/signup) no modo SaaS.
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-cadastro-"));
+process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
+process.env.PULSO_SAAS = "1";
+process.env.PULSO_SIGNUP_MAX_POR_IP = "200";
+delete process.env.PULSO_TURNSTILE_SECRET;
+
+let server, db, base;
+before(async () => {
+  const created = await createApp({
+    db: await dbDeTeste(path.join(tmpDir, "cadastro.sqlite")),
+    autoSeed: false,
+    silent: true,
+    whatsappDir: tmpDir,
+    examesDir: path.join(tmpDir, "exames"),
+    midiaDir: path.join(tmpDir, "midia"),
+  });
+  db = created.db;
+  server = created.app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  // Rajadas longas: o keep-alive padrao (5 s) fecha sockets ociosos no meio do reuso (ECONNRESET).
+  server.keepAliveTimeout = 120_000;
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => {
+  if (server) await new Promise((r) => server.close(r));
+  try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const fetchReal = globalThis.fetch;
+function signup(body) {
+  return fetchReal(`${base}/api/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Ana Souza", password: "senha-bem-forte-123", clinicName: "Clínica Sol", ...body }),
+  });
+}
+
+test("cadastro cria usuario, conta em teste, clinica com slug, dono e manda o e-mail de verificacao", async () => {
+  const antes = Date.now();
+  const res = await signup({ email: "Ana@Exemplo.com" });
+  const json = await res.json();
+  assert.equal(res.status, 201, JSON.stringify(json));
+  assert.ok(res.headers.get("set-cookie")?.startsWith("pulso_session="), "entra logado");
+  assert.equal(json.authenticated, true);
+  assert.equal(json.user.email, "ana@exemplo.com");
+  assert.equal(json.user.emailVerified, false);
+  assert.equal(json.clinics.length, 1);
+  assert.equal(json.activeClinicId, json.clinics[0].id);
+
+  const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [json.activeClinicId]);
+  assert.equal(clinic.name, "Clínica Sol");
+  assert.equal(clinic.slug, "clinica-sol");
+  const conta = await db.one("SELECT * FROM accounts WHERE id = ?", [clinic.account_id]);
+  assert.equal(conta.owner_user_id, json.user.id);
+  assert.equal(conta.status, "trial");
+  const dias = (new Date(conta.trial_ends_at).getTime() - antes) / 86_400_000;
+  assert.ok(dias > 13.9 && dias < 14.1, `trial de 14 dias (deu ${dias})`);
+  const membro = await db.one("SELECT role FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [json.user.id, clinic.id]);
+  assert.equal(membro.role, "owner");
+
+  const email = await db.one("SELECT * FROM email_outbox WHERE to_email = 'ana@exemplo.com'");
+  assert.equal(email.template, "verificar-email");
+  const link = JSON.parse(email.payload_json).link;
+  assert.match(link, /\/verificar-email#t=[\w-]{40,}$/);
+  const token = await db.one("SELECT * FROM auth_tokens WHERE user_id = ? AND kind = 'verify_email'", [json.user.id]);
+  assert.ok(token && !link.includes(token.token_hash), "so o hash do token fica no banco");
+
+  // A sessao do cadastro abre o painel da clinica nova.
+  const cookie = res.headers.get("set-cookie").split(";")[0];
+  const ctx = await fetchReal(`${base}/api/admin/context`, { headers: { Cookie: cookie } });
+  assert.equal(ctx.status, 200);
+});
+
+test("e-mail duplicado (qualquer caixa) responde 409 e nao cria nada", async () => {
+  assert.equal((await signup({ email: "dup@exemplo.com" })).status, 201);
+  const contas = (await db.one("SELECT COUNT(*) AS n FROM accounts")).n;
+  const res = await signup({ email: "DUP@exemplo.com", clinicName: "Outra" });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).code, "EMAIL_IN_USE");
+  assert.equal((await db.one("SELECT COUNT(*) AS n FROM accounts")).n, contas);
+});
+
+test("validacao: campos invalidos respondem 400", async () => {
+  assert.equal((await signup({ email: "x" })).status, 400);
+  assert.equal((await signup({ email: "a@b.com", password: "curta" })).status, 400);
+  assert.equal((await signup({ email: "a@b.com", clinicName: "" })).status, 400);
+});
+
+test("captcha (Turnstile por env): invalido 400, valido 201, fora do ar 503", async () => {
+  process.env.PULSO_TURNSTILE_SECRET = "segredo-teste";
+  let resposta = { success: false };
+  const chamadas = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://challenges.cloudflare.com/")) {
+      chamadas.push(String(init.body));
+      if (resposta === "erro") throw new Error("rede");
+      return new Response(JSON.stringify(resposta), { headers: { "Content-Type": "application/json" } });
+    }
+    return fetchReal(url, init);
+  };
+  try {
+    const semToken = await signup({ email: "cap0@exemplo.com" });
+    assert.equal(semToken.status, 400);
+    assert.equal((await semToken.json()).code, "CAPTCHA_INVALID");
+    assert.equal(chamadas.length, 0, "sem token nem consulta a Cloudflare");
+
+    const invalido = await signup({ email: "cap1@exemplo.com", captchaToken: "tok-ruim" });
+    assert.equal(invalido.status, 400);
+    assert.equal((await invalido.json()).code, "CAPTCHA_INVALID");
+    assert.match(chamadas[0], /secret=segredo-teste/);
+    assert.match(chamadas[0], /response=tok-ruim/);
+    assert.equal(await db.one("SELECT 1 AS x FROM users WHERE email = 'cap1@exemplo.com'"), undefined);
+
+    resposta = "erro";
+    assert.equal((await signup({ email: "cap2@exemplo.com", captchaToken: "tok" })).status, 503);
+
+    resposta = { success: true };
+    assert.equal((await signup({ email: "cap3@exemplo.com", captchaToken: "tok-bom" })).status, 201);
+
+    const me = await (await fetchReal(`${base}/api/auth/me`)).json();
+    assert.equal(me.turnstileSiteKey, "");
+  } finally {
+    globalThis.fetch = fetchReal;
+    delete process.env.PULSO_TURNSTILE_SECRET;
+  }
+});
+
+test("20 cadastros simultaneos com o mesmo nome de clinica geram 20 slugs unicos", async () => {
+  const rs = await Promise.all(
+    Array.from({ length: 20 }, (_, i) => signup({ email: `corrida${i}@exemplo.com`, clinicName: "Clínica Igual" })),
+  );
+  const status = rs.map((r) => r.status);
+  assert.deepEqual(status, Array(20).fill(201), `status: ${status}`);
+  const slugs = (await db.all("SELECT slug FROM clinics WHERE name = 'Clínica Igual'")).map((r) => r.slug);
+  assert.equal(slugs.length, 20);
+  assert.equal(new Set(slugs).size, 20, `slugs repetidos: ${slugs}`);
+  assert.ok(slugs.includes("clinica-igual"));
+});
+
+test("20 cadastros simultaneos com o mesmo e-mail: um 201 e dezenove 409", async () => {
+  const rs = await Promise.all(Array.from({ length: 20 }, () => signup({ email: "mesmo@exemplo.com" })));
+  const status = rs.map((r) => r.status).sort();
+  assert.equal(status.filter((s) => s === 201).length, 1, `status: ${status}`);
+  assert.equal(status.filter((s) => s === 409).length, 19, `status: ${status}`);
+});
+
+test("modo SaaS: /setup responde 404 e o /me nao pede instalacao", async () => {
+  const setup = await fetchReal(`${base}/api/auth/setup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "X", email: "x@x.com", password: "senha-bem-forte-123" }),
+  });
+  assert.equal(setup.status, 404);
+  const me = await (await fetchReal(`${base}/api/auth/me`)).json();
+  assert.equal(me.needsSetup, false);
+  assert.equal(me.signupOpen, true);
+  assert.equal(me.passwordResetAvailable, true);
+});
+
+test("fora do modo SaaS o cadastro nao existe (404)", async () => {
+  delete process.env.PULSO_SAAS;
+  try {
+    assert.equal((await signup({ email: "fora@exemplo.com" })).status, 404);
+    const me = await (await fetchReal(`${base}/api/auth/me`)).json();
+    assert.equal(me.signupOpen, false);
+  } finally {
+    process.env.PULSO_SAAS = "1";
+  }
+});

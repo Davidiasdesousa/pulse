@@ -1,0 +1,43 @@
+/* Telas de conta (cadastro, verificação de e-mail, redefinição de senha) e aviso de e-mail não confirmado. */
+
+.auth-ok {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--raio-controle);
+  background-color: var(--ok-suave);
+  border: 1px solid var(--ok-borda);
+  color: var(--ok);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.conta-captcha {
+  min-height: 65px;
+}
+
+.conta-aviso {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+  border-radius: var(--raio-controle);
+  background-color: var(--info-suave);
+  border: 1px solid var(--info-borda);
+  color: var(--tinta-1);
+  font-size: var(--fs-sm);
+}
+
+.conta-aviso svg {
+  flex: none;
+  color: var(--info);
+}
+
+.conta-aviso span {
+  flex: 1;
+  min-width: 0;
+}
+
+.conta-aviso .btn {
+  flex: none;
+}

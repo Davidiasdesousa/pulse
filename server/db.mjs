@@ -45,6 +45,17 @@ export function hashPassword(password) {
   return `scrypt2$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived}`;
 }
 
+/** Versao assincrona de hashPassword (thread pool do libuv): cadastro e redefinicao nao travam o servidor. */
+export function hashPasswordAsync(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password), salt, SCRYPT_KEYLEN, scryptOptions(SCRYPT_N, SCRYPT_R, SCRYPT_P), (err, derived) => {
+      if (err) return reject(err);
+      resolve(`scrypt2$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived.toString("hex")}`);
+    });
+  });
+}
+
 function parsePasswordHash(storedHash) {
   const parts = String(storedHash || "").split("$");
   if (parts.length === 3 && parts[0] === "scrypt") {

@@ -17,6 +17,10 @@ import { PulsoLogo } from "./components/PulsoLogo";
 import { PrimeiroAcesso } from "./components/PrimeiroAcesso";
 import type { PrimeiroAcesso as PrimeiroAcessoStatus } from "./lib/api";
 import { ClinicLandingPage } from "./pages/ClinicLandingPage";
+import { contaRotaDe } from "./lib/conta-rotas"; // [trilha B] M6
+import type { AuthMeConta } from "./lib/api-conta"; // [trilha B] M6
+import { AvisoEmailNaoConfirmado } from "./components/AvisoEmail"; // [trilha B] M6
+const ContaPaginas = lazy(() => import("./pages/Conta").then((m) => ({ default: m.ContaPaginas }))); // [trilha B] M6
 
 const ConfirmPage = lazy(() =>
   import("./pages/ConfirmPage").then((m) => ({ default: m.ConfirmPage })),
@@ -272,6 +276,15 @@ export const App: React.FC = () => {
     }
   };
 
+  // [trilha B] M6: cadastro, verificação de e-mail e redefinição de senha (fora do router principal).
+  const contaRota = contaRotaDe(typeof window === "undefined" ? "/" : window.location.pathname);
+  if (contaRota) {
+    return (
+      <Suspense fallback={<ModuleFallback />}>
+        <ContaPaginas rota={contaRota} theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
   if (route.kind === "landing") {
     return <ClinicLandingPage slug={route.slug} />;
   }
@@ -324,6 +337,8 @@ export const App: React.FC = () => {
         needsSetup={auth.needsSetup}
         setupTokenRequired={Boolean(auth.setupTokenRequired)}
         demoAvailable={auth.demoAvailable}
+        signupOpen={Boolean((auth as AuthMeConta).signupOpen)}
+        passwordResetAvailable={Boolean((auth as AuthMeConta).passwordResetAvailable)}
         theme={theme}
         onToggleTheme={toggleTheme}
         onAuthenticated={handleAuthenticated}
@@ -374,6 +389,7 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+      <AvisoEmailNaoConfirmado user={auth.user} />
       {adminError && (
         <div className="auth-error" role="alert">
           {adminError}

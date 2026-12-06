@@ -126,21 +126,27 @@ export function createAuditMiddleware(db) {
 // ---------------------------------------------------------------------------
 // Headers de seguranca + Content-Security-Policy
 // ---------------------------------------------------------------------------
-const CSP = [
+// Captcha do cadastro (M6-T3, Turnstile): so com a chave configurada o script e o iframe da
+// Cloudflare entram na politica.
+const TURNSTILE_ORIGEM = "https://challenges.cloudflare.com";
+const comTurnstile = () => Boolean(process.env.PULSO_TURNSTILE_SITE_KEY && process.env.PULSO_TURNSTILE_SECRET);
+const montarCsp = (turnstile) => [
   "default-src 'self'",
   // 'wasm-unsafe-eval' libera só a compilação de WebAssembly (decodificador do corpo 3D), não eval de JavaScript.
-  "script-src 'self' 'wasm-unsafe-eval'",
+  `script-src 'self' 'wasm-unsafe-eval'${turnstile ? ` ${TURNSTILE_ORIGEM}` : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "connect-src 'self'",
   "media-src 'self' data: blob:",
-  "frame-src 'self'",
+  `frame-src 'self'${turnstile ? ` ${TURNSTILE_ORIGEM}` : ""}`,
   "frame-ancestors 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
 ].join("; ");
+const CSP = montarCsp(false);
+const CSP_TURNSTILE = montarCsp(true);
 
 export function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -149,7 +155,7 @@ export function securityHeaders(req, res, next) {
   res.setHeader("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  res.setHeader("Content-Security-Policy", CSP);
+  res.setHeader("Content-Security-Policy", comTurnstile() ? CSP_TURNSTILE : CSP);
   if (req.secure) {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }

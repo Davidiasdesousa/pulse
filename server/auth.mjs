@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { ensureDemoDay } from "./demo-day.mjs";
 import express from "express";
+import { isSaasMode, metaConta } from "./contas.mjs";
 import {
   getDummyPasswordHash,
   hashPassword,
@@ -134,12 +135,13 @@ export function clearSessionCookie(req, res) {
   setSessionCookie(req, res, "", 0);
 }
 
-function sanitizeUser(user) {
+export function sanitizeUser(user) {
   if (!user) return null;
   return {
     id: user.id,
     name: user.name,
     email: user.email,
+    emailVerified: Boolean(user.email_verified_at),
     role: user.role,
     defaultClinicId: user.default_clinic_id || null,
     avatarUrl: user.avatar_url || "",
@@ -450,7 +452,7 @@ export async function getSessionUser(db, req) {
         s.expires_at,
         s.last_seen_at,
         s.created_at AS session_created_at,
-        u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at
+        u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
@@ -664,8 +666,10 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const userCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
     const demoUser = await db.one("SELECT id FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
     return {
-      needsSetup: userCount === 0,
-      setupTokenRequired: userCount === 0 && isSetupTokenRequired(),
+      // No SaaS (M6-T3) nao ha "primeiro dono": a tela de instalacao nunca aparece.
+      needsSetup: !isSaasMode() && userCount === 0,
+      setupTokenRequired: !isSaasMode() && userCount === 0 && isSetupTokenRequired(),
+      ...metaConta(),
       demoAvailable: isDemoEnabled() && Boolean(demoUser),
       // Pessoas da equipe demo que dá para "ser" no login (só com a clínica demo).
       demoRoles:

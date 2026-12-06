@@ -1,0 +1,68 @@
+// Contas (D11): uma conta tem 1+ clinicas, a cobranca e por conta e o dono da conta
+// (accounts.owner_user_id) e quem cria e clona clinicas nela (Modo Agencia, M6-T5).
+import { makeId } from "./db.mjs";
+
+/** Modo SaaS (PULSO_SAAS=1): cadastro aberto, sem /api/auth/setup. */
+export function isSaasMode() {
+  return process.env.PULSO_SAAS === "1";
+}
+
+/** Campos de /api/auth/me ligados ao modo SaaS (tela de login e cadastro). */
+export function metaConta() {
+  return {
+    signupOpen: isSaasMode(),
+    turnstileSiteKey: process.env.PULSO_TURNSTILE_SECRET ? process.env.PULSO_TURNSTILE_SITE_KEY || "" : "",
+    passwordResetAvailable: isSaasMode() || Boolean(process.env.PULSO_SMTP_HOST),
+  };
+}
+
+/** Dias de teste gratis da conta nova (PULSO_TRIAL_DIAS, padrao 14). */
+export function trialDias() {
+  const n = Number(process.env.PULSO_TRIAL_DIAS);
+  return Number.isInteger(n) && n > 0 ? n : 14;
+}
+
+/**
+ * Cria uma conta. Chame dentro da tx que cria a primeira clinica dela.
+ * @param {import("./data/db.mjs").Db} tx
+ * @param {{name: string, ownerUserId?: string|null, status?: string, trialEndsAt?: string|null, now?: Date}} dados
+ * @returns {Promise<string>} id da conta
+ */
+export async function criarConta(tx, { name, ownerUserId = null, status = "trial", trialEndsAt = null, now = new Date() }) {
+  const id = makeId("acc");
+  const iso = now.toISOString();
+  await tx.run(
+    `INSERT INTO accounts (id, name, owner_user_id, status, trial_ends_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, String(name || "").slice(0, 140), ownerUserId, status, trialEndsAt, iso, iso],
+  );
+  return id;
+}
+
+/**
+ * Ponto de checagem de limite do plano (`clinics`, `professionals`, `members`,
+ * `whatsapp_numbers`, `storage_mb`). No-op ate a M7-T3, que troca o corpo pela regra real
+ * (lanca erro com status 402/403 e code `LIMIT_REACHED`). Chame dentro da tx da criacao.
+ * @param {import("./data/db.mjs").Db} _db
+ * @param {string} _accountId
+ * @param {'clinics'|'professionals'|'members'|'whatsapp_numbers'|'storage_mb'} _limite
+ * @returns {Promise<void>}
+ */
+export async function assertLimit(_db, _accountId, _limite) {}
+
+/**
+ * Conta em que o usuario cria clinicas pelo Modo Agencia: a pedida (`accountId`) ou a da
+ * clinica ativa. So o dono da conta pode. Devolve `{account}` ou `{erro: [status, corpo]}`.
+ * @param {import("./data/db.mjs").Db} db
+ * @param {{userId: string, accountId?: string|null, clinicAccountId?: string|null}} p
+ */
+export async function contaDoDono(db, { userId, accountId = null, clinicAccountId = null }) {
+  const alvo = accountId || clinicAccountId;
+  const account = alvo ? await db.one("SELECT * FROM accounts WHERE id = ?", [alvo]) : null;
+  if (!account || account.owner_user_id !== userId) {
+    return {
+      erro: [403, { error: "Só o dono da conta pode criar ou remover clínicas nela.", code: "ACCOUNT_FORBIDDEN" }],
+    };
+  }
+  return { account };
+}

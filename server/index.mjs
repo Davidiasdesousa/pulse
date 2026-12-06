@@ -20,6 +20,8 @@ import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
+import { createContaAuthRouter } from "./auth-conta.mjs"; // [trilha B]
+import { createMailer } from "./email/index.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -157,6 +159,11 @@ export async function createApp({
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, service: "pulso", time: new Date().toISOString() });
   });
+
+  // [trilha B] contas, e-mail e cadastro (M6). Antes do router de auth: desliga o /setup no SaaS.
+  const mailer = createMailer(db, { log });
+  app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
+  // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas
   app.use("/api/auth", createAuthRouter(db, { rateLimiter }));

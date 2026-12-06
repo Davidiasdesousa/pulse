@@ -19,6 +19,10 @@ interface AuthGateProps {
   needsSetup: boolean;
   setupTokenRequired?: boolean;
   demoAvailable: boolean;
+  /** Modo SaaS: mostra "Criar conta" (M6-T3). */
+  signupOpen?: boolean;
+  /** Mostra "Esqueci minha senha" quando há e-mail configurado (M6-T4). */
+  passwordResetAvailable?: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onAuthenticated: (payload: AuthMeResponse) => void;
@@ -41,6 +45,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   needsSetup,
   setupTokenRequired = false,
   demoAvailable,
+  signupOpen = false,
+  passwordResetAvailable = false,
   theme,
   onToggleTheme,
   onAuthenticated,
@@ -347,6 +353,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <a href="/termos-de-uso.html" target="_blank" rel="noopener noreferrer">termos de uso</a> e o{" "}
             <a href="/privacidade.html" target="_blank" rel="noopener noreferrer">aviso de privacidade</a>.
           </p>
+
+          {!needsSetup && (signupOpen || passwordResetAvailable) && (
+            <div className="auth-links-row">
+              {signupOpen ? (
+                <a className="auth-text-link" href="/cadastro">
+                  <span>Criar conta grátis</span>
+                </a>
+              ) : (
+                <span />
+              )}
+              {passwordResetAvailable && (
+                <a className="auth-text-link" href="/esqueci-senha">
+                  <span>Esqueci minha senha</span>
+                </a>
+              )}
+            </div>
+          )}
 
           <div className="auth-links-row">
             <a
