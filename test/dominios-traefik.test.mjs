@@ -138,6 +138,9 @@ test("disparo: cadastrar poe o desafio; ativar poe o router HTTPS; remover tira;
 });
 
 test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a cada 10 min e handler)", async () => {
+  // [integração] O app do teste consome a fila (papel all) com PULSO_TRAEFIK_DYNAMIC_DIR: um sync que
+  // os testes anteriores dispararam e ainda esta na fila gravaria o arquivo no meio deste teste.
+  await A.jobs.drain({ queues: ["domains.sync"] });
   const agora = new Date().toISOString();
   await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('job.com.br', 'cli_tr', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
   const r1 = await sincronizarDominios(A.db, { log: {} });
@@ -169,6 +172,9 @@ test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a ca
 });
 
 test("sync serializado (revisao M8, menor 4): espera a trava domains-sync e le o banco depois dela", async () => {
+  // [integração] O app do teste consome a fila (papel all) com PULSO_TRAEFIK_DYNAMIC_DIR: um sync que
+  // os testes anteriores dispararam e ainda esta na fila gravaria o arquivo no meio deste teste.
+  await A.jobs.drain({ queues: ["domains.sync"] });
   const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
   await sincronizarDominios(A.db, { log: {} });
   let soltar;
