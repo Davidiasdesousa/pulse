@@ -364,16 +364,18 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       if (!envio.retryBackoff) delete envio.retryDelayMax;
       for (const k of ["startAfter", "singletonKey", "singletonSeconds", "priority", "id", "group"]) if (opts[k] !== undefined) envio[k] = opts[k];
       let id = await boss.send(name, data, envio);
-      if (id == null && opts.singletonKey) {
-        // Fila `exclusive`: já há um job com a chave na fila ou rodando; devolve o id dele.
+      // Fila `exclusive`: já há um job com a chave na fila ou rodando; devolve o id dele. Se o
+      // que recusou o envio já acabou entre o send e a busca, manda de novo uma vez (revisão do
+      // M3b, menor 6).
+      for (let tentativa = 0; id == null && opts.singletonKey && tentativa < 2; tentativa += 1) {
         const r = await boss.getDb().executeSql(
           "SELECT id FROM pgboss.job WHERE name = $1 AND singleton_key = $2 AND state IN ('created', 'retry', 'active') ORDER BY created_on DESC LIMIT 1",
           [name, opts.singletonKey],
         );
-        id = r.rows[0]?.id ?? null;
-        if (id == null) throw new Error(`${name}: job com singletonKey ${opts.singletonKey} recusado e não encontrado`);
-        return String(id);
+        if (r.rows[0]?.id != null) return String(r.rows[0].id);
+        if (tentativa === 0) id = await boss.send(name, data, envio);
       }
+      if (id == null && opts.singletonKey) throw new Error(`${name}: job com singletonKey ${opts.singletonKey} recusado e não encontrado`);
       if (id == null) throw new Error(`${name}: o pg-boss recusou o job`);
       // No mesmo processo dá para acordar o worker em vez de esperar o polling.
       const ms = atrasoMs(opts.startAfter);

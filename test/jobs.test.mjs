@@ -149,3 +149,26 @@ test("fila em memória: singletonKey devolve o job que já está na fila ou roda
     await jobs.stop();
   }
 });
+
+test("pg-boss: send recusado pela singletonKey de um job que já acabou manda de novo uma vez", { skip: PG_SKIP }, async () => {
+  const { url } = await banco();
+  const jobs = await createJobs({ databaseUrl: url, consume: false, log: {} });
+  const boss = /** @type {any} */ (jobs).boss;
+  const send = boss.send.bind(boss);
+  let envios = 0;
+  // 1º send: recusado (como se o job da chave ainda existisse), e a busca não acha nada (acabou).
+  boss.send = async (...args) => (++envios === 1 ? null : send(...args));
+  try {
+    const id = await jobs.enqueue(QUEUES.SUS_SYNC, { source: "local" }, { singletonKey: "corrida-singleton" });
+    assert.ok(id);
+    assert.equal(envios, 2, "mandou de novo uma vez");
+    assert.equal((await jobs.getJob(QUEUES.SUS_SYNC, id))?.state, "created");
+    // Recusado de novo e sem job: erro claro, sem laço.
+    boss.send = async () => null;
+    await jobs.boss.getDb().executeSql("DELETE FROM pgboss.job WHERE id = $1", [id]);
+    await assert.rejects(jobs.enqueue(QUEUES.SUS_SYNC, {}, { singletonKey: "corrida-singleton" }), /recusado e não encontrado/);
+  } finally {
+    boss.send = send;
+    await jobs.stop();
+  }
+});
