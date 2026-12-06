@@ -206,6 +206,14 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    // Revisão da M5b (M-6): sair do WhatsApp por QR Code apaga a conexão do número (é preciso ler o QR de novo para voltar).
+    if (
+      (config?.activeProvider as string) === PROVEDOR_GERENCIADO &&
+      (selected as string) !== PROVEDOR_GERENCIADO &&
+      !window.confirm("Ativar esta conexão desliga o WhatsApp por QR Code e apaga a conexão atual do número. Para voltar, será preciso ler um QR novo. Continuar?")
+    ) {
+      return;
+    }
     const cfg = await run(() => api.whatsapp.saveConfig(selected as WaProviderId, form), "Conexão salva e ativada.");
     if (cfg) {
       await load();
