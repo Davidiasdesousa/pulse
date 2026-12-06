@@ -100,7 +100,7 @@ psql "$DATABASE_URL" -c "SELECT state, count(*) FROM pgboss.job WHERE name = 'wa
    - Se não resolver, use **Desconectar e apagar** (`wipe`): a instância e o token somem, e o próximo Conectar cria tudo de novo.
 3. **Concessão presa** (`managed_connect_until` no futuro e ninguém conectando): ela vence sozinha em 90 s. Não precisa mexer.
 4. **Mensagens paradas em `queued`:**
-   - Com a instância fora do ar, o `wa.send` já falha na hora ("Não enviada: WhatsApp desconectado").
+   - Com a instância fechada, o `wa.send` já falha na hora ("Não enviada: WhatsApp desconectado"). Reconectando (`connecting`), ele volta para a fila, e só a última tentativa marca "não enviada".
    - Mensagem `queued` há mais de 10 min sem job vivo vira "não enviada" na limpeza de hora em hora.
    - Para destravar já (só a mensagem presa, só da clínica, só se ainda estiver na fila):
 
