@@ -793,6 +793,7 @@
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},
       "idx_wa_messages_contact_seq": {"cols":"contact_id,created_at,seq","unico":false,"pred":null},
+      "idx_wa_messages_queued": {"cols":"created_at","unico":false,"pred":"status = 'queued'::text"},
       "idx_wa_messages_waid": {"cols":"clinic_id,wa_id","unico":true,"pred":"wa_id is not null"}
     },
     "fks": [

@@ -97,3 +97,20 @@ test("housekeeping pela fila e cron de hora em hora (minuto 30) no horário de B
   const r = await /** @type {any} */ (app.jobs).boss.getDb().executeSql("SELECT cron, timezone FROM pgboss.schedule WHERE name = $1", [QUEUES.HOUSEKEEPING]);
   assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["30 * * * *", CRON_TZ]]);
 });
+
+test("revisão do M5a, menor 1: mensagem queued há mais de 10 min sem job wa.send vivo vira não enviada", async () => {
+  const agora = Date.now();
+  const ins = (id, quando) =>
+    app.db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'out', 'Equipe', 'x', '{}', 'queued', ?)", [
+      id, clinicId, contactId, new Date(quando).toISOString(),
+    ]);
+  await ins("wam_hk_presa", agora - 11 * 60_000);
+  await ins("wam_hk_nova", agora - 60_000);
+  await ins("wam_hk_com_job", agora - 11 * 60_000);
+  // Job ainda vivo (vez reservada lá na frente): não mexe.
+  await app.jobs.enqueue(QUEUES.WA_SEND, { clinicId, messageId: "wam_hk_com_job" }, { singletonKey: "wa-send:wam_hk_com_job", startAfter: 3600 });
+  const r = await createHousekeepingHandler({ db: app.db, log: {} }, { agora: () => agora })();
+  assert.equal(r.envios_presos, 1);
+  const st = Object.fromEntries((await app.db.all("SELECT id, status FROM wa_messages WHERE id LIKE 'wam_hk_%'")).map((x) => [x.id, x.status]));
+  assert.deepEqual(st, { wam_hk_presa: "failed", wam_hk_nova: "queued", wam_hk_com_job: "queued" });
+});

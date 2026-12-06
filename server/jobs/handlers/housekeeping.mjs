@@ -4,12 +4,17 @@ import { VIEWER_TTL_MS } from "../../atendimento.mjs";
 export const HOUSEKEEPING_KEY = "housekeeping";
 /** Histórico de entregas de webhook guardado por 90 dias (corpo do evento tem dado pessoal). */
 export const WEBHOOK_LOGS_DIAS = 90;
+/** Mensagem `queued` (WhatsApp gerenciado) sem job `wa.send` vivo há mais que isto: presa. */
+export const ENVIO_PRESO_MS = 10 * 60_000;
+export const MOTIVO_ENVIO_PRESO = "Não enviada (ficou parada na fila). Tente de novo.";
 
 /**
  * `housekeeping`: limpeza de hora em hora (spec §4.3, M3-T8; cron no minuto 30, America/Sao_Paulo). Apaga só o
  * que venceu: sessões expiradas, contadores de `rate_limits` com a janela fechada, presença
- * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Devolve
- * quantas linhas saíram de cada tabela (fica no job).
+ * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Revisão do M5a
+ * (menor 1): mensagem do gerenciado em `queued` há mais de 10 min e sem job `wa.send` vivo (o
+ * enfileiramento se perdeu) vira "não enviada", e o atendente reenvia. Devolve quantas linhas
+ * mudaram em cada tabela (fica no job).
  *
  * @param {{ db: import("../../data/types.mjs").Db, log?: any }} deps
  * @param {{ agora?: () => number }} [opts]
@@ -22,6 +27,13 @@ export function createHousekeepingHandler({ db, log = console }, { agora = Date.
       rate_limits: (await db.run("DELETE FROM rate_limits WHERE expires_at <= ?", [t])).changes,
       conversation_viewers: (await db.run("DELETE FROM conversation_viewers WHERE seen_at < ?", [t - VIEWER_TTL_MS])).changes,
       webhook_logs: (await db.run("DELETE FROM webhook_logs WHERE created_at < ?", [new Date(t - WEBHOOK_LOGS_DIAS * 86_400_000).toISOString()])).changes,
+      envios_presos: (
+        await db.run(
+          `UPDATE wa_messages m SET status = 'failed', error = ? WHERE m.status = 'queued' AND m.created_at < ?
+             AND NOT EXISTS (SELECT 1 FROM pgboss.job j WHERE j.name = 'wa.send' AND j.singleton_key = 'wa-send:' || m.id AND j.state IN ('created', 'retry', 'active'))`,
+          [MOTIVO_ENVIO_PRESO, new Date(t - ENVIO_PRESO_MS).toISOString()],
+        )
+      ).changes,
     };
     log.log?.(`[housekeeping] ${Object.entries(apagadas).map(([k, n]) => `${k}=${n}`).join(" ")}`);
     return apagadas;
