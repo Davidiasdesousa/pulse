@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { getDb, hashPassword, hashSecret, openDatabase } from "./db.mjs";
 import { generatePixPayload } from "./pix.mjs";
 import { wrapSqlite } from "./data/db.mjs";
+import { lockResource } from "./data/locks.mjs";
 
 const DEFAULT_HOURS = {
   0: { enabled: false, start: "08:00", end: "12:00", lunchStart: "", lunchEnd: "" },
@@ -155,7 +156,9 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
   const nowIso = now.toISOString();
 
   return await db.tx(async (tx) => {
-    // Checagem dentro da tx: duas chamadas simultaneas nao populam duas vezes.
+    // Checagem dentro da tx: duas chamadas simultaneas nao populam duas vezes (no Postgres,
+    // com a trava abaixo, D20).
+    await lockResource(tx, "seed", "global");
     const existing = await tx.one("SELECT COUNT(*) AS total FROM clinics");
     if (!force && existing && existing.total > 0) {
       return { seeded: false, reason: "already_populated" };

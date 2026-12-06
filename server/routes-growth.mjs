@@ -31,6 +31,7 @@ import {
   toSaoPauloIso,
 } from "./routes-public.mjs";
 import { conferirUrlDeWebhook, deliverWebhook, dispatchWebhookEvent } from "./webhooks.mjs";
+import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_CLINICA_DIR = path.resolve(__dirname, "..", "public", "clinica");
@@ -136,6 +137,10 @@ function slugify(value) {
   return base || `clinica-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+/**
+ * Chame dentro da tx do INSERT: cada candidato e travado (D20, Postgres) antes de conferir,
+ * e o escolhido segue travado ate o COMMIT, entao duas criacoes nao pegam o mesmo slug.
+ */
 async function ensureUniqueSlug(db, desiredSlug, excludeClinicId = null) {
   let candidate = slugify(desiredSlug);
   if (candidate.length < 3) {
@@ -143,6 +148,7 @@ async function ensureUniqueSlug(db, desiredSlug, excludeClinicId = null) {
   }
   let suffix = 1;
   while (true) {
+    await lockResource(db, "clinica-slug", candidate);
     const row = excludeClinicId
       ? await db.one("SELECT id FROM clinics WHERE slug = ? AND id != ? LIMIT 1", [candidate, excludeClinicId])
       : await db.one("SELECT id FROM clinics WHERE slug = ? LIMIT 1", [candidate]);
@@ -1163,7 +1169,7 @@ export function createGrowthAdminRouter(db) {
     const body = req.body || {};
     // Leitura + escrita dependente na mesma transacao (D20).
     const outcome = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM recovery_actions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM recovery_actions WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { status: 404, error: { error: "Ação de recuperação não encontrada.", code: "NOT_FOUND" } };
     }
@@ -1447,7 +1453,7 @@ export function createGrowthAdminRouter(db) {
   router.post("/finance/transactions/:id/pay", async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1516,7 +1522,7 @@ export function createGrowthAdminRouter(db) {
   router.patch("/finance/transactions/:id", async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM transactions WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Lançamento não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1590,8 +1596,11 @@ export function createGrowthAdminRouter(db) {
     const body = req.body || {};
 
     const out = await db.tx(async (tx) => {
+    // Travas (D20, Postgres): o slug pedido, depois a linha da clinica (NO KEY: nao barra
+    // INSERT de quem referencia a clinica).
+    if (body.slug != null && String(body.slug).trim() !== "") await lockResource(tx, "clinica-slug", slugify(body.slug));
     // Padrão dos campos vem da linha relida dentro da tx, não do req.clinic (que pode estar velho).
-    const cur = (await tx.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [clinic.id])) || clinic;
+    const cur = (await tx.one(`SELECT * FROM clinics WHERE id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [clinic.id])) || clinic;
     let nextSlug = cur.slug;
     if (body.slug != null && String(body.slug).trim() !== "") {
       const cleaned = slugify(body.slug);
@@ -1782,6 +1791,8 @@ export function createGrowthAdminRouter(db) {
     const id = makeId("srv");
     const nowIso = new Date().toISOString();
     const out = await db.tx(async (tx) => {
+    // Ordem do servico novo: duas criacoes simultaneas nao pegam o mesmo sort_order (D20).
+    await lockResource(tx, "servico-ordem", clinic.id);
     const maxOrder =
       (await tx.one("SELECT COALESCE(MAX(sort_order), 0) AS m FROM services WHERE clinic_id = ?", [clinic.id]))?.m || 0;
 
@@ -1818,7 +1829,7 @@ export function createGrowthAdminRouter(db) {
   async function handleUpdateService(req, res) {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM services WHERE id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1863,7 +1874,8 @@ export function createGrowthAdminRouter(db) {
   router.delete("/studio/services/:id", async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    // FOR UPDATE: uma consulta nova com este servico (FK) espera a decisao de apagar ou arquivar.
+    const existing = await tx.one(`SELECT id FROM services WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Serviço não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1934,7 +1946,7 @@ export function createGrowthAdminRouter(db) {
   async function handleUpdateProfessional(req, res) {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -1979,7 +1991,8 @@ export function createGrowthAdminRouter(db) {
   router.delete("/studio/professionals/:id", async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    // FOR UPDATE: uma consulta nova com este profissional (FK) espera a decisao de apagar ou arquivar.
+    const existing = await tx.one(`SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
@@ -2432,6 +2445,8 @@ export function createGrowthAdminRouter(db) {
       return res.status(403).json({ error: "Apenas o dono pode remover esta clínica.", code: "CLINIC_FORBIDDEN" });
     }
     const out = await db.tx(async (tx) => {
+    // Remocoes simultaneas do mesmo dono fazem fila: a contagem nunca deixa zero clinicas (D20).
+    await lockResource(tx, "usuario-clinicas", req.user.id);
     const totalClinics =
       (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ?", [req.user.id]))?.n || 0;
     if (totalClinics <= 1) {
@@ -2535,7 +2550,7 @@ export function createGrowthAdminRouter(db) {
   router.patch("/api-keys/:id", async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const existing = await tx.one("SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const existing = await tx.one(`SELECT * FROM api_keys WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!existing) {
       return { early: [404, { error: "Chave API não encontrada.", code: "NOT_FOUND" }] };
     }
@@ -2696,7 +2711,7 @@ export function createGrowthAdminRouter(db) {
 
     // Releitura e gravação na mesma tx, depois da checagem de DNS (que é lenta e fica fora da tx).
     const out = await db.tx(async (tx) => {
-      const existing = await tx.one("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+      const existing = await tx.one(`SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
       if (!existing) return null;
       const nextUrl = checkedUrl ?? existing.url;
       const nextName = body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name;
@@ -2919,6 +2934,8 @@ export function createPublicApiV1Router(db) {
 
     const nowIso = new Date().toISOString();
     const out = await db.tx(async (tx) => {
+    // Trava o telefone na clinica antes da releitura (D20, Postgres).
+    await lockResource(tx, "paciente-tel", `${clinic.id}:${phone}`);
     const existing = await tx.one("SELECT * FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
 
     if (existing) {
@@ -3127,6 +3144,12 @@ export function createPublicApiV1Router(db) {
 
       // Checagem final do horario e escritas na mesma transacao: reservas simultaneas nao furam a agenda.
       const conflito = await db.tx(async (tx) => {
+        // Travas antes das releituras (D20, Postgres): agenda do profissional e, no paciente
+        // novo, o telefone na clinica (ordem canonica de lockResources).
+        await lockResources(tx, [
+          ["agenda", professional.id],
+          ...(novoPaciente ? [["paciente-tel", `${clinic.id}:${novoPaciente.params[3]}`]] : []),
+        ]);
         if (!body.allowOverlap) {
           const recheck = await isProfessionalSlotFree(tx, clinic, professional, startsAt, durationMin);
           if (!recheck.ok) return recheck;
@@ -3232,7 +3255,7 @@ export function createPublicApiV1Router(db) {
   router.post("/appointments/:id/confirm", requireWrite, attachClinic, async (req, res) => {
     const clinic = req.clinic;
     const out = await db.tx(async (tx) => {
-    const appt = await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const appt = await tx.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.id, clinic.id]);
     if (!appt) {
       return { early: [404, { error: "Consulta não encontrada.", code: "NOT_FOUND" }] };
     }

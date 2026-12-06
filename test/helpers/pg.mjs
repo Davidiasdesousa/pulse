@@ -141,10 +141,3 @@ export async function apagarDbsDeTeste() {
     try { await t.drop(); } catch {}
   }
 }
-
-/**
- * Marca de teste de corrida (brief M2-T4 §4): no SQLite a trava global serializava o db.tx;
- * no Postgres (READ COMMITTED, conexoes paralelas) a corrida volta ate a M2-T5 pôr as travas
- * por recurso. No SQLite o teste continua obrigatorio.
- */
-export const CORRIDA_PG = PG_TEST_URL ? { todo: "M2-T5: trava por recurso no Postgres" } : {};

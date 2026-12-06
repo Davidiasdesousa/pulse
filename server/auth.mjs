@@ -765,6 +765,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
     // Contagem de usuarios + insercao na mesma transacao: setups simultaneos criam um so dono.
     const created = await db.tx(async (tx) => {
+      // Postgres (D20): trava a tabela contra INSERT de qualquer origem ate o COMMIT; dois
+      // setups (ou setup e outro cadastro) fazem fila e o segundo ve a contagem certa.
+      if (tx.dialect === "postgres") await tx.run("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
       const count = (await tx.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
       if (count > 0) return false;
       const firstClinic = await tx.one("SELECT id FROM clinics ORDER BY created_at ASC LIMIT 1");

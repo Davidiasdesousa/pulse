@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-resched-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -44,7 +44,7 @@ before(async () => {
       fim = s.endsAt;
     }
   }
-  assert.ok(slots.length >= 3);
+  assert.ok(slots.length >= 4);
   ctx = { service, prof, slots };
 });
 
@@ -72,7 +72,7 @@ async function reservar(startsAt, i) {
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", CORRIDA_PG, async () => {
+test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", async () => {
   const token = await reservar(ctx.slots[0].startsAt, 1);
   const alvo = ctx.slots[1];
   const reag = postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: alvo.startsAt, professionalId: ctx.prof.id });
@@ -89,14 +89,16 @@ test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é re
   assert.ok(!row.notes.includes("Reagendado"));
 });
 
-test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", CORRIDA_PG, async () => {
+// Sem corrida (chamadas em sequência). Horário próprio (slots[3]): o slots[1] é disputado pelo
+// teste anterior e pode ter ficado ocupado pelo reagendamento que venceu.
+test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", async () => {
   const token = await reservar(ctx.slots[2].startsAt, 2);
   assert.equal((await postar(`/api/public/confirm/${token}`, { action: "cancel" })).status, 200);
-  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[1].startsAt, professionalId: ctx.prof.id });
+  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[3].startsAt, professionalId: ctx.prof.id });
   assert.equal(res.status, 409);
   const n = await db.one(
     "SELECT COUNT(*) AS n FROM appointments WHERE professional_id = ? AND starts_at = ? AND status NOT IN ('cancelled','no_show')",
-    [ctx.prof.id, ctx.slots[1].startsAt],
+    [ctx.prof.id, ctx.slots[3].startsAt],
   );
   assert.equal(n.n, 0);
 });

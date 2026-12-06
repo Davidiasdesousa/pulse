@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-fila-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -83,7 +83,7 @@ async function novoPix(apt, valor = 8000) {
   return id;
 }
 
-test("dois pagamentos simultâneos geram uma transação", CORRIDA_PG, async () => {
+test("dois pagamentos simultâneos geram uma transação", async () => {
   const apt = await novoAtendimento();
   const transactionId = await novoPix(apt);
   const respostas = await Promise.all(
@@ -110,7 +110,7 @@ test("pagamentos manuais separados (dois cartões de R$ 50) continuam permitidos
   assert.equal(row.n, 2);
 });
 
-test("iniciar e finalizar simultâneos nunca reabrem uma consulta encerrada", CORRIDA_PG, async () => {
+test("iniciar e finalizar simultâneos nunca reabrem uma consulta encerrada", async () => {
   for (let i = 0; i < 3; i++) {
     const apt = await novoAtendimento();
     const [a, b] = await Promise.all([
@@ -124,7 +124,7 @@ test("iniciar e finalizar simultâneos nunca reabrem uma consulta encerrada", CO
   }
 });
 
-test("remover duas fotos da galeria em paralelo tira as duas", CORRIDA_PG, async () => {
+test("remover duas fotos da galeria em paralelo tira as duas", async () => {
   const urls = ["/midia/cli_a/img_a.png", "/midia/cli_a/img_b.png"];
   await db.run("UPDATE clinics SET gallery_json = ? WHERE id = 'cli_a'", [JSON.stringify(urls.map((url) => ({ url, alt: "x" })))]);
   const respostas = await Promise.all(
@@ -141,7 +141,7 @@ test("remover duas fotos da galeria em paralelo tira as duas", CORRIDA_PG, async
   assert.deepEqual(JSON.parse(row.gallery_json), []);
 });
 
-test("cadastro simultâneo do mesmo e-mail cria um só usuário e um só membro", CORRIDA_PG, async () => {
+test("cadastro simultâneo do mesmo e-mail cria um só usuário e um só membro", async () => {
   const email = "novo@teste.com";
   const respostas = await Promise.all(
     Array.from({ length: 6 }, () => api("/acessos", "POST", { name: "Novo", email, password: "senha-inicial-123", accesses: ["recepcao"] })),

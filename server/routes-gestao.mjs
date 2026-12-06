@@ -5,6 +5,7 @@ import { audit } from "./security.mjs";
 import { createProblemasRouter } from "./problemas.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
 import { hasAccess } from "./auth.mjs";
+import { forUpdate } from "./data/locks.mjs";
 
 /*
  * Gestão do dono: relatório do mês e contratos.
@@ -580,8 +581,9 @@ export function createGestaoRouter(db) {
       return falhou(err);
     }
   };
+  /** Dentro de uma tx (h != db) a linha do contrato vem travada (FOR UPDATE, D20). */
   const getContract = async (req, h = db) => {
-    const c = await h.one("SELECT * FROM contracts WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
+    const c = await h.one(`SELECT * FROM contracts WHERE id = ? AND clinic_id = ?${h === db ? "" : forUpdate(h)}`, [req.params.id, req.clinic.id]);
     if (!c) throw fail(404, "Contrato não encontrado.", "NOT_FOUND");
     // Recepção fecha contrato com paciente; convênio, prefeitura e empresa são da gestão.
     if (c.kind !== "paciente" && !hasAccess(req)) throw fail(403, "Contrato de convênio fica com a gestão.", "ROLE_FORBIDDEN");
@@ -751,7 +753,7 @@ export function createGestaoRouter(db) {
       let pix = await generatePixQr(dadosPix(txid));
       // O QR foi gerado fora da tx; a parcela pode ter sido recebida/cancelada nesse meio tempo (mesmo 409 do pre-check).
       await db.tx(async (tx) => {
-        const agora = await tx.one("SELECT status, pix_txid FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [t.id, c.id, req.clinic.id]);
+        const agora = await tx.one(`SELECT status, pix_txid FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?${forUpdate(tx)}`, [t.id, c.id, req.clinic.id]);
         if (!agora) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
         if (agora.status !== "pending") throw fail(409, agora.status === "paid" ? "Essa parcela já foi recebida." : "Parcela cancelada.", "NOT_PENDING");
         // Outra chamada ja gravou um txid: adota o gravado (QR e so calculo local), para a resposta bater com o banco.
@@ -776,7 +778,7 @@ export function createGestaoRouter(db) {
       const c = await getContract(req);
       // Leitura do status da parcela + baixa dependente na mesma transação (D20).
       const { t, metodo } = await db.tx(async (tx) => {
-        const t = await tx.one("SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?", [req.params.txId, c.id, req.clinic.id]);
+        const t = await tx.one(`SELECT * FROM transactions WHERE id = ? AND contract_id = ? AND clinic_id = ?${forUpdate(tx)}`, [req.params.txId, c.id, req.clinic.id]);
         if (!t) throw fail(404, "Parcela não encontrada.", "NOT_FOUND");
         if (t.status !== "pending") throw fail(409, "Essa parcela não está a receber.", "NOT_PENDING");
         const metodo = ["pix", "dinheiro", "cartao_credito", "cartao_debito", "transferencia"].includes(String(req.body?.method)) ? String(req.body.method) : t.method || "pix";
@@ -800,6 +802,8 @@ export function createGestaoRouter(db) {
       const id = makeId("tx");
       // Leitura da cobrança do mês + lançamento dependente na mesma transação (D20).
       const { p, due } = await db.tx(async (tx) => {
+        // Linha do contrato travada (D20, Postgres): duas cobrancas do mesmo mes fazem fila.
+        await tx.one(`SELECT id FROM contracts WHERE id = ?${forUpdate(tx)}`, [c.id]);
         const p = await production(tx, c, month);
         if (p.charge) throw fail(409, "A cobrança deste mês já foi lançada.", "ALREADY_BILLED");
         if (p.billableCents <= 0) throw fail(400, "Nenhum atendimento concluído neste mês para cobrar.", "NOTHING_TO_BILL");

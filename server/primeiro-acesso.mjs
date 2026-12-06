@@ -9,6 +9,7 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId } from "./db.mjs";
+import { forUpdate } from "./data/locks.mjs";
 import { DEMO_EMAIL } from "./security.mjs";
 
 /** Colunas novas. Clínicas que já existiam antes do assistente ficam como "já feito". */
@@ -101,7 +102,7 @@ export function createPrimeiroAcessoRouter(db) {
     const registro = String(req.body?.registro || "").trim().slice(0, 80);
     // Leitura do membro e escrita dependente na mesma transação (D20).
     const profId = await db.tx(async (tx) => {
-      const membro = await tx.one("SELECT * FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [req.user.id, req.clinic.id]);
+      const membro = await tx.one(`SELECT * FROM clinic_members WHERE user_id = ? AND clinic_id = ?${forUpdate(tx)}`, [req.user.id, req.clinic.id]);
       if (!membro) return null;
       let id = membro.professional_id;
       if (id && (await tx.one("SELECT 1 FROM professionals WHERE id = ? AND clinic_id = ?", [id, req.clinic.id]))) {

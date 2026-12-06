@@ -16,6 +16,7 @@ import { makeId, normalizePhoneDigits } from "./db.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
+import { forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data", "whatsapp");
@@ -233,7 +234,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.
     await db.tx(async (tx) => {
     await getConnection(clinicId);
-    const conn = await tx.one("SELECT * FROM wa_connections WHERE clinic_id = ?", [clinicId]);
+    const conn = await tx.one(`SELECT * FROM wa_connections WHERE clinic_id = ?${forUpdate(tx)}`, [clinicId]);
     const all = decryptJson(conn.config_enc, {});
     const current = all[provider] || {};
     const next = { ...current };
@@ -352,11 +353,16 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return candidates.find((c) => samePhone(c.phone, clean)) || null;
   }
 
+  /** Chave da trava do contato (D20): os 8 ultimos digitos, a mesma folga do samePhone (9o digito). */
+  const chaveContato = (clinicId, phone) => `${clinicId}:${digitsOnly(phone).slice(-8)}`;
+
   async function upsertContact(clinicId, { phone, name, jid }, q = db) {
     const clean = digitsOnly(phone);
     if (!clean) throw Object.assign(new Error("Telefone inválido."), { status: 400 });
     // Procura-e-cria dependentes: atomico para duas mensagens simultaneas nao criarem o contato duas vezes.
     return await q.tx(async (tx) => {
+      // Postgres (D20): trava o telefone antes de procurar (o mesmo numero com e sem o 9o digito cai na mesma chave).
+      await lockResource(tx, "wa-contato-tel", chaveContato(clinicId, clean));
       let contact = await findContactByPhone(clinicId, clean, tx);
       const now = new Date().toISOString();
       if (!contact) {
@@ -416,6 +422,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     if (!digitsOnly(phone) || !body) return null;
     // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
     const gravado = await db.tx(async (tx) => {
+      // Travas antes das releituras (D20, Postgres): o telefone do contato e o waId, em ordem canonica.
+      await lockResources(tx, [
+        ["wa-contato-tel", chaveContato(clinicId, phone)],
+        ...(waId ? [["wa-msg", `${clinicId}:${waId}`]] : []),
+      ]);
       if (await isDuplicate(clinicId, waId, tx)) return null;
       const isNew = !(await findContactByPhone(clinicId, phone, tx));
       const contact = await upsertContact(clinicId, { phone, name, jid }, tx);
