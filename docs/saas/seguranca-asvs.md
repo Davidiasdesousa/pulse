@@ -32,7 +32,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | A2 | `/midia/<B>/img_*` servido no host da clínica A | Média | **Corrigido** `3b039b0` (M10-T1) |
 | A3 | Em produção atrás do Traefik (que não é loopback), o `trust proxy` padrão deixava `req.secure` falso: cookie de sessão sem `Secure` nem `__Host-` e sem HSTS. Além disso, `req.ip` virava o IP do proxy, e todos os limitadores por IP passavam a ser um balde só: 30 senhas erradas de qualquer pessoa travariam o login de todos | **Alta** (V3.4, V14.1, V2.2) | **Corrigido** `025ba11`: o boot SaaS em produção com https exige `PULSO_TRUST_PROXY` |
 | A4 | O tratador global de erros não registrava o 5xx, e em produção devolvia `err.code` (código do driver do Postgres) | Média (V7.1, V7.4) | **Corrigido** `0e861dc` |
-| A5 | Rotas públicas por token e o agendamento público (`/clinic/:slug/book`) sem limite de tentativas por IP | Média (V11.1.4) | Pendente (P1). Ver "Avaliação" |
+| A5 | Rotas públicas por token e o agendamento público (`/clinic/:slug/book`) sem limite de tentativas por IP | Média (V11.1.4) | **Corrigido** (P1, pedido do controlador): `server/limite-publico.mjs`. Ver "Avaliação" |
 | A6 | Membros da clínica sem segundo fator. O TOTP é obrigatório só para a equipe da plataforma | Média (V2.2, V4.3.1) | Pendente (P2) |
 | A7 | Senha mínima de 10 caracteres (o ASVS pede 12) e sem checagem contra senhas vazadas | Baixa (V2.1.1, V2.1.7) | Pendente (P3) |
 | A8 | Sem aviso por e-mail quando a senha ou o e-mail mudam | Baixa (V2.2.3, V2.5.5) | Pendente (P3) |
@@ -49,7 +49,12 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 - No host de outra clínica, o token responde igual a um inexistente (A1), então não há oráculo entre clínicas.
 - Por isso o risco de enumeração é baixo e o achado é **Médio**: falta o controle anti-automação do V11.1.4, não há quebra de confidencialidade.
 - O agendamento público é o ponto mais sensível. Um robô pode encher a agenda de uma clínica e criar pacientes falsos. Não sai WhatsApp do servidor no agendamento: o paciente recebe só um link `wa.me`.
-- Correção proposta (P1): limitador no Postgres (M3-T5), escopo `publico-ip`, contando só as **falhas** (404/401) das rotas por token e **todo** POST de agendamento por IP, com 429 e `Retry-After`. Ajustar a passada 3c da suíte, que faz muitas tentativas do mesmo IP. Fica para antes do go-live (M11). Está no Registro de decisões.
+- **Correção (P1, feita):** `server/limite-publico.mjs`, no limitador do Postgres (M3-T5), com a chave em `req.ip`, que é confiável com `PULSO_TRUST_PROXY` (A3). Os limites são:
+  - leitura por token (confirmação, triagem, proposta, ICS): **60 por minuto por IP**;
+  - escrita (confirmar, cancelar, remarcar, triagem, aceitar proposta, agendar): **10 por minuto por IP**, somando todas as clínicas;
+  - agendamento público: teto de **30 agendamentos aceitos por hora por clínica**. Só conta o que criou consulta (o pedido recusado devolve a vaga), e o teto de uma clínica não pesa na outra.
+
+  Acima do limite, a resposta é 429 `RATE_LIMITED` com `Retry-After`. Os valores mudam por `PULSO_PUBLICO_LEITURAS_POR_MIN`, `PULSO_PUBLICO_ESCRITAS_POR_MIN` e `PULSO_PUBLICO_AGENDAMENTOS_POR_HORA`. Ligação nas rotas: `server/routes-public.mjs:577`, `:584`, `:902`, `:1000`, `:1194`, `:1245`, `:1343`, `:1478`, `:1627`. Teste: `test/limite-publico.test.mjs` (429 com `Retry-After`, IPs separados, leitura e escrita com contadores separados, vaga devolvida, clínica B fora do teto de A).
 
 ## V1: Arquitetura
 
@@ -179,7 +184,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | ID | Requisito | Status | Evidência |
 |---|---|---|---|
 | 8.1.1, 8.2.1 | Sem cache de dado sensível | Atende | `Cache-Control: no-store` em `/api/` (`server/security.mjs:172-173`); arquivo de paciente `private, no-store` (`server/fila.mjs:54`) |
-| 8.1.4 | Detecção de volume anormal | Parcial | Limitadores (V2.2.1); sem alerta (A5) |
+| 8.1.4 | Detecção de volume anormal | Parcial | Limitadores (V2.2.1 e as rotas públicas do paciente, `server/limite-publico.mjs`); sem alerta (P6) |
 | 8.1.5, 8.1.6 | Backup e proteção do backup | Infra | Backup horário do Coolify (D14), M9a; retenção nos textos legais |
 | 8.2.2 | Nada sensível no armazenamento do navegador | Atende | `localStorage` só com preferências e o id da clínica ativa (`src/lib/api.ts`, `src/App.tsx`) |
 | 8.3.1 | Dado sensível fora da URL | Parcial | Sessão e chave da API fora da URL; os links do paciente levam o token no caminho, por desenho (`Referrer-Policy: strict-origin-when-cross-origin`, `server/security.mjs:164`) |
@@ -211,7 +216,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 |---|---|---|---|
 | 11.1.1 | Passos na ordem | Atende | Máquinas de estado (consulta, contrato, cobrança: `server/billing/estado.mjs`) |
 | 11.1.2, 11.1.5 | Limites de negócio | Atende | Limites do plano dentro da tx (`server/billing/limites.mjs:93`, `server/fila.mjs:875-883`) |
-| 11.1.4 | Anti-automação nas funções expostas | **Parcial** (A5) | Login, cadastro, forgot, MFA e chave da API, sim; rotas por token e agendamento público, não |
+| 11.1.4 | Anti-automação nas funções expostas | Atende | Login, cadastro, forgot, MFA e chave da API (V2.2.1). Rotas por token e agendamento público: limite por IP e teto por clínica (`server/limite-publico.mjs`, A5) |
 | 11.1.6 | Corrida (TOCTOU) | Atende | D20: travas (`server/data/locks.mjs`) e testes de corrida |
 | 11.1.7, 11.1.8 | Monitorar e alertar abuso | Parcial | `/system` do superadmin (filas, falhas); sem alerta automático |
 
@@ -306,7 +311,7 @@ A revisão dedicada da M10y não foi repetida. Os achados dela estão sendo corr
 
 | # | O quê | Quando |
 |---|---|---|
-| P1 | Limitador `publico-ip` no Postgres: falhas das rotas por token e todo POST de agendamento público por IP (A5) | Antes do go-live (M11) |
+| P1 | ~~Limitador `publico-ip` nas rotas por token e no agendamento público (A5)~~ | **Feito** (`server/limite-publico.mjs`) |
 | P2 | Segundo fator (TOTP) opcional para membros da clínica e obrigatório para o dono (A6) | M12, ou antes se o piloto pedir |
 | P3 | Senha de 12 caracteres, lista de senhas vazadas e e-mail de aviso na troca de senha ou e-mail (A7, A8) | M11 |
 | P4 | Padrão de ociosidade da sessão no SaaS (A9) | Decisão no go-live |
