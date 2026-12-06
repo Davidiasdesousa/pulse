@@ -1776,6 +1776,11 @@ export function createGrowthAdminRouter(db) {
       if (cleaned.length < 3) {
         return { early: [400, { error: "O slug deve ter pelo menos 3 caracteres.", code: "INVALID_SLUG" }] };
       }
+      // Com a raiz (M8), o slug vira o subdominio <slug>.<raiz>: os reservados (app, admin, www...)
+      // sao hosts da plataforma. Recusa sempre, para o slug valer quando a raiz for ligada.
+      if (SUBDOMINIOS_RESERVADOS.has(cleaned)) {
+        return { early: [400, { error: "Este endereço é reservado pela plataforma. Escolha outro.", code: "SLUG_RESERVED" }] };
+      }
       const conflict = await tx.one("SELECT id FROM clinics WHERE slug = ? AND id != ? LIMIT 1", [cleaned, clinic.id]);
       if (conflict) {
         return { early: [409, { error: "Este endereço (slug) já está em uso por outra clínica.", code: "SLUG_IN_USE" }] };

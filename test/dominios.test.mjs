@@ -120,3 +120,14 @@ test("limite por clinica e corrida: o mesmo dominio cadastrado ao mesmo tempo po
   assert.equal(quarto.status, 409);
   assert.equal(quarto.json.code, "DOMAIN_LIMIT");
 });
+
+test("slug reservado (app, admin, www, ...) nao se escolhe no estudio: viraria o host da plataforma (revisao M8, menor 1)", async () => {
+  for (const slug of ["admin", "APP", "www", "api", "superadmin"]) {
+    const r = await A.http("PATCH", "/api/admin/studio/clinic", { cookie: donaA, body: { slug } });
+    assert.deepEqual([r.status, r.json.code], [400, "SLUG_RESERVED"], slug);
+  }
+  assert.equal((await A.db.one("SELECT slug FROM clinics WHERE id = 'cli_dom_a'")).slug, "dom-a");
+  const ok = await A.http("PATCH", "/api/admin/studio/clinic", { cookie: donaA, body: { slug: "dom-a-nova" } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  await A.http("PATCH", "/api/admin/studio/clinic", { cookie: donaA, body: { slug: "dom-a" } });
+});
