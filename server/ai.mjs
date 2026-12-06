@@ -856,7 +856,10 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   }
 
   /** Chamado pelo WhatsApp a cada mensagem recebida. */
-  async function onInbound({ clinicId, contactId, text, mediaOnly, isNew }) {
+  async function onInbound({ clinicId, contactId, text, mediaOnly, isNew, maisNova = true }) {
+    // Mensagem gravada atrasada (retentativa do wa.inbound) com entrada mais nova do contato ja na
+    // conversa: a IA (e a regra) respondem so a mais nova, que ja disparou o proprio ticket.
+    if (maisNova === false) return;
     const s = await lerSettings(clinicId);
     const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
     if (!contact || isPaused(contact)) return;

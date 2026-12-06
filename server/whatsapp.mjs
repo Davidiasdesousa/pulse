@@ -385,9 +385,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     });
   }
 
-  async function insertMessage(clinicId, contactId, { direction, author = "", body, meta = {}, waId = null, status, error = null }, q = db) {
+  /**
+   * `createdAt`: hora da mensagem no provedor (entrada pela fila, revisao do M3b I1); sem ela, agora.
+   * A conversa ordena por created_at, entao uma mensagem gravada atrasada (retentativa do job)
+   * entra no lugar certo, e o resumo do contato so anda para frente.
+   */
+  async function insertMessage(clinicId, contactId, { direction, author = "", body, meta = {}, waId = null, status, error = null, createdAt = null }, q = db) {
     const id = makeId("wam");
-    const now = new Date().toISOString();
+    const now = createdAt || new Date().toISOString();
     return await q.tx(async (tx) => {
       await tx.run(
         `
@@ -397,13 +402,20 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         [id, clinicId, contactId, direction, author, body, JSON.stringify(meta || {}), waId, status, error, now],
       );
       const preview = String(body || "").replace(/\s+/g, " ").slice(0, 140);
-      if (direction === "in") {
-        await tx.run("UPDATE wa_contacts SET last_message_at = ?, last_preview = ?, unread_count = unread_count + 1 WHERE id = ?", [now, preview, contactId]);
-      } else {
-        await tx.run("UPDATE wa_contacts SET last_message_at = ?, last_preview = ? WHERE id = ?", [now, preview, contactId]);
-      }
+      const maisNova = "CASE WHEN last_message_at IS NULL OR last_message_at <= ? THEN";
+      await tx.run(
+        `UPDATE wa_contacts SET last_preview = ${maisNova} ? ELSE last_preview END, last_message_at = ${maisNova} ? ELSE last_message_at END${direction === "in" ? ", unread_count = unread_count + 1" : ""} WHERE id = ?`,
+        [now, preview, now, now, contactId],
+      );
       return await tx.one("SELECT * FROM wa_messages WHERE id = ?", [id]);
     });
+  }
+
+  /** Ja existe mensagem de entrada do contato com hora maior que a desta? */
+  async function temEntradaMaisNova(contactId, message, q = db) {
+    return Boolean(
+      await q.one("SELECT 1 FROM wa_messages WHERE contact_id = ? AND direction = 'in' AND id != ? AND created_at > ? LIMIT 1", [contactId, message.id, message.created_at]),
+    );
   }
 
   async function isDuplicate(clinicId, waId, q = db) {
@@ -415,33 +427,38 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
    * `wa.inbound` espera a distribuicao e a IA (que so enfileira `ai.reply`) terminarem; quem
    * responde HTTP na hora (Baileys no processo) nao espera.
    */
-  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null }, { esperarGanchos = false, refazerGanchos = false } = {}) {
+  async function handleInbound(clinicId, { phone, name, text, waId = null, meta = {}, jid = null, sentAt = null }, { esperarGanchos = false, refazerGanchos = false } = {}) {
     const body = String(text || "").trim().slice(0, 8000);
     if (!digitsOnly(phone) || !body) return null;
+    const createdAt = instanteDoProvedor(sentAt);
     // Duplicata + contato + mensagem na mesma tx: o mesmo waId chegando duas vezes ao mesmo tempo grava uma so.
     const gravado = await db.tx(async (tx) => {
       if (await isDuplicate(clinicId, waId, tx)) return null;
       const isNew = !(await findContactByPhone(clinicId, phone, tx));
       const contact = await upsertContact(clinicId, { phone, name, jid }, tx);
-      const message = await insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received" }, tx);
-      return { contact, message, isNew };
+      const message = await insertMessage(clinicId, contact.id, { direction: "in", body, meta, waId, status: "received", createdAt }, tx);
+      const maisNova = !(await temEntradaMaisNova(contact.id, message, tx));
+      return { contact, message, isNew, maisNova };
     });
     if (!gravado) {
       // Retentativa do job `wa.inbound` (o worker caiu ou falhou depois de gravar): a mensagem ja
       // esta no banco, mas a distribuicao e a IA podem nao ter rodado. Dispara de novo (a IA so
       // agenda; o ticket descarta a resposta repetida). Reentrega do provedor continua ignorada.
       if (refazerGanchos && waId) {
-        const ja = await db.one("SELECT id, contact_id FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId]);
+        const ja = await db.one("SELECT id, contact_id, created_at FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId]);
         if (ja) {
-          const ganchos = fireHook("onInbound", { clinicId, contactId: ja.contact_id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew: false });
+          const maisNova = !(await temEntradaMaisNova(ja.contact_id, ja));
+          const ganchos = fireHook("onInbound", { clinicId, contactId: ja.contact_id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew: false, maisNova });
           if (esperarGanchos) await ganchos;
         }
       }
       return { duplicate: true };
     }
-    const { contact, message, isNew } = gravado;
+    const { contact, message, isNew, maisNova } = gravado;
     // Fora da tx. Sem esperarGanchos, sem aguardar: regras automaticas mandam mensagem pelo WhatsApp.
-    const ganchos = fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew });
+    // `maisNova`: falso quando ja ha entrada mais nova (pela hora do provedor) do contato; a IA
+    // so responde a mais nova (a resposta dela ja leva esta no historico).
+    const ganchos = fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew, maisNova });
     if (esperarGanchos) await ganchos;
     return { contactId: contact.id, messageId: message.id };
   }
@@ -902,11 +919,19 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
  * a rota do webhook valida, chama isto e enfileira (M3-T4). Grupo, broadcast, mensagem enviada
  * pelo proprio numero e evento sem texto ficam de fora.
  *
- * @returns {Array<{ phone: string, name: string, text: string, waId: string|null }>}
+ * `sentAt` (ISO) so aparece quando o provedor manda a hora da mensagem e ela e plausivel
+ * (ver instanteDoProvedor): a gravacao usa essa hora, para a conversa ficar na ordem do provedor
+ * mesmo quando o job de uma mensagem e retentado depois das seguintes (revisao do M3b I1).
+ *
+ * @returns {Array<{ phone: string, name: string, text: string, waId: string|null, sentAt?: string }>}
  */
-export function parseWebhookMessages(body = {}) {
-  /** @type {Array<{ phone: string, name: string, text: string, waId: string|null }>} */
+export function parseWebhookMessages(body = {}, agora = Date.now()) {
+  /** @type {Array<{ phone: string, name: string, text: string, waId: string|null, sentAt?: string }>} */
   const out = [];
+  const comHora = (m, ts) => {
+    const sentAt = instanteDoProvedor(ts, agora);
+    return sentAt ? { ...m, sentAt } : m;
+  };
   if (!body || typeof body !== "object") return out;
 
   // 1) Meta Cloud API
@@ -919,7 +944,7 @@ export function parseWebhookMessages(body = {}) {
           const text = msg?.text?.body || msg?.button?.text || msg?.interactive?.button_reply?.title || "";
           if (!from || !text) continue;
           const name = (val.contacts || []).find((c) => digitsOnly(c?.wa_id) === from)?.profile?.name || from;
-          out.push({ phone: from, name: String(name), text: String(text), waId: msg.id ? String(msg.id) : null });
+          out.push(comHora({ phone: from, name: String(name), text: String(text), waId: msg.id ? String(msg.id) : null }, msg.timestamp));
         }
       }
     }
@@ -932,12 +957,17 @@ export function parseWebhookMessages(body = {}) {
     const jid = String(p.from || "");
     const direct = jid.endsWith("@c.us") || jid.endsWith("@s.whatsapp.net");
     if (body.event === "message" && !p.fromMe && direct && p.body) {
-      out.push({
-        phone: jid.split("@")[0],
-        name: String(p._data?.notifyName || p._data?.pushName || ""),
-        text: String(p.body),
-        waId: p.id ? String(p.id) : null,
-      });
+      out.push(
+        comHora(
+          {
+            phone: jid.split("@")[0],
+            name: String(p._data?.notifyName || p._data?.pushName || ""),
+            text: String(p.body),
+            waId: p.id ? String(p.id) : null,
+          },
+          p.timestamp,
+        ),
+      );
     }
     return out;
   }
@@ -957,7 +987,32 @@ export function parseWebhookMessages(body = {}) {
     Boolean(body.isGroup || body.message?.isGroup) || /@g\.us$|@broadcast$|@newsletter$|-group$/i.test(chat);
   if (!fromMe && !notChat && phone && text) {
     const waId = body.data?.key?.id || body.messageId || body.id || null;
-    out.push({ phone, name: String(body.pushName || body.senderName || ""), text: String(text), waId: waId ? String(waId) : null });
+    // Evolution: data.messageTimestamp (s); Z-API: momment (ms); UAZAPI: message.messageTimestamp.
+    const ts = body.data?.messageTimestamp ?? body.momment ?? body.message?.messageTimestamp ?? body.timestamp;
+    out.push(comHora({ phone, name: String(body.pushName || body.senderName || ""), text: String(text), waId: waId ? String(waId) : null }, ts));
   }
   return out;
+}
+
+const HORA_PASSADO_MAX_MS = 24 * 60 * 60 * 1000;
+const HORA_FUTURO_MAX_MS = 5 * 60 * 1000;
+
+/**
+ * Hora que o provedor deu a mensagem, em ISO, ou null. Aceita segundos ou milissegundos Unix
+ * (numero ou texto) e texto ISO; so vale se estiver entre 24 h atras e 5 min a frente de `agora`
+ * (relogio errado do provedor nao bagunca a conversa).
+ */
+export function instanteDoProvedor(v, agora = Date.now()) {
+  if (v == null || v === "") return null;
+  let ms;
+  if (typeof v === "number" || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+    const n = Number(v);
+    ms = n > 1e12 ? n : n * 1000;
+  } else if (typeof v === "object" && v !== null && "low" in v) {
+    ms = Number(/** @type {any} */ (v).low) * 1000; // Long do protobuf (Baileys/Evolution antigos)
+  } else {
+    ms = Date.parse(String(v));
+  }
+  if (!Number.isFinite(ms) || ms < agora - HORA_PASSADO_MAX_MS || ms > agora + HORA_FUTURO_MAX_MS) return null;
+  return new Date(Math.round(ms)).toISOString();
 }
