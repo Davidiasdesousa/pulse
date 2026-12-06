@@ -94,6 +94,11 @@ export const MinhaConta: React.FC = () => {
                 ? `Plano ${dados.account.planId}.`
                 : "Sem plano escolhido."}
           </span>
+          {dados.account.purgeAt && (
+            <span className="sa-heroi-sub" role="note">
+              Consulta e exportação até {dia(dados.account.purgeAt)}. Depois disso os dados das clínicas são apagados: exporte antes.
+            </span>
+          )}
           <AssinaturaConta />
         </section>
 

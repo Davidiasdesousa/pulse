@@ -198,8 +198,12 @@ test("Minha conta: o dono pede, o job gera os pacotes das clinicas da conta, o e
 });
 
 test("conta cancelada (somente leitura) ainda pede a exportacao; o superadmin pede com motivo, auditado e sem link", async () => {
-  await A.db.run("UPDATE accounts SET status = 'cancelled', cancelled_at = ? WHERE id = 'acc_exp_a'", [new Date().toISOString()]);
+  const cancelada = new Date().toISOString();
+  await A.db.run("UPDATE accounts SET status = 'cancelled', cancelled_at = ? WHERE id = 'acc_exp_a'", [cancelada]);
   try {
+    // Minha conta mostra ate quando da para consultar e exportar (Q7: 90 dias).
+    const mc = await A.http("GET", "/api/admin/conta", { cookie: dono, headers: { "X-Clinic-Id": CLI_A } });
+    assert.equal(mc.json.account.purgeAt, new Date(Date.parse(cancelada) + 90 * 86_400_000).toISOString());
     // Outra escrita continua barrada (423); a exportacao nao.
     const outra = await A.http("POST", "/api/admin/patients", { cookie: dono, headers: { "X-Clinic-Id": CLI_A }, body: { name: "X", phone: "11988887777" } });
     assert.equal(outra.status, 423);

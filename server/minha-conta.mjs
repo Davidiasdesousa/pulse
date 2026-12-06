@@ -3,6 +3,7 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
 import { montarRotasExportacaoConta } from "./lgpd/rotas.mjs";
+import { prazoDoPurge } from "./lgpd/purge.mjs";
 
 /**
  * @param {import("./data/types.mjs").Db} db
@@ -46,6 +47,8 @@ export function createMinhaContaRouter(db, { jobs = null } = {}) {
         trialEndsAt: conta.trial_ends_at || null,
         graceUntil: conta.grace_until || null,
         createdAt: conta.created_at,
+        // M10-T4: conta cancelada le e exporta ate esta data; depois os dados sao apagados.
+        purgeAt: conta.status === "cancelled" && conta.cancelled_at ? prazoDoPurge(conta.cancelled_at)?.toISOString() || null : null,
       },
       owner: { name: dono?.name || "", email: dono?.email || "", emailVerified: Boolean(dono?.email_verified_at) },
       clinics: clinicas.map((c) => ({
