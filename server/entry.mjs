@@ -6,6 +6,10 @@
 const ROLES = new Set(["all", "api", "worker", "migrate"]);
 const role = String(process.env.PULSO_ROLE || "all").trim().toLowerCase();
 
+if (!process.env.PULSO_ROLE && process.env.NODE_ENV === "production") {
+  console.warn("[entry] PULSO_ROLE nao definida em producao: rodando API e worker no mesmo processo (all). Defina api ou worker em cada servico.");
+}
+
 if (!ROLES.has(role)) {
   console.error(`PULSO_ROLE invalido: ${role} (use all, api, worker ou migrate)`);
   process.exit(1);

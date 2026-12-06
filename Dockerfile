@@ -21,7 +21,8 @@ COPY --from=builder /app/public ./public
 RUN mkdir -p /app/data && chown -R node:node /app/data
 USER node
 EXPOSE 4320
+# Ciente do papel: a API responde /api/health; o worker (sem HTTP) confere o Postgres.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:4320/api/health >/dev/null || exit 1
+  CMD ["node", "scripts/healthcheck.mjs"]
 # PULSO_ROLE=all|api|worker|migrate (padrao all)
 CMD ["node", "server/entry.mjs"]

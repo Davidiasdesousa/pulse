@@ -303,7 +303,7 @@ export async function createApp({
  * servidor, a fila (esperando os jobs em andamento) e o banco.
  */
 export async function startServer({ role = "all", port = Number(process.env.PORT || 4320), host = process.env.HOST || "127.0.0.1" } = {}) {
-  const { app, wa, db } = await createApp({ role });
+  const { app, wa, db, jobs } = await createApp({ role });
   const server = app.listen(port, host, () => {
     console.log(`Pulso (${role}) rodando em http://${host}:${port}`);
     wa.resumeSavedSessions().catch(() => {});
@@ -317,6 +317,8 @@ export async function startServer({ role = "all", port = Number(process.env.PORT
       server.close(() => ok(undefined));
       server.closeIdleConnections();
     });
+    // A fila para antes do WhatsApp: job em andamento ainda pode enviar pela sessão.
+    await jobs.stop().catch(() => {});
     try { await wa.shutdown(); } catch {}
     await db.close().catch(() => {});
     process.exit(0);

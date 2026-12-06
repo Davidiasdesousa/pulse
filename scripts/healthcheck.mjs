@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// HEALTHCHECK da imagem, ciente do papel (PULSO_ROLE):
+//   all/api  GET http://127.0.0.1:$PORT/api/health (liveness; o /api/ready fica para o orquestrador)
+//   worker   sem HTTP: SELECT 1 no Postgres de DATABASE_URL
+//   migrate  roda e sai; nada a conferir
+// Sai 0 se saudável, 1 se não. Tempo máximo 4 s (o Docker espera 5).
+const role = String(process.env.PULSO_ROLE || "all").trim().toLowerCase();
+const limite = setTimeout(() => {
+  console.error("healthcheck: tempo esgotado");
+  process.exit(1);
+}, 4000);
+limite.unref();
+
+async function checar() {
+  if (role === "migrate") return;
+  if (role === "worker") {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL nao definida");
+    const { default: pg } = await import("pg");
+    const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+    try {
+      await c.connect();
+      await c.query("SELECT 1");
+    } finally {
+      await c.end().catch(() => {});
+    }
+    return;
+  }
+  const port = Number(process.env.PORT || 4320);
+  const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3500) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+try {
+  await checar();
+  process.exit(0);
+} catch (e) {
+  console.error(`healthcheck (${role}): ${e instanceof Error ? e.message : e}`);
+  process.exit(1);
+}
