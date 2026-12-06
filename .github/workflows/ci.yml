@@ -40,5 +40,8 @@ jobs:
           for i in $(seq 1 30); do docker exec ${{ job.services.postgres.id }} pg_isready -U pulso -d pulso && break; sleep 1; done
           test "$(docker exec ${{ job.services.postgres.id }} psql -U pulso -d pulso -tAc 'SHOW max_connections')" = "200"
       - run: npm ci
+      # Revisao de seguranca (M10-T5): dependencia de producao com vulnerabilidade alta ou critica
+      # derruba o CI. As de dev (vite, tsc) ficam fora: nao vao para a imagem.
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
       - run: npm test
