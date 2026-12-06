@@ -98,11 +98,19 @@ const tiposDoPool = {
  * por contexto so com filho ativo/fila, filho nunca aguardado desfeito antes do
  * COMMIT/RELEASE do pai, "tx ja encerrada" com `cause`) e o mesmo deadlock conhecido.
  *
- * Ordem no client: o `pg` enfileira as consultas de um client na ordem em que sao chamadas.
- * Por isso os comandos de controle (cancelar filho + RELEASE/COMMIT) sao emitidos de forma
- * sincrona, num mesmo tick, e o contexto e marcado como encerrado no mesmo tick: nada
- * emitido depois entra no meio, e o que ja estava na fila roda antes (como no SQLite, onde
- * tudo e sincrono).
+ * Ordem no client: cada tx tem uma fila propria (cadeia de Promises) na frente do client; as
+ * consultas saem uma por vez, na ordem em que foram chamadas (nao usa a fila interna do
+ * `pg`, deprecada para o pg@9). Por isso os comandos de controle (cancelar filho +
+ * RELEASE/COMMIT) sao enfileirados de forma sincrona, num mesmo tick, e o contexto e marcado
+ * como encerrado no mesmo tick: nada chamado depois entra no meio, e o que ja estava na fila
+ * roda antes (como no SQLite, onde tudo e sincrono). Depois que o client volta ao pool, a
+ * fila recusa qualquer consulta ("client da tx ja devolvido ao pool").
+ *
+ * DIFERENCA DO SQLITE (savepoint): o SAVEPOINT vai ao banco e volta de forma assincrona. Se
+ * o pai (ou a tx de topo) termina antes de o SAVEPOINT voltar, o filho e desfeito e o
+ * callback dele nem roda (a promessa rejeita "tx ja encerrada"); no SQLite o callback ja
+ * teria comecado. Para o filho rodar, aguarde-o (ou um sinal emitido de dentro dele) antes
+ * de o pai terminar.
  *
  * Falha em SQL de savepoint (`ROLLBACK TO`/`RELEASE`, inclusive ao cancelar um filho) marca
  * a tx de topo como falha: o COMMIT vira ROLLBACK e a tx rejeita (com `cause`).
@@ -118,29 +126,46 @@ const tiposDoPool = {
  * enquanto ele esta emprestado); se o ROLLBACK falhar, o client e descartado
  * (`release(err)`). Erros de clients ociosos do pool sao ignorados (o pool ja os descarta).
  *
+ * Pool e contexto perdido: uma operacao do `db` externo sem tx viva no contexto (contexto
+ * assincrono perdido, ou vinda de outra requisicao) vai para OUTRA conexao do pool. Uma tx
+ * que aguarda uma operacao dessas pode travar: com o pool cheio (todas as conexoes presas em
+ * tx que esperam conexao), ou num lock de linha que a propria tx segura (a outra conexao
+ * espera o COMMIT, que espera ela). Sem timeout isso fica preso para sempre; por isso
+ * `connectionTimeoutMillis` (espera por conexao do pool) e `idleTimeoutMillis` sao repassados
+ * ao Pool. Dentro de tx, use o handle `tx` (ou mantenha o contexto do ALS).
+ *
+ * Protocolo: `one`/`all`/`run` usam sempre o protocolo estendido (um comando so, mesmo sem
+ * parametros); `script` usa o simples (varios comandos, sem parametros).
+ *
  * @param {string} url  connection string (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)
- * @param {{max?: number}} [opts]
+ * @param {{max?: number, connectionTimeoutMillis?: number, idleTimeoutMillis?: number}} [opts]
  * @returns {Db}
  */
 export function createPgDb(url, opts = {}) {
-  const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 10, types: tiposDoPool });
+  /** @type {import("pg").PoolConfig} */
+  const config = { connectionString: url, max: opts.max ?? 10, types: tiposDoPool };
+  if (opts.connectionTimeoutMillis !== undefined) config.connectionTimeoutMillis = opts.connectionTimeoutMillis;
+  if (opts.idleTimeoutMillis !== undefined) config.idleTimeoutMillis = opts.idleTimeoutMillis;
+  const pool = new pg.Pool(config);
   // Client ocioso que cai (ex.: Postgres reiniciou) emite "error" no pool; sem listener o
   // processo cairia. O pool ja remove o client; a proxima consulta abre outro.
   pool.on("error", () => {});
   const als = new AsyncLocalStorage();
 
-  /** @param {{query: Function}} q pool ou client */
+  /** Protocolo estendido sempre: um comando so por chamada, mesmo sem parametros. */
+  const consulta = (sql, params = []) => ({ text: traduzir(sql), values: params, queryMode: "extended" });
+  /** @param {{query: Function}} q pool ou fila do client da tx */
   const ops = {
-    async one(q, sql, params = []) {
-      const r = await q.query(traduzir(sql), params);
+    async one(q, sql, params) {
+      const r = await q.query(consulta(sql, params));
       return r.rows[0];
     },
-    async all(q, sql, params = []) {
-      const r = await q.query(traduzir(sql), params);
+    async all(q, sql, params) {
+      const r = await q.query(consulta(sql, params));
       return r.rows;
     },
-    async run(q, sql, params = []) {
-      const r = await q.query(traduzir(sql), params);
+    async run(q, sql, params) {
+      const r = await q.query(consulta(sql, params));
       return { changes: r.rowCount ?? 0 };
     },
     async script(q, sql) {
@@ -302,14 +327,27 @@ export function createPgDb(url, opts = {}) {
     client.on("error", aoErro);
     /** @type {Error|undefined} */
     let descartar;
+    // Fila propria na frente do client: uma consulta por vez, na ordem de chamada.
+    let fila = Promise.resolve();
+    let devolvido = false;
+    const q = {
+      query(...args) {
+        const r = fila.then(() => {
+          if (devolvido) throw new Error("client da tx ja devolvido ao pool");
+          return client.query(...args);
+        });
+        fila = r.catch(() => {});
+        return r;
+      },
+    };
     const ctx = {
-      aberta: true, pai: null, topo: null, client,
+      aberta: true, pai: null, topo: null, client: q,
       tail: Promise.resolve(), n: 0, filho: null, falha: null,
     };
     ctx.topo = ctx;
     try {
       try {
-        await client.query("BEGIN");
+        await q.query("BEGIN");
       } catch (err) {
         descartar = err;
         throw err;
@@ -319,7 +357,7 @@ export function createPgDb(url, opts = {}) {
         if (ctx.falha) throw new Error("tx desfeita: falha em SQL de savepoint", { cause: ctx.falha });
         // Mesmo tick: desfaz o filho ativo, emite o COMMIT e encerra o contexto.
         const ps = cancelarFilho(ctx);
-        const commit = client.query("COMMIT");
+        const commit = q.query("COMMIT");
         ctx.aberta = false;
         const [r] = await Promise.all([commit, ...ps]);
         if (ctx.falha) throw new Error("tx desfeita: falha em SQL de savepoint", { cause: ctx.falha });
@@ -329,7 +367,7 @@ export function createPgDb(url, opts = {}) {
       } catch (err) {
         ctx.aberta = false;
         try {
-          await client.query("ROLLBACK");
+          await q.query("ROLLBACK");
         } catch (rbErr) {
           descartar = /** @type {Error} */ (rbErr);
         }
@@ -338,6 +376,7 @@ export function createPgDb(url, opts = {}) {
     } finally {
       ctx.aberta = false;
       client.off("error", aoErro);
+      devolvido = true;
       client.release(descartar ?? erroConexao ?? undefined);
     }
   }

@@ -16,6 +16,12 @@ export const comTimeout = async (p, ms = 2000) => {
     clearTimeout(timer);
   }
 };
+/** Sinal manual: `s.ok()` resolve `s.p`. Sincroniza os casos sem depender de tempo. */
+export const sinal = () => {
+  let ok;
+  const p = new Promise((r) => { ok = r; });
+  return { p, ok: () => ok() };
+};
 export const count = async (db) => (await db.one("SELECT COUNT(*) AS n FROM t")).n;
 export const ins = (h, v) => h.run("INSERT INTO t (v) VALUES (?)", [v]);
 export const vals = async (db) => (await db.all("SELECT v FROM t ORDER BY id")).map((r) => r.v);
@@ -304,17 +310,21 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
   caso("pai encerra com filho em andamento: filho cancelado, db externo cai no caminho normal", async () => {
     const db = await novoDb();
     let filho;
+    const iniciou = sinal();
+    const portao = sinal();
     await assert.rejects(comTimeout(db.tx(async (tx) => {
       filho = tx.tx(async (sp) => {
         await ins(sp, "c1");
-        await espera(30);
+        iniciou.ok();
+        await portao.p; // solto so depois que a tx de topo terminou
         await assert.rejects(ins(sp, "c2"), /encerrada/);
         await db.run("INSERT INTO t (v) VALUES (?)", ["c-db"]); // sem tx viva: caminho normal, autocommit
       });
       filho.catch(() => {});
-      await espera(5);
+      await iniciou.p;
       throw new Error("p");
     })), /^Error: p$/);
+    portao.ok();
     await assert.rejects(filho, /encerrada/);
     assert.deepEqual(await vals(db), ["c-db"]);
     await semTxAberta(db);
@@ -322,19 +332,20 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
 
   caso("neto aberto depois do fim da tx de topo rejeita sem emitir SQL", async () => {
     const db = await novoDb();
-    let soltar;
-    const portao = new Promise((r) => { soltar = r; });
+    const iniciou = sinal();
+    const portao = sinal();
     let chamou = false;
     let filho;
     await db.tx(async (tx) => {
       filho = tx.tx(async (sp) => {
-        await portao;
+        iniciou.ok();
+        await portao.p;
         await assert.rejects(sp.tx(async () => { chamou = true; }), /encerrada/);
       });
       filho.catch(() => {});
-      await espera(5);
+      await iniciou.p;
     });
-    soltar();
+    portao.ok();
     await assert.rejects(filho, /encerrada/);
     assert.equal(chamou, false);
     await semTxAberta(db);
@@ -344,10 +355,17 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
 
   caso("escrita do pai durante filho aberto espera e nao e desfeita pelo rollback do filho", async () => {
     const db = await novoDb();
+    const iniciou = sinal();
+    const portao = sinal();
     await comTimeout(db.tx(async (tx) => {
       await Promise.all([
-        tx.tx(async (sp) => { await ins(sp, "filho"); await espera(20); throw new Error("f"); }).catch(() => {}),
-        (async () => { await espera(5); await ins(tx, "parent-concurrent"); })(),
+        tx.tx(async (sp) => { await ins(sp, "filho"); iniciou.ok(); await portao.p; throw new Error("f"); }).catch(() => {}),
+        (async () => {
+          await iniciou.p; // filho aberto e com escrita
+          const op = (async () => { await ins(tx, "parent-concurrent"); })(); // espera o filho na fila do pai
+          portao.ok();
+          await op;
+        })(),
       ]);
     }));
     assert.deepEqual(await vals(db), ["parent-concurrent"]);
@@ -355,10 +373,17 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
 
   caso("db externo cujo contexto e o pai tambem espera o filho aberto", async () => {
     const db = await novoDb();
+    const iniciou = sinal();
+    const portao = sinal();
     await comTimeout(db.tx(async (tx) => {
       await Promise.all([
-        tx.tx(async (sp) => { await ins(sp, "filho"); await espera(20); throw new Error("f"); }).catch(() => {}),
-        (async () => { await espera(5); await db.run("INSERT INTO t (v) VALUES (?)", ["pai-db"]); })(),
+        tx.tx(async (sp) => { await ins(sp, "filho"); iniciou.ok(); await portao.p; throw new Error("f"); }).catch(() => {}),
+        (async () => {
+          await iniciou.p; // filho aberto e com escrita
+          const op = (async () => { await db.run("INSERT INTO t (v) VALUES (?)", ["pai-db"]); })(); // espera o filho na fila do pai
+          portao.ok();
+          await op;
+        })(),
       ]);
     }));
     assert.deepEqual(await vals(db), ["pai-db"]);
@@ -390,13 +415,16 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
     const db = await novoDb();
     let rodou = false;
     let irmaoB;
+    const iniciouA = sinal();
+    const portaoA = sinal();
     await assert.rejects(comTimeout(db.tx(async (tx) => {
-      tx.tx(async () => { await espera(20); }).catch(() => {});
+      tx.tx(async () => { iniciouA.ok(); await portaoA.p; }).catch(() => {});
       irmaoB = tx.tx(async (sp) => { rodou = true; await ins(sp, "b"); });
       irmaoB.catch(() => {});
-      await espera(5);
+      await iniciouA.p; // A aberto, B na fila
       throw new Error("p");
     })), /^Error: p$/);
+    portaoA.ok();
     await assert.rejects(irmaoB, /encerrada/);
     assert.equal(rodou, false);
     await semTxAberta(db);
@@ -442,16 +470,20 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
   caso("filho nunca aguardado e desfeito quando o pai confirma", async () => {
     const db = await novoDb();
     let filho;
+    const iniciou = sinal();
+    const portao = sinal();
     await comTimeout(db.tx(async (tx) => {
       await ins(tx, "pai");
       filho = tx.tx(async (sp) => {
         await ins(sp, "c1");
-        await espera(30);
+        iniciou.ok();
+        await portao.p;
         await ins(sp, "c2");
       });
       filho.catch(() => {});
-      await espera(5);
+      await iniciou.p; // c1 gravado no savepoint; o pai confirma sem aguardar o filho
     }));
+    portao.ok();
     await assert.rejects(filho, /encerrada/);
     assert.deepEqual(await vals(db), ["pai"]);
     await semTxAberta(db);
@@ -460,15 +492,18 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
   caso("neto nunca aguardado: pai de savepoint confirma, neto e filho cancelado somem", async () => {
     const db = await novoDb();
     let neto;
+    const iniciou = sinal();
+    const portao = sinal();
     await comTimeout(db.tx(async (tx) => {
       await ins(tx, "topo");
       await tx.tx(async (f) => {
         await ins(f, "f");
-        neto = f.tx(async (n) => { await ins(n, "n1"); await espera(30); await ins(n, "n2"); });
+        neto = f.tx(async (n) => { await ins(n, "n1"); iniciou.ok(); await portao.p; await ins(n, "n2"); });
         neto.catch(() => {});
-        await espera(5);
+        await iniciou.p;
       });
     }));
+    portao.ok();
     await assert.rejects(neto, /encerrada/);
     assert.deepEqual(await vals(db), ["topo", "f"]);
   });
@@ -476,20 +511,23 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
   caso("db externo de neto cancelado com o topo vivo grava no ancestral vivo", async () => {
     const db = await novoDb();
     let neto;
-    let netoGravou;
-    const gravou = new Promise((r) => { netoGravou = r; });
+    const iniciou = sinal();
+    const portao = sinal();
+    const gravou = sinal();
     await assert.rejects(comTimeout(db.tx(async (tx) => {
       await tx.tx(async (f) => {
         neto = f.tx(async (n) => {
           await ins(n, "n1");
-          await espera(30);
+          iniciou.ok();
+          await portao.p; // solto depois que o filho f terminou (e cancelou o neto)
           await db.run("INSERT INTO t (v) VALUES (?)", ["n-db"]); // neto e filho encerrados: cai no topo
-          netoGravou();
+          gravou.ok();
         });
         neto.catch(() => {});
-        await espera(5);
+        await iniciou.p;
       });
-      await gravou; // o topo segue vivo ate o neto gravar
+      portao.ok();
+      await gravou.p; // o topo segue vivo ate o neto gravar
       await ins(tx, "topo");
       assert.deepEqual(await vals(tx), ["n-db", "topo"]); // dentro da tx do topo
       throw new Error("p"); // e desfeita com ela (nao foi autocommit)
@@ -501,14 +539,37 @@ export function registrarCasosDb({ nome, novoDb, semTxAberta, skip = false }) {
   caso("filho que lanca depois do pai encerrar rejeita encerrada com a causa original", async () => {
     const db = await novoDb();
     let filho;
+    const iniciou = sinal();
+    const portao = sinal();
     await db.tx(async (tx) => {
-      filho = tx.tx(async () => { await espera(20); throw new Error("orig"); });
+      filho = tx.tx(async () => { iniciou.ok(); await portao.p; throw new Error("orig"); });
       filho.catch(() => {});
-      await espera(5);
+      await iniciou.p;
     });
+    portao.ok();
     const err = await filho.catch((e) => e);
     assert.match(err.message, /encerrada/);
     assert.match(err.cause.message, /orig/);
+  });
+
+  caso("tx de topo termina com op do pai na fila atras de filho ativo: a op rejeita sem gravar", async () => {
+    const db = await novoDb();
+    let filho;
+    let opPai;
+    const iniciou = sinal();
+    const portao = sinal();
+    await comTimeout(db.tx(async (tx) => {
+      filho = tx.tx(async () => { iniciou.ok(); await portao.p; });
+      filho.catch(() => {});
+      await iniciou.p;
+      opPai = ins(tx, "pai-na-fila"); // espera o filho (fila do pai), que nunca e aguardado
+      opPai.catch(() => {});
+    }));
+    portao.ok(); // o filho cancelado termina e solta a fila do pai, ja encerrado
+    await assert.rejects(opPai, /^Error: tx ja encerrada$/);
+    await assert.rejects(filho, /encerrada/);
+    assert.deepEqual(await vals(db), []);
+    await semTxAberta(db);
   });
 
   // Os savepoints sao numerados por adaptador: no Db novo, o primeiro e sp_1. Soltar o
