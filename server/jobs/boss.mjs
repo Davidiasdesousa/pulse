@@ -92,7 +92,9 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.BILLING_DAILY]: { retryLimit: 1, retryDelay: 600, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
   // Retenção de 180 dias (acima dos 14 do padrão do pg-boss): o purge real sai com startAfter de
   // dias depois do aviso (M10-T4). Pacote pronto não é refeito na retentativa.
-  [QUEUES.TENANT_EXPORT]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
+  // Revisao M10y (I-3): 2 h cobrem um pacote no teto (PULSO_EXPORT_MAX_BYTES, 1 GiB) e e a mesma
+  // janela em que um pedido pendente segura o purge (EXPORTACAO_EM_CURSO_MS).
+  [QUEUES.TENANT_EXPORT]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 7200, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   [QUEUES.TENANT_PURGE]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   // Regravar o YAML é idempotente: 2 retentativas e o cron de 10 min cobre o resto.
   [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
@@ -114,6 +116,10 @@ const QUEUE_POLICY = Object.freeze({
   [QUEUES.DOMAINS_SYNC]: "stately",
   // Uma recifragem por vez (na fila ou rodando).
   [QUEUES.SECRETS_REENCRYPT]: "exclusive",
+  // Revisao M10y (I-3): por conta (singletonKey `tenant.export:<conta>`), uma exportacao rodando e
+  // no maximo uma esperando; o job pega todos os pedidos pendentes da conta. A politica so vale em
+  // fila nova (o pg-boss nao troca a politica de fila existente).
+  [QUEUES.TENANT_EXPORT]: "stately",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */

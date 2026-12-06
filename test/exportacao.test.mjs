@@ -6,8 +6,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import path from "node:path";
-import { QUEUES } from "../server/jobs/boss.mjs";
-import { FORA_DA_EXPORTACAO, TABELAS_DA_CLINICA, ehColunaSegredo, linkDoPacote, montarPacote } from "../server/lgpd/exportacao.mjs";
+import { QUEUES, QUEUE_OPTIONS } from "../server/jobs/boss.mjs";
+import { EXPORTACAO_EM_CURSO_MS, FORA_DA_EXPORTACAO, TABELAS_DA_CLINICA, ehColunaSegredo, exportarConta, formatarExportacao, linkDoPacote, montarPacote, solicitarExportacao } from "../server/lgpd/exportacao.mjs";
 import { criarZip, lerZip } from "../server/lgpd/zip.mjs";
 import { encryptJson } from "../server/secrets.mjs";
 import { createLocalStorage, storageKey } from "../server/storage/index.mjs";
@@ -230,4 +230,103 @@ test("conta cancelada (somente leitura) ainda pede a exportacao; o superadmin pe
   } finally {
     await A.db.run("UPDATE accounts SET status = 'active', cancelled_at = NULL WHERE id = 'acc_exp_a'");
   }
+});
+
+// ---------------------------------------------------------------------------
+// Revisao de seguranca M10y
+// ---------------------------------------------------------------------------
+
+test("revisao M10y, I-3: pacote acima do teto falha cedo com EXPORT_TOO_LARGE, sem retentar e sem objeto no storage", async () => {
+  const id = `exp_grande_${rand}`;
+  await A.db.run("INSERT INTO tenant_exports (id, account_id, clinic_id, status, origin, reason, created_at) VALUES (?, 'acc_exp_b', ?, 'pending', 'platform', 'teste', ?)", [
+    id,
+    CLI_B,
+    new Date().toISOString(),
+  ]);
+  const antes = (await storage.list(`clinics/${CLI_B}/exports/`)).length;
+  // Teto de 64 bytes: so os arquivos da clinica ja passam. Nao lanca (a fila nao tenta de novo).
+  const r = await exportarConta(A.db, { storage, log: {}, env: { PULSO_EXPORT_MAX_BYTES: "64" } }, { accountId: "acc_exp_b", exportIds: [id] });
+  assert.equal(r.prontos, 0);
+  const row = await A.db.one("SELECT * FROM tenant_exports WHERE id = ?", [id]);
+  assert.equal(row.status, "failed");
+  assert.match(row.error, /^EXPORT_TOO_LARGE/);
+  assert.equal((await storage.list(`clinics/${CLI_B}/exports/`)).length, antes, "nada gravado");
+  const tela = formatarExportacao(row);
+  assert.equal(tela.errorCode, "EXPORT_TOO_LARGE");
+  assert.equal(tela.error, "Exportação grande demais: fale com o suporte.");
+  // A estimativa e a rede de seguranca no proprio zip: passou do teto, para.
+  const z = criarZip({ maxBytes: 100 });
+  await z.adicionar("a.bin", crypto.randomBytes(60), { comprimir: false });
+  await assert.rejects(() => z.adicionar("b.bin", crypto.randomBytes(60), { comprimir: false }), (e) => e.code === "EXPORT_TOO_LARGE");
+  await A.db.run("DELETE FROM tenant_exports WHERE id = ?", [id]);
+});
+
+test("revisao M10y, I-3: tabelas lidas em paginas sem perder nem repetir linha; fila com teto e uma exportacao por conta", async () => {
+  const now = new Date().toISOString();
+  for (let i = 0; i < 7; i += 1) {
+    await A.db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", [`pat_pag_${i}`, CLI_A2, `Pag ${i}`, `1199999000${i}`, now, now]);
+  }
+  try {
+    const { buf } = await montarPacote(A.db, storage, { clinicId: CLI_A2, exportId: "exp_pag", pagina: 2 });
+    const ids = JSON.parse(lerZip(buf).get("dados/patients.json").toString("utf8")).map((p) => p.id);
+    const esperado = (await A.db.all("SELECT id FROM patients WHERE clinic_id = ? ORDER BY id", [CLI_A2])).map((p) => p.id);
+    assert.deepEqual([...ids].sort(), esperado);
+    assert.equal(new Set(ids).size, ids.length);
+  } finally {
+    await A.db.run("DELETE FROM patients WHERE id LIKE 'pat_pag_%'");
+  }
+  // expireInSeconds cobre o tempo de um pacote no teto, e a fila nao roda duas da mesma conta.
+  assert.equal(QUEUE_OPTIONS[QUEUES.TENANT_EXPORT].expireInSeconds * 1000, EXPORTACAO_EM_CURSO_MS);
+  const chamadas = [];
+  const jobs = { enqueue: async (fila, dados, opts) => (chamadas.push({ fila, dados, opts }), "job-x") };
+  const r = await solicitarExportacao(A.db, jobs, { accountId: "acc_exp_b", origem: "platform", motivo: "teste", ignorarAndamento: true });
+  assert.ok(r.jobId);
+  assert.equal(chamadas[0].opts.singletonKey, "tenant.export:acc_exp_b");
+  // O job que roda pega tambem os pedidos pendentes da conta que ficaram sem job (fila stately).
+  const pendentes = (await A.db.all("SELECT id FROM tenant_exports WHERE account_id = 'acc_exp_b' AND status = 'pending'")).map((x) => x.id);
+  assert.ok(pendentes.length >= 1);
+  const g = await exportarConta(A.db, { storage, log: {} }, { accountId: "acc_exp_b", exportIds: [] });
+  assert.equal(g.prontos, pendentes.length);
+});
+
+test("revisao M10y, menores 4 e 6: chave invalida no storage e pulada; trilha do suporte sai sem IP nem usuario", async () => {
+  const now = new Date().toISOString();
+  await A.db.run(
+    "INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at) VALUES (?, ?, ?, 'support.read', 'GET', '/api/admin/patients', 200, '10.9.8.7', 'Mozilla suporte', ?, ?)",
+    [`aud_sup_${rand}`, "usr_admin_plataforma", CLI_A, JSON.stringify({ suporte: { id: "imp_1", admin: "usr_admin_plataforma", motivo: "chamado 42" } }), now],
+  );
+  await A.db.run(
+    "INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at) VALUES (?, ?, ?, 'admin.write', 'POST', '/api/admin/patients', 201, '10.1.1.1', 'Mozilla dona', '{}', ?)",
+    [`aud_dona_${rand}`, "usr_da_dona", CLI_A, now],
+  );
+  const torto = {
+    ...storage,
+    list: async (p) => [...(await storage.list(p)), { key: `${p}exames/../../cli_exp_b/exames/exm_1.pdf`, size: 10 }],
+  };
+  try {
+    const { buf } = await montarPacote(A.db, torto, { clinicId: CLI_A, exportId: "exp_torto" });
+    const zip = lerZip(buf);
+    assert.ok(![...zip.values()].some((c) => c.toString("latin1").includes(MARCA_B)));
+    assert.equal(JSON.parse(zip.get("manifesto.json").toString("utf8")).arquivosIgnorados.length, 1);
+    const trilha = JSON.parse(zip.get("dados/audit_log.json").toString("utf8"));
+    const sup = trilha.find((l) => l.id === `aud_sup_${rand}`);
+    assert.equal(sup.action, "support.read");
+    assert.equal(sup.created_at, now);
+    assert.equal(sup.ip, "");
+    assert.equal(sup.user_id, null);
+    assert.equal(sup.user_agent, "");
+    assert.ok(!JSON.stringify(sup).includes("usr_admin_plataforma"), "nem o id do admin no meta");
+    const dona = trilha.find((l) => l.id === `aud_dona_${rand}`);
+    assert.equal(dona.ip, "10.1.1.1", "a trilha da propria clinica fica inteira");
+    assert.equal(dona.user_id, "usr_da_dona");
+  } finally {
+    await A.db.run("DELETE FROM audit_log WHERE id IN (?, ?)", [`aud_sup_${rand}`, `aud_dona_${rand}`]);
+  }
+});
+
+test("revisao M10y, menor 8: nome do zip conta bytes (UTF-8), nao caracteres", async () => {
+  const z = criarZip();
+  await z.adicionar("dados/ação-é.json", "{}");
+  const lido = lerZip(z.finalizar());
+  assert.ok(lido.has("dados/ação-é.json"));
 });
