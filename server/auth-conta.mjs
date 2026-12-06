@@ -2,7 +2,7 @@
 // verificacao de e-mail e redefinicao de senha. Montado antes do router de auth antigo, entao
 // tambem desliga o /api/auth/setup no modo SaaS.
 import express from "express";
-import { addClinicMember, createRateLimiter, createSession, getSessionUser, listClinicsForUser, sanitizeUser, setSessionCookie } from "./auth.mjs";
+import { SUPORTE_NEGADO, addClinicMember, createRateLimiter, createSession, getSessionUser, listClinicsForUser, sanitizeUser, setSessionCookie } from "./auth.mjs";
 import { assertLimit, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
 import { hashPasswordAsync, hashSecret, makeId, makeToken } from "./db.mjs";
@@ -265,6 +265,8 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
   router.post("/verify-email/resend", async (req, res) => {
     const session = await getSessionUser(db, req);
     if (!session) return res.status(401).json({ error: "Faca login para continuar.", code: "UNAUTHORIZED" });
+    // Revisao M11 (contas menor 3): como /password e /logout-all, nada da conta pela sessao de suporte.
+    if (session.impersonation) return res.status(403).json(SUPORTE_NEGADO);
     const row = await db.one("SELECT id, name, email, email_verified_at FROM users WHERE id = ?", [session.user.id]);
     if (row.email_verified_at) return res.json({ ok: true, alreadyVerified: true });
     const gate = await resendLimiter.take(`resend:${row.id}`);

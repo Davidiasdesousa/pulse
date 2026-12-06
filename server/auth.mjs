@@ -917,7 +917,7 @@ function tooMany(res, retryAfterSec, message) {
   });
 }
 
-const SUPORTE_NEGADO = { error: "Acesso de suporte: encerre o acesso para mexer na sua conta.", code: "SUPPORT_SESSION" };
+export const SUPORTE_NEGADO = { error: "Acesso de suporte: encerre o acesso para mexer na sua conta.", code: "SUPPORT_SESSION" };
 
 export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, scope: "demo" }) } = {}) {
   const router = express.Router();

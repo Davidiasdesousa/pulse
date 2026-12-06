@@ -74,6 +74,10 @@ test("sessao de 30 min com acesso de recepcao, so na clinica acessada; auditada 
   const senha = await A.http("POST", "/api/auth/password", { cookie, body: { currentPassword: "x", newPassword: "senha-nova-123456" } });
   assert.equal(senha.status, 403);
   assert.equal(senha.json.code, "SUPPORT_SESSION");
+  // Revisao M11 (contas menor 3): nem reenvia a verificacao de e-mail.
+  const reenvio = await A.http("POST", "/api/auth/verify-email/resend", { cookie });
+  assert.equal(reenvio.status, 403);
+  assert.equal(reenvio.json.code, "SUPPORT_SESSION");
   // A sessao normal do superadmin continua de pe (rotas de plataforma nao leem o cookie de suporte).
   assert.equal((await A.http("GET", "/api/platform/me", { cookie })).status, 200);
   await A.http("POST", "/api/platform/impersonate/end", { cookie });
