@@ -54,7 +54,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
  *   aguardado), o filho e desfeito (ROLLBACK TO + RELEASE do savepoint dele, junto com
  *   os descendentes) e suas operacoes posteriores rejeitam "tx ja encerrada". Uma chamada
  *   ao `db` externo de continuacao de filho cancelado, sem tx viva, segue o caminho normal
- *   (autocommit com trava), embora a promessa do filho rejeite "tx ja encerrada".
+ *   (autocommit com trava), embora a promessa do filho rejeite "tx ja encerrada"; se
+ *   ainda houver um ancestral vivo (ex.: neto cancelado com o topo vivo), ela grava nele.
+ * - Falha em SQL de savepoint (ROLLBACK TO/RELEASE, inclusive ao cancelar um filho) marca a
+ *   tx de topo como falha: o COMMIT vira ROLLBACK e a tx rejeita (com `cause`).
  * - Deadlock conhecido (consequencia da fila do pai): dentro de um savepoint, nao aguarde
  *   uma promessa cuja operacao no banco e emitida no contexto do pai (ou de um irmao ja
  *   terminado) DEPOIS que o savepoint abriu; ela espera o filho acabar e o filho espera
@@ -62,7 +65,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
  *     const p = espera(5).then(() => tx.one(sql));
  *     await tx.tx(async () => { await p; });   // trava
  *   Correto: `const r = await tx.one(sql); await tx.tx(...)`.
- * Vale igual no adaptador Postgres (um client por tx).
+ * Vale igual no adaptador Postgres (`createPgDb`, um client por tx; la, alem disso, qualquer
+ * erro de SQL aborta a tx, ver o JSDoc dele).
  *
  * Atencao: se o contexto assincrono se perder (ex.: fila/biblioteca de callbacks
  * criada antes da tx), uma chamada ao `db` externo de dentro da tx espera a trava
@@ -156,14 +160,24 @@ export function wrapSqlite(raw) {
     }
   }
 
+  /** Comando de controle de savepoint; falha marca a tx de topo (o COMMIT vira ROLLBACK). */
+  function spSql(ctx, sql) {
+    try {
+      raw.exec(sql);
+    } catch (err) {
+      if (!ctx.topo.falha) ctx.topo.falha = err;
+      throw err;
+    }
+  }
+
   /** Pai terminando com filho ainda ativo (nunca aguardado): desfaz o filho e descendentes. */
   function cancelarFilho(ctx) {
     const f = ctx.filho;
     if (!f) return;
     ctx.filho = null;
     f.aberta = false;
-    raw.exec(`ROLLBACK TO SAVEPOINT ${f.nome}`);
-    raw.exec(`RELEASE SAVEPOINT ${f.nome}`);
+    spSql(f, `ROLLBACK TO SAVEPOINT ${f.nome}`);
+    spSql(f, `RELEASE SAVEPOINT ${f.nome}`);
   }
 
   /** Abre um SAVEPOINT sob o contexto vivo mais interno (ver comentario do wrapper). */
@@ -176,7 +190,7 @@ export function wrapSqlite(raw) {
       if (!viva(pai)) throw new Error("tx ja encerrada");
       const nome = `sp_${++spSeq}`;
       raw.exec(`SAVEPOINT ${nome}`);
-      const ctx = { aberta: true, pai, tail: Promise.resolve(), n: 0, filho: null, nome };
+      const ctx = { aberta: true, pai, topo: pai.topo, tail: Promise.resolve(), n: 0, filho: null, nome };
       pai.filho = ctx;
       try {
         let resultado;
@@ -188,8 +202,8 @@ export function wrapSqlite(raw) {
             // cancelado pelo pai (ja desfeito)
           } else if (viva(pai)) {
             try {
-              raw.exec(`ROLLBACK TO SAVEPOINT ${nome}`);
-              raw.exec(`RELEASE SAVEPOINT ${nome}`);
+              spSql(ctx, `ROLLBACK TO SAVEPOINT ${nome}`);
+              spSql(ctx, `RELEASE SAVEPOINT ${nome}`);
             } catch (rbErr) {
               throw new Error("falha ao desfazer o savepoint", { cause: rbErr });
             }
@@ -199,7 +213,7 @@ export function wrapSqlite(raw) {
         }
         if (!ctx.aberta || !viva(pai)) throw new Error("tx ja encerrada");
         cancelarFilho(ctx);
-        raw.exec(`RELEASE SAVEPOINT ${nome}`);
+        spSql(ctx, `RELEASE SAVEPOINT ${nome}`);
         return resultado;
       } finally {
         ctx.aberta = false;
@@ -240,9 +254,11 @@ export function wrapSqlite(raw) {
       if (ctxAtual) return savepoint(ctxAtual, fn);
       return locked(async () => {
         raw.exec("BEGIN IMMEDIATE");
-        const ctx = { aberta: true, pai: null, tail: Promise.resolve(), n: 0, filho: null };
+        const ctx = { aberta: true, pai: null, topo: null, tail: Promise.resolve(), n: 0, filho: null, falha: null };
+        ctx.topo = ctx;
         try {
           const resultado = await als.run(ctx, () => fn(criarHandle(ctx)));
+          if (ctx.falha) throw new Error("tx desfeita: falha em SQL de savepoint", { cause: ctx.falha });
           cancelarFilho(ctx);
           raw.exec("COMMIT");
           return resultado;
