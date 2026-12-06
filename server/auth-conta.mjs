@@ -4,7 +4,7 @@
 import express from "express";
 import { addClinicMember, createRateLimiter, createSession, getSessionUser, listClinicsForUser, sanitizeUser, setSessionCookie } from "./auth.mjs";
 import { assertLimit, criarConta, isSaasMode, trialDias } from "./contas.mjs";
-import { lockResource, forUpdate } from "./data/locks.mjs";
+import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
 import { hashPasswordAsync, hashSecret, makeId, makeToken } from "./db.mjs";
 import { inserirClinicaNova } from "./routes-growth.mjs";
 import { audit, getClientIp, origemPublica } from "./security.mjs";
@@ -65,7 +65,7 @@ function hostConfigurado() {
 
 /**
  * Emite um token de uso unico (so o hash fica no banco) e invalida os anteriores do mesmo tipo.
- * @param {import("./data/db.mjs").Db} db
+ * @param {import("./data/types.mjs").Db} db
  * @param {string} userId
  * @param {'verify_email'|'reset_password'} kind
  * @returns {Promise<string>} token cru (vai so no e-mail)
@@ -102,13 +102,13 @@ async function conferirToken(db, raw, kind) {
 }
 
 /**
- * Consome o token dentro da tx (relido com FOR UPDATE: dois usos simultaneos, um so passa).
+ * Consome o token dentro da tx (relido com FOR NO KEY UPDATE: dois usos simultaneos, um so passa).
  * @returns {Promise<{userId: string} | {code: keyof typeof ERRO_TOKEN}>}
  */
 async function consumirToken(tx, raw, kind) {
   const token = typeof raw === "string" ? raw.trim() : "";
   if (!token || token.length > 200) return { code: "INVALID_TOKEN" };
-  const row = await tx.one(`SELECT * FROM auth_tokens WHERE token_hash = ? AND kind = ?${forUpdate(tx)}`, [hashSecret(token), kind]);
+  const row = await tx.one(`SELECT * FROM auth_tokens WHERE token_hash = ? AND kind = ?${forNoKeyUpdate(tx)}`, [hashSecret(token), kind]);
   if (!row) return { code: "INVALID_TOKEN" };
   if (row.used_at) return { code: "TOKEN_USED" };
   if (new Date(row.expires_at).getTime() <= Date.now()) return { code: "TOKEN_EXPIRED" };
@@ -126,7 +126,7 @@ function tooMany(res, retryAfterSec) {
 }
 
 /**
- * @param {import("./data/db.mjs").Db} db
+ * @param {import("./data/types.mjs").Db} db
  * @param {{mailer: {sendEmail: Function}, log?: {error?: Function}}} opts
  */
 export function createContaAuthRouter(db, { mailer, log = console }) {
@@ -208,7 +208,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     let criado;
     try {
       criado = await db.tx(async (tx) => {
-        await lockResource(tx, "user-email", email);
+        await lockResource(tx, "usuario-email", email);
         if (await tx.one("SELECT 1 AS x FROM users WHERE lower(email) = ?", [email])) return false;
         await tx.run(
           `INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at)
@@ -226,8 +226,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     } catch (e) {
       // Corrida que escapou da trava (ex.: e-mail com outra caixa): a UNIQUE do banco decide.
       const err = /** @type {any} */ (e);
-      const emailDuplicado = (err?.code === "23505" && /users_email/.test(String(err?.constraint || "")))
-        || /UNIQUE constraint failed: users\.email/.test(String(err?.message));
+      const emailDuplicado = err?.code === "23505" && /users_email/.test(String(err?.constraint || ""));
       if (emailDuplicado) criado = false;
       else throw e;
     }
@@ -312,7 +311,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       tokenIpLimiter.release(`reset:${ip}`, gate.token);
       return res.status(400).json({ error: `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`, code: "WEAK_PASSWORD" });
     }
-    // Token primeiro: o scrypt so roda para um link valido (a tx confere de novo com FOR UPDATE).
+    // Token primeiro: o scrypt so roda para um link valido (a tx confere de novo com a linha travada).
     const previo = await conferirToken(db, req.body?.token, "reset_password");
     if ("code" in previo) return res.status(400).json({ error: ERRO_TOKEN[previo.code], code: previo.code });
     const passwordHash = await hashPasswordAsync(password);
@@ -322,7 +321,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       const nowIso = new Date().toISOString();
       // Conta nao verificada (regra da revisao do M6a): quem tinha a senha antes pode ter
       // deixado chaves de API; elas caem junto com a senha antiga.
-      const antes = await tx.one("SELECT email_verified_at FROM users WHERE id = ?", [r.userId]);
+      const antes = await tx.one(`SELECT email_verified_at FROM users WHERE id = ?${forNoKeyUpdate(tx)}`, [r.userId]);
       if (antes && !antes.email_verified_at) {
         const rev = await tx.run(
           `UPDATE api_keys SET active = 0

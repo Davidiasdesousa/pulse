@@ -1,6 +1,6 @@
 // Catalogo de planos (M7-T1): leitura, validacao e CRUD em /api/platform/plans. Plano com
 // assinatura ativa (ou em uso por alguma conta) nao se apaga: so se desativa.
-import { forUpdate } from "../data/locks.mjs";
+import { forNoKeyUpdate, forUpdate } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
 import { FEATURES, INTERVALOS, LIMITES, lerFeatures, lerLimites } from "./catalogo.mjs";
 
@@ -10,8 +10,8 @@ const CODIGO = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const MAX_PRECO = 10_000_000;
 const MAX_LIMITE = 1_000_000;
 
-/** `FOR SHARE` no Postgres: segura o plano contra um DELETE concorrente ate o fim da tx. */
-const forShare = (db) => (db.dialect === "postgres" ? " FOR SHARE" : "");
+/** `FOR KEY SHARE` (a trava da FK): segura o plano contra um DELETE concorrente ate o fim da tx, sem barrar a edicao. */
+const FOR_KEY_SHARE = " FOR KEY SHARE";
 
 /** Linha de `plans` -> objeto da API. */
 export function formatPlano(r) {
@@ -35,17 +35,17 @@ export function formatPlano(r) {
 }
 
 /**
- * O plano existe? Dentro de uma tx no Postgres, segura a linha (FOR SHARE) ate o commit.
- * @param {import("../data/db.mjs").Db} db
+ * O plano existe? Dentro de uma tx no Postgres, segura a linha (FOR KEY SHARE) ate o commit.
+ * @param {import("../data/types.mjs").Db} db
  */
 export async function planoExiste(db, planId) {
   if (!planId) return false;
-  return Boolean(await db.one(`SELECT id FROM plans WHERE id = ?${forShare(db)}`, [String(planId)]));
+  return Boolean(await db.one(`SELECT id FROM plans WHERE id = ?${FOR_KEY_SHARE}`, [String(planId)]));
 }
 
 /**
  * MRR estimado: soma do preco mensal (anual / 12) do plano das contas `active` e `overdue`.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  */
 export async function estimarMrr(db) {
   const rows = await db.all(
@@ -135,7 +135,7 @@ const SELECT_PLANOS = `
  * Rotas /plans no router da plataforma (ja atras do requirePlatformAdmin). Leitura para todo
  * admin (auditada); criar, editar e apagar so o dono da plataforma, com motivo.
  * @param {import("express").Router} router
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {{soDono: any, motivoDe: (req: any) => string}} deps
  */
 export function montarRotasPlanos(router, db, { soDono, motivoDe }) {
@@ -174,7 +174,7 @@ export function montarRotasPlanos(router, db, { soDono, motivoDe }) {
       await auditarPlataforma(tx, req, { action: "plan.create", targetType: "plan", targetId: linha.id, reason, meta: { plano: v.dados } });
       return {};
     }).catch((e) => {
-      if (e?.code === "23505" || /UNIQUE constraint failed: plans/.test(String(e?.message))) return { conflito: true };
+      if (e?.code === "23505") return { conflito: true };
       throw e;
     });
     if (out.conflito) return erro(res, 409, "Já existe um plano com esse código.", "PLAN_CODE_TAKEN");
@@ -191,7 +191,7 @@ export function montarRotasPlanos(router, db, { soDono, motivoDe }) {
     if (!cols.length) return erro(res, 400, "Nada para mudar.", "INVALID_PLAN");
     const id = String(req.params.id);
     const achou = await db.tx(async (tx) => {
-      const antes = await tx.one(`SELECT * FROM plans WHERE id = ?${forUpdate(tx)}`, [id]);
+      const antes = await tx.one(`SELECT * FROM plans WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
       if (!antes) return false;
       const set = { ...v.dados, updated_at: new Date().toISOString() };
       const ks = Object.keys(set);

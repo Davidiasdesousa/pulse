@@ -6,7 +6,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { makeId } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 import { inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-contratos-"));
@@ -28,7 +28,7 @@ after(async () => {
 
 before(async () => {
   // Latência entre a leitura e a escrita: sem db.tx as corridas abaixo aparecem.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "contratos.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: false,
@@ -71,7 +71,7 @@ const post = (id, rota, body) => fetch(`${base}/api/admin/contracts/${id}/${rota
 const statusDe = (id, status) => post(id, "status", { status });
 const codigos = (rs) => rs.map((r) => r.status);
 
-test("ativações simultâneas do mesmo contrato geram as parcelas uma única vez", CORRIDA_PG, async () => {
+test("ativações simultâneas do mesmo contrato geram as parcelas uma única vez", async () => {
   const contractId = await novoContrato();
   const respostas = await Promise.all(Array.from({ length: 8 }, () => statusDe(contractId, "ativo")));
   const corpos = await Promise.all(respostas.map(async (r) => ({ status: r.status, body: await r.json() })));
@@ -84,29 +84,30 @@ test("ativações simultâneas do mesmo contrato geram as parcelas uma única ve
 });
 
 for (const ordem of [["cancelado", "ativo"], ["ativo", "cancelado"]]) {
-  test(`cancelar e ativar ao mesmo tempo (${ordem.join(" + ")}): estado final consistente`, CORRIDA_PG, async () => {
+  test(`cancelar e ativar ao mesmo tempo (${ordem.join(" + ")}): estado final consistente`, async () => {
     const contractId = await novoContrato();
     const rs = await Promise.all(ordem.map((st) => statusDe(contractId, st)));
     const c = Object.fromEntries(ordem.map((st, i) => [st, rs[i].status]));
     const final = (await db.one("SELECT status FROM contracts WHERE id = ?", [contractId])).status;
     const pend = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ? AND status = 'pending'", [contractId])).n;
     const total = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?", [contractId])).n;
-    if (ordem[0] === "cancelado") {
-      // cancelado vence; ativar um contrato cancelado é transição inválida.
-      assert.deepEqual([c.cancelado, c.ativo], [200, 409], JSON.stringify(c));
-      assert.equal(final, "cancelado");
+    // A ordem de disparo não garante a ordem de chegada na tx (I/O de rede): vale qualquer um
+    // dos dois desfechos consistentes, conforme quem pegou a trava do contrato primeiro.
+    assert.equal(c.cancelado, 200, JSON.stringify(c));
+    assert.equal(final, "cancelado");
+    if (c.ativo === 409) {
+      // cancelado chegou antes; ativar um contrato cancelado é transição inválida.
       assert.equal(total, 0);
     } else {
       // rascunho -> ativo -> cancelado é uma cadeia válida: as duas passam e nada fica pendente.
-      assert.deepEqual([c.ativo, c.cancelado], [200, 200], JSON.stringify(c));
-      assert.equal(final, "cancelado");
+      assert.equal(c.ativo, 200, JSON.stringify(c));
       assert.equal(total, 3);
     }
     assert.equal(pend, 0, "contrato cancelado não pode ter parcela pendente");
   });
 }
 
-test("PUT e ativação simultâneos: parcelas batem com o valor final do contrato", CORRIDA_PG, async () => {
+test("PUT e ativação simultâneos: parcelas batem com o valor final do contrato", async () => {
   const contractId = await novoContrato();
   const [p, a] = await Promise.all([
     fetch(`${base}/api/admin/contracts/${contractId}`, { method: "PUT", headers, body: JSON.stringify({ totalCents: 60000, items: [] }) }),
@@ -120,7 +121,7 @@ test("PUT e ativação simultâneos: parcelas batem com o valor final do contrat
   assert.equal(soma, ct.total_cents, `parcelas=${soma} contrato=${ct.total_cents} put=${p.status}`);
 });
 
-test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", CORRIDA_PG, async () => {
+test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", async () => {
   const contractId = await novoContrato();
   assert.equal((await statusDe(contractId, "ativo")).status, 200);
   const parcela = await db.one("SELECT id FROM transactions WHERE contract_id = ? ORDER BY due_date LIMIT 1", [contractId]);
@@ -134,7 +135,7 @@ test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", CORRID
   assert.equal(pagas, 1);
 });
 
-test("cobranças simultâneas do mesmo mês de convênio lançam uma só cobrança", CORRIDA_PG, async () => {
+test("cobranças simultâneas do mesmo mês de convênio lançam uma só cobrança", async () => {
   const now = new Date().toISOString();
   await db.run("INSERT INTO professionals (id, clinic_id, name, role, created_at) VALUES ('pro_conv', 'cli_contratos', 'Profissional Convenio', 'Medico', ?)", [now]);
   const res = await fetch(`${base}/api/admin/contracts`, {

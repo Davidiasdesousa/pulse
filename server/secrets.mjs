@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * Cofre de segredos: criptografa credenciais (token da Meta, chave de gateway) com AES-256-GCM
- * antes de irem para o banco. Quem copiar so o pulso.sqlite nao consegue ler.
+ * antes de irem para o banco. Quem copiar so o banco nao consegue ler.
  *
  * Chave: PULSO_SECRET_KEY (64 caracteres hex ou base64 de 32 bytes) ou, se ausente,
  * data/.pulso-secret.key gerado na primeira execucao (permissao 600). Em producao prefira

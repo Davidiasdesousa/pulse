@@ -23,7 +23,7 @@ const hashAtivacao = (codigo) =>
  * Codigo de ativacao do TOTP (revisao M6b): gerado pela CLI, uso unico, vale 24 h. So o hash
  * fica no banco. Devolve o codigo cru (XXXX-XXXX-XXXX) ou null se o admin nao existe ou ja
  * tem o TOTP ativo.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  */
 export async function emitirCodigoAtivacao(db, userId, agora = new Date()) {
   const bytes = crypto.randomBytes(12);
@@ -46,7 +46,7 @@ function ativacaoValida(admin, codigo) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** @param {import("../data/db.mjs").Db} db */
+/** @param {import("../data/types.mjs").Db} db */
 export async function getPlatformAdmin(db, userId) {
   if (!userId) return null;
   return (await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [userId])) || null;
@@ -77,7 +77,7 @@ async function lerAdmin(db, req) {
 /**
  * Middleware das rotas /api/platform: sessao (401), admin da plataforma (403), 2FA valido
  * nesta sessao (401 MFA_REQUIRED) e, se pedido, o papel (`owner` > `support`, 403).
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {'owner'|'support'} [role]
  */
 export function requirePlatformAdmin(db, role) {
@@ -104,7 +104,7 @@ export function requirePlatformAdmin(db, role) {
 /**
  * /api/platform/auth: estado, cadastro do TOTP no primeiro acesso e confirmacao do codigo.
  * Exige sessao de admin, nao o 2FA (e aqui que ele e feito).
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  */
 export function createPlatformAuthRouter(
   db,

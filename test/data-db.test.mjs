@@ -1,54 +1,14 @@
 import test, { after, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { createPgDb, translatePlaceholders } from "../server/data/pg.mjs";
 import { registrarCasosDb, comTimeout, count, espera, ins, sinal, vals } from "./helpers/db-cases.mjs";
-import { PG_SKIP, criarBancoDeTeste, urlCom } from "./helpers/pg.mjs";
+import { criarBancoDeTeste, urlCom } from "./helpers/pg.mjs";
 
 // O pg avisa (DeprecationWarning, uma vez por processo) quando client.query() e chamado com
 // outra consulta em andamento. O adaptador usa fila propria por client: o aviso nao pode sair.
 const avisosPg = [];
 process.on("warning", (w) => { if (/already executing a query/.test(w.message)) avisosPg.push(w); });
-
-// ---------- SQLite ----------
-
-function novoSqlite() {
-  const raw = new DatabaseSync(":memory:");
-  raw.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
-  return wrapSqlite(raw);
-}
-
-registrarCasosDb({
-  nome: "sqlite",
-  novoDb: async () => novoSqlite(),
-  semTxAberta: async (db) => { assert.notEqual(db.raw.isTransaction, true); },
-});
-
-test("[sqlite] consulta de fora espera a tx (trava global)", async () => {
-  const db = novoSqlite();
-  let liberar;
-  const portao = new Promise((r) => { liberar = r; });
-  const txP = db.tx(async (tx) => {
-    await tx.run("INSERT INTO t (v) VALUES (?)", ["dentro"]);
-    await portao;
-    throw new Error("falha");
-  });
-  const foraP = db.run("INSERT INTO t (v) VALUES (?)", ["fora"]);
-  await espera(50);
-  liberar();
-  await assert.rejects(txP, /falha/);
-  await foraP;
-  assert.deepEqual(await vals(db), ["fora"]);
-});
-
-test("[sqlite] repasse legado removido", () => {
-  const db = novoSqlite();
-  assert.equal(db.prepare, undefined);
-  assert.equal(db.exec, undefined);
-  assert.ok(db.raw);
-});
 
 // ---------- translatePlaceholders (sem banco) ----------
 
@@ -67,11 +27,11 @@ test("translatePlaceholders: numeracao, aspas escapadas, identificadores e comen
   assert.equal(translatePlaceholders("WHERE a = ? AND b IN (?, ?) AND c = '?'''"), "WHERE a = $1 AND b IN ($2, $3) AND c = '?'''");
 });
 
-// ---------- Postgres (so com PULSO_TEST_DATABASE_URL) ----------
+// ---------- Postgres ----------
 
-const banco = PG_SKIP ? null : await criarBancoDeTeste();
-const admin = banco ? new pg.Pool({ connectionString: banco.url, max: 2 }) : null;
-admin?.on("error", () => {});
+const banco = await criarBancoDeTeste();
+const admin = new pg.Pool({ connectionString: banco.url, max: 2 });
+admin.on("error", () => {});
 /** @type {Map<object, string>} db -> schema/application_name do caso */
 const abertos = new Map();
 /** Dbs do caso em andamento: fechados no afterEach (nao acumula conexoes). */
@@ -106,15 +66,14 @@ async function semTxAbertaPg(db) {
 }
 
 after(async () => {
-  if (!banco) return;
   await fecharTodos([...abertos.keys()]);
   await admin.end();
   await banco.apagar();
 });
 
-registrarCasosDb({ nome: "postgres", novoDb: novoPg, semTxAberta: semTxAbertaPg, skip: PG_SKIP });
+registrarCasosDb({ nome: "postgres", novoDb: novoPg, semTxAberta: semTxAbertaPg });
 
-const pgTest = (titulo, fn) => test(`[postgres] ${titulo}`, { skip: PG_SKIP }, fn);
+const pgTest = (titulo, fn) => test(`[postgres] ${titulo}`, fn);
 
 pgTest("consulta de fora nao espera a tx (outra conexao do pool)", async () => {
   const db = await novoPg();

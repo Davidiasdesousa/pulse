@@ -1,28 +1,23 @@
 /**
  * Enche o banco LOCAL com 3 meses de operação da clínica demo (cli_helena), para prints.
- *   node scripts/popular-3-meses.mjs                       (SQLite: PULSO_DB_PATH ou o padrão)
- *   DATABASE_URL=postgres://... node scripts/popular-3-meses.mjs   (Postgres: migra e semeia se preciso)
+ *   DATABASE_URL=postgres://... node scripts/popular-3-meses.mjs   (migra e semeia se preciso)
  * Pode rodar de novo: apaga o que gerou antes (ids op3_*) e gera tudo outra vez, igual.
  * Não mexe no dia de hoje (o "dia demo", ids apt_demo_*, cuida dele).
  */
 import crypto from "node:crypto";
-import { getDb, openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
+import { createPgDb } from "../server/data/pg.mjs";
+import { migrate } from "../server/migrate.mjs";
+import { seedDatabase } from "../server/seed.mjs";
+import { isDemoEnabled } from "../server/security.mjs";
 
-let db;
-if (process.env.DATABASE_URL) {
-  const { createPgDb } = await import("../server/data/pg.mjs");
-  const { migrate } = await import("../server/migrate.mjs");
-  const { seedDatabase } = await import("../server/seed.mjs");
-  const { isDemoEnabled } = await import("../server/security.mjs");
-  db = createPgDb(process.env.DATABASE_URL, { max: 2 });
-  // Igual ao boot do app: schema pelas migracoes e a clinica de exemplo se o banco esta vazio.
-  await migrate(db);
-  await seedDatabase(db, { withDemoUser: isDemoEnabled() });
-} else {
-  // M2-T7: remover ramo sqlite
-  db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+if (!process.env.DATABASE_URL) {
+  console.error("DATABASE_URL nao definida (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)");
+  process.exit(1);
 }
+const db = createPgDb(process.env.DATABASE_URL, { max: 2 });
+// Igual ao boot do app: schema pelas migracoes e a clinica de exemplo se o banco esta vazio.
+await migrate(db);
+await seedDatabase(db, { withDemoUser: isDemoEnabled() });
 // Horario local de SP (-03:00) -> instante UTC com Z (D4: e assim que o app grava e compara).
 const LOCAL_SP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d-03:00$/;
 const utc = (v) => (typeof v === "string" && LOCAL_SP.test(v) ? new Date(v).toISOString() : v);

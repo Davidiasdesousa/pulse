@@ -15,6 +15,20 @@ import { getEntitlements } from "./entitlements.mjs";
 
 const MB = 1024 * 1024;
 
+/** Par (namespace, id) da trava do limite, para `lockResources` junto com outras travas consultivas. */
+export function chaveLimite(accountId, key) {
+  return /** @type {[string, string]} */ (["account-limit", `${accountId}:${key}`]);
+}
+
+/**
+ * Pega a trava do limite antes de qualquer trava de linha da tx (regra da M2-T5: consultivas
+ * primeiro). O `assertLimit` de depois pega a mesma trava de novo (reentrante na sessao).
+ * @param {import("../data/types.mjs").Db} tx
+ */
+export async function travarLimite(tx, accountId, key) {
+  if (accountId) await lockResource(tx, ...chaveLimite(accountId, key));
+}
+
 const ROTULO = {
   clinics: "clínicas",
   professionals: "profissionais ativos",
@@ -34,7 +48,7 @@ export function erroLimite(key, limite, uso) {
 
 /**
  * Uso atual da conta no limite. `storage_mb` volta em bytes.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  */
 export async function usoAtual(db, accountId, key) {
   const n = async (sql) => Number((await db.one(sql, [accountId]))?.n || 0);
@@ -58,7 +72,7 @@ export async function usoAtual(db, accountId, key) {
  * Lanca `LIMIT_REACHED` (403) se a criacao passar do limite do plano da conta. Sem limite no
  * plano (ou fora do SaaS sem plano), passa. Erro ao ler os direitos nega (503).
  *
- * @param {import("../data/db.mjs").Db} db de preferencia a tx da criacao
+ * @param {import("../data/types.mjs").Db} db de preferencia a tx da criacao
  * @param {string|null|undefined} accountId
  * @param {'clinics'|'professionals'|'members'|'whatsapp_numbers'|'storage_mb'} key
  * @param {{adicionar?: number, userId?: string|null, clinicId?: string|null, bytes?: number}} [opts]
@@ -72,9 +86,9 @@ export async function assertLimit(db, accountId, key, opts = {}) {
   if (!LIMITES.includes(key)) throw new Error(`limite desconhecido: ${key}`);
   if (!accountId) {
     if (process.env.PULSO_SAAS === "1") throw semDireitos(new Error("clinica sem conta"));
-    return; // instalacao propria com dado antigo (SQLite): sem conta, sem limite
+    return; // instalacao propria com dado antigo: sem conta, sem limite
   }
-  await lockResource(db, "account-limit", `${accountId}:${key}`);
+  await lockResource(db, ...chaveLimite(accountId, key));
   let ent;
   try {
     ent = await getEntitlements(db, accountId);

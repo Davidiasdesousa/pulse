@@ -2,12 +2,11 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { base32Decode, base32Encode, otpauthUri, totpGenerate, totpVerify } from "../server/platform/totp.mjs";
 import { emitirCodigoAtivacao } from "../server/platform/auth.mjs";
-import { PG_TEST_URL, criarDbDeTeste } from "./helpers/pg.mjs";
+import { criarDbDeTeste } from "./helpers/pg.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
 // RFC 6238, apendice B (SHA1, segredo ASCII "12345678901234567890", 8 digitos).
@@ -195,23 +194,9 @@ test("CSRF: POST de outra origem e bloqueado em /api/platform", async () => {
 test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove", async () => {
   const run = promisify(execFile);
   const script = path.resolve("scripts/superadmin.mjs");
-  let env;
-  let abrir;
-  let limpar = async () => {};
-  if (PG_TEST_URL) {
-    const t = await criarDbDeTeste({ max: 2 });
-    env = { ...process.env, DATABASE_URL: t.url };
-    abrir = async () => t.db;
-    limpar = t.drop;
-  } else {
-    const arquivo = path.join(A.tmpDir, "cli.sqlite");
-    env = { ...process.env, DATABASE_URL: "", PULSO_DB_PATH: arquivo };
-    abrir = async () => {
-      const { openDatabase } = await import("../server/db.mjs");
-      const { wrapSqlite } = await import("../server/data/db.mjs");
-      return wrapSqlite(openDatabase(arquivo));
-    };
-  }
+  const t = await criarDbDeTeste({ max: 2 });
+  const env = { ...process.env, DATABASE_URL: t.url };
+  const abrir = async () => t.db;
   try {
     const criado = await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "owner", "--senha", "senha-bem-forte-123"], { env });
     assert.match(criado.stdout, /Codigo de ativacao .*: [A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/);
@@ -221,7 +206,6 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     assert.match(comCodigo.totp_activation_hash, /^[0-9a-f]{64}$/, "so o hash fica no banco");
     assert.ok(!criado.stdout.includes(comCodigo.totp_activation_hash));
     assert.equal((await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [u.id])).role, "owner");
-    if (!PG_TEST_URL) await db.close();
 
     await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "support"], { env });
     db = await abrir();
@@ -236,7 +220,6 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
       );
     }
     await assert.rejects(run(process.execPath, [script, "--email", "cli@pulso.app", "--codigo-ativacao"], { env }), "TOTP ativo: so com --reset-totp");
-    if (!PG_TEST_URL) await db.close();
 
     const reset = await run(process.execPath, [script, "--email", "cli@pulso.app", "--reset-totp"], { env });
     assert.match(reset.stdout, /Codigo de ativacao/);
@@ -244,19 +227,16 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     const pa = await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [u.id]);
     assert.deepEqual([pa.totp_secret_enc, pa.totp_enabled_at], [null, null]);
     assert.equal((await db.one("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", [u.id])).n * 1, 0, "sessoes derrubadas");
-    if (!PG_TEST_URL) await db.close();
 
     await run(process.execPath, [script, "--email", "cli@pulso.app", "--remover"], { env });
     db = await abrir();
     assert.equal(await db.one("SELECT 1 AS x FROM platform_admins WHERE user_id = ?", [u.id]), undefined);
     const acoes = (await db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at", [u.id])).map((r) => r.action);
     assert.deepEqual(acoes, ["admin.create", "admin.activation_code", "admin.role", "admin.activation_code", "admin.reset_totp", "admin.activation_code", "admin.remove"]);
-    if (!PG_TEST_URL) await db.close();
 
     await assert.rejects(run(process.execPath, [script, "--email", "naoexiste@pulso.app"], { env }));
   } finally {
-    await limpar();
-    if (!PG_TEST_URL) fs.rmSync(path.join(A.tmpDir, "cli.sqlite"), { force: true });
+    await t.drop();
   }
 });
 

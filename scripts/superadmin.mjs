@@ -12,9 +12,10 @@
  * No primeiro acesso a /superadmin ele cadastra o TOTP no app autenticador, com o codigo de
  * ativacao que esta CLI imprime (uso unico, 24 h). Sem o codigo, quem tem so a senha nao
  * consegue cadastrar o proprio autenticador.
- * Banco: DATABASE_URL (Postgres) ou PULSO_DB_PATH/arquivo padrao (SQLite).
+ * Banco: DATABASE_URL (Postgres, ja migrado pelo app ou por `npm run migrate`).
  */
-import { getDb, hashPassword, makeId } from "../server/db.mjs";
+import { createPgDb } from "../server/data/pg.mjs";
+import { hashPassword, makeId } from "../server/db.mjs";
 import { ATIVACAO_HORAS, PLATFORM_ROLES, emitirCodigoAtivacao } from "../server/platform/auth.mjs";
 
 function arg(name) {
@@ -40,9 +41,11 @@ if (!PLATFORM_ROLES.includes(role)) {
   process.exit(1);
 }
 
-const db = process.env.DATABASE_URL
-  ? (await import("../server/data/pg.mjs")).createPgDb(process.env.DATABASE_URL, { max: 2 })
-  : getDb(); // M2-T7: remover ramo sqlite
+if (!process.env.DATABASE_URL) {
+  console.error("DATABASE_URL nao definida (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)");
+  process.exit(1);
+}
+const db = createPgDb(process.env.DATABASE_URL, { max: 2 });
 
 async function auditar(action, userId, meta = {}) {
   await db.run(

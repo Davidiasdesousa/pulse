@@ -42,7 +42,7 @@ function lerJsonObjeto(json, campo) {
 /**
  * Direitos da conta. Lanca em qualquer inconsistencia (conta inexistente, status desconhecido,
  * plano ausente, JSON quebrado): quem chama nega.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {string} accountId
  * @param {{agora?: Date, env?: Record<string, string|undefined>}} [opts]
  * @returns {Promise<Entitlements>}
@@ -146,7 +146,7 @@ export function negacaoPorDireitos(ent, { method, path }) {
  * Le (uma vez por requisicao) os direitos da conta da clinica ativa e devolve a negacao ou null.
  * Clinica sem conta: fora do SaaS segue sem restricao (dados antigos do SQLite); no SaaS nega.
  * Grava `req.entitlements` (null = sem restricao).
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {any} req precisa de `req.clinic`
  * @param {{obter?: typeof getEntitlements, env?: Record<string, string|undefined>}} [opts]
  */
@@ -174,7 +174,7 @@ export async function conferirDireitos(db, req, { obter = getEntitlements, env =
 /**
  * Middleware: escrita bloqueada em somente leitura (e recurso fora do plano), fail-closed.
  * Precisa de `req.clinic` (depois do activeClinic); no painel ja roda dentro do activeClinic.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  */
 export function enforceWriteAccess(db, opts = {}) {
   return async function writeAccess(req, res, next) {

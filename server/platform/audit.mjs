@@ -5,7 +5,7 @@ import { getClientIp } from "../security.mjs";
 /**
  * Grava uma linha em platform_audit. Chame com a `tx` da propria acao quando houver uma
  * (a trilha entra junto com o efeito, ou nenhum dos dois).
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {any} req
  * @param {{action: string, targetType?: string, targetId?: string, reason?: string, meta?: object, adminUserId?: string|null}} e
  */

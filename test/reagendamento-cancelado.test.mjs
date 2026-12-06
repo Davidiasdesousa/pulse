@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-resched-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -14,10 +14,24 @@ let server;
 let db;
 let base;
 let ctx;
+// Gatilho: logo DEPOIS de uma leitura (inclusive dentro da tx) que case com `re` e com o 1o
+// parametro `id`, roda `fn` (uma vez) antes de devolver o resultado.
+const gatilhos = [];
+const aposLeitura = (re, id, fn) => gatilhos.push({ re, id, fn });
+const comGatilho = (h) => ({
+  ...h,
+  one: async (s, p) => {
+    const r = await h.one(s, p);
+    const i = gatilhos.findIndex((g) => g.re.test(s) && p && p[0] === g.id);
+    if (i >= 0) await gatilhos.splice(i, 1)[0].fn();
+    return r;
+  },
+  tx: (fn) => h.tx((t) => fn(comGatilho(t))),
+});
 
 before(async () => {
   // Latencia depois de cada leitura: o `row` do reagendamento fica velho quando o cancelamento chega no meio.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "agenda.sqlite")));
+  const lento = comGatilho(comLatencia(await dbDeTeste()));
   const created = await createApp({
     db: lento,
     autoSeed: true,
@@ -44,7 +58,7 @@ before(async () => {
       fim = s.endsAt;
     }
   }
-  assert.ok(slots.length >= 3);
+  assert.ok(slots.length >= 6);
   ctx = { service, prof, slots };
 });
 
@@ -70,33 +84,65 @@ async function reservar(startsAt, i) {
   return (await res.json()).appointment.confirmToken;
 }
 
+
+const idDoToken = async (token) => (await db.one("SELECT id FROM appointments WHERE confirm_token = ?", [token])).id;
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", CORRIDA_PG, async () => {
+// Intercalacao forcada: o cancelamento entra logo depois de o reagendamento reler a consulta
+// dentro da tx. Com a trava (FOR NO KEY UPDATE na releitura), o cancelamento espera o
+// reagendamento terminar e vem depois; sem ela, o cancelamento grava no meio e o reagendamento
+// sobrescreve com 'confirmed' (a consulta cancelada e revivida).
+test("cancelamento no meio do reagendamento: espera a vez e a consulta termina cancelada", async () => {
   const token = await reservar(ctx.slots[0].startsAt, 1);
   const alvo = ctx.slots[1];
-  const reag = postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: alvo.startsAt, professionalId: ctx.prof.id });
-  await espera(5);
-  const canc = postar(`/api/public/confirm/${token}`, { action: "cancel", reason: "imprevisto" });
-  const [rReag, rCanc] = await Promise.all([reag, canc]);
+  let canc;
+  aposLeitura(/SELECT status, notes FROM appointments WHERE id/, await idDoToken(token), async () => {
+    canc = postar(`/api/public/confirm/${token}`, { action: "cancel", reason: "imprevisto" });
+    await espera(300);
+  });
+  const rReag = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: alvo.startsAt, professionalId: ctx.prof.id });
+  const rCanc = await canc;
+  assert.equal(rReag.status, 200);
+  assert.equal(rCanc.status, 200);
+  const row = await db.one("SELECT status, starts_at, notes FROM appointments WHERE confirm_token = ?", [token]);
+  assert.equal(row.status, "cancelled", "o reagendamento nao pode reviver a consulta cancelada");
+  assert.equal(row.starts_at, alvo.startsAt);
+  assert.ok(row.notes.includes("Reagendado"));
+  assert.ok(row.notes.indexOf("Reagendado") < row.notes.indexOf("Cancelado pelo paciente"), row.notes);
+});
+
+// O inverso: o reagendamento entra logo depois de o cancelamento reler as notas dentro da tx. Com
+// a trava, o reagendamento espera, ve a consulta cancelada e e recusado; sem ela, ele grava no
+// meio e o cancelamento por cima apaga a nota do reagendamento.
+test("reagendamento no meio do cancelamento: espera a vez e é recusado", async () => {
+  const token = await reservar(ctx.slots[4].startsAt, 3);
+  let reag;
+  aposLeitura(/SELECT notes FROM appointments WHERE id/, await idDoToken(token), async () => {
+    reag = postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[5].startsAt, professionalId: ctx.prof.id });
+    await espera(300);
+  });
+  const rCanc = await postar(`/api/public/confirm/${token}`, { action: "cancel", reason: "imprevisto" });
+  const rReag = await reag;
   assert.equal(rCanc.status, 200);
   assert.equal(rReag.status, 409, "o reagendamento nao pode reviver a consulta cancelada");
   assert.equal((await rReag.json()).code, "ALREADY_CANCELLED");
   const row = await db.one("SELECT status, starts_at, notes FROM appointments WHERE confirm_token = ?", [token]);
   assert.equal(row.status, "cancelled");
-  assert.equal(row.starts_at, ctx.slots[0].startsAt);
+  assert.equal(row.starts_at, ctx.slots[4].startsAt);
   assert.ok(row.notes.includes("Cancelado pelo paciente"));
   assert.ok(!row.notes.includes("Reagendado"));
 });
 
-test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", CORRIDA_PG, async () => {
+// Sem corrida (chamadas em sequência). Horário próprio (slots[3]): o slots[1] é disputado pelo
+// teste anterior e pode ter ficado ocupado pelo reagendamento que venceu.
+test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", async () => {
   const token = await reservar(ctx.slots[2].startsAt, 2);
   assert.equal((await postar(`/api/public/confirm/${token}`, { action: "cancel" })).status, 200);
-  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[1].startsAt, professionalId: ctx.prof.id });
+  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[3].startsAt, professionalId: ctx.prof.id });
   assert.equal(res.status, 409);
   const n = await db.one(
     "SELECT COUNT(*) AS n FROM appointments WHERE professional_id = ? AND starts_at = ? AND status NOT IN ('cancelled','no_show')",
-    [ctx.prof.id, ctx.slots[1].startsAt],
+    [ctx.prof.id, ctx.slots[3].startsAt],
   );
   assert.equal(n.n, 0);
 });

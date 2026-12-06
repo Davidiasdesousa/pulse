@@ -3,7 +3,7 @@
 /**
  * Insere uma clinica minima numa conta. Sem `accountId`, cria a conta `acc_<id>` (dono nulo;
  * use `definirDonoDaConta` depois de criar o usuario, por causa da FK users -> clinics).
- * @param {import("../../server/data/db.mjs").Db} db
+ * @param {import("../../server/data/types.mjs").Db} db
  * @param {{id: string, slug?: string, name?: string, specialty?: string, accountId?: string, now?: string}} c
  * @returns {Promise<string>} id da conta
  */

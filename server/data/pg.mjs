@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 
-/** @typedef {import("./db.mjs").Db} Db */
+/** @typedef {import("./types.mjs").Db} Db */
 
 /**
  * Traduz os placeholders posicionais `?` da interface Db para `$1..$n` do Postgres.
@@ -78,7 +78,7 @@ const paraNumero = (v) => Number(v);
 /**
  * Parsers de tipo POR POOL (nao mexe no `pg.types` global, que outras bibliotecas do
  * processo, como o pg-boss, podem usar): `int8` (COUNT, SUM de inteiros) e `numeric`
- * viram Number, como no SQLite (D4).
+ * viram Number (D4).
  */
 const tiposDoPool = {
   getTypeParser(oid, format) {
@@ -91,8 +91,8 @@ const tiposDoPool = {
  * Implementacao Postgres (node-postgres, pool) da interface Db (spec §4.1).
  *
  * Fora de tx: cada consulta vai para o pool (sem trava global: conexoes diferentes rodam em
- * paralelo). `tx`: um client dedicado do pool, com BEGIN/COMMIT/ROLLBACK, e a MESMA
- * semantica do `wrapSqlite` (ver o JSDoc dele em `db.mjs`): AsyncLocalStorage (o `db`
+ * paralelo). `tx`: um client dedicado do pool, com BEGIN/COMMIT/ROLLBACK, e a semantica
+ * descrita em `types.mjs`: AsyncLocalStorage (o `db`
  * externo chamado no contexto da tx usa o client da tx), tx aninhada = SAVEPOINT com as
  * regras 1-5 (vivo por ancestrais, store encerrado resolve para o ancestral vivo, fila FIFO
  * por contexto so com filho ativo/fila, filho nunca aguardado desfeito antes do
@@ -103,19 +103,18 @@ const tiposDoPool = {
  * `pg`, deprecada para o pg@9). Por isso os comandos de controle (cancelar filho +
  * RELEASE/COMMIT) sao enfileirados de forma sincrona, num mesmo tick, e o contexto e marcado
  * como encerrado no mesmo tick: nada chamado depois entra no meio, e o que ja estava na fila
- * roda antes (como no SQLite, onde tudo e sincrono). Depois que o client volta ao pool, a
+ * roda antes. Depois que o client volta ao pool, a
  * fila recusa qualquer consulta ("client da tx ja devolvido ao pool").
  *
- * DIFERENCA DO SQLITE (savepoint): o SAVEPOINT vai ao banco e volta de forma assincrona. Se
- * o pai (ou a tx de topo) termina antes de o SAVEPOINT voltar, o filho e desfeito e o
- * callback dele nem roda (a promessa rejeita "tx ja encerrada"); no SQLite o callback ja
- * teria comecado. Para o filho rodar, aguarde-o (ou um sinal emitido de dentro dele) antes
- * de o pai terminar.
+ * Savepoint assincrono: o SAVEPOINT vai ao banco e volta de forma assincrona. Se o pai (ou a
+ * tx de topo) termina antes de o SAVEPOINT voltar, o filho e desfeito e o callback dele nem
+ * roda (a promessa rejeita "tx ja encerrada"). Para o filho rodar, aguarde-o (ou um sinal
+ * emitido de dentro dele) antes de o pai terminar.
  *
  * Falha em SQL de savepoint (`ROLLBACK TO`/`RELEASE`, inclusive ao cancelar um filho) marca
  * a tx de topo como falha: o COMMIT vira ROLLBACK e a tx rejeita (com `cause`).
  *
- * DIFERENCA DO SQLITE: o Postgres aborta a transacao em QUALQUER erro de SQL. Um erro dentro
+ * Erro de SQL: o Postgres aborta a transacao em QUALQUER erro de SQL. Um erro dentro
  * de um savepoint e recuperado pelo `ROLLBACK TO` quando o filho lanca (caminho normal). Mas
  * um erro de SQL direto no topo (ou dentro de um savepoint que o proprio filho captura e
  * ignora) deixa a tx abortada: as operacoes seguintes rejeitam (codigo 25P02) e o COMMIT
@@ -251,7 +250,7 @@ export function createPgDb(url, opts = {}) {
     return [spSql(f, `ROLLBACK TO SAVEPOINT ${f.nome}`), spSql(f, `RELEASE SAVEPOINT ${f.nome}`)];
   }
 
-  /** Abre um SAVEPOINT sob o contexto vivo mais interno (ver JSDoc do `wrapSqlite`). */
+  /** Abre um SAVEPOINT sob o contexto vivo mais interno (ver `types.mjs`). */
   async function savepoint(base, fn) {
     if (!viva(base)) throw new Error("tx ja encerrada");
     const store = efetivo(als.getStore());

@@ -2,7 +2,7 @@
 // sistema (M6-T7). Tudo grava em platform_audit. O superadmin nunca ve dado clinico (Q17):
 // aqui so contagens por clinica, nada de paciente.
 import express from "express";
-import { forUpdate } from "../data/locks.mjs";
+import { forNoKeyUpdate } from "../data/locks.mjs";
 import { safeJsonParse } from "../db.mjs";
 import { auditarPlataforma } from "./audit.mjs";
 import { parseCookies } from "../auth.mjs";
@@ -57,7 +57,7 @@ const SELECT_CONTA = `
     LEFT JOIN users u ON u.id = a.owner_user_id`;
 
 /**
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {{log?: any, mfaLimiter?: any}} [opts]
  */
 export function createPlatformRouter(db, { mfaLimiter } = {}) {
@@ -199,7 +199,7 @@ export function createPlatformRouter(db, { mfaLimiter } = {}) {
 
   /**
    * Acao sobre uma conta: motivo obrigatorio, so o dono da plataforma, conta relida com
-   * FOR UPDATE e auditoria na mesma tx do efeito.
+   * FOR NO KEY UPDATE (accounts e pai de clinics) e auditoria na mesma tx do efeito.
    * @param {string} action
    * @param {(tx: any, conta: any, req: any) => Promise<{erro?: [number, string, string], set?: Record<string, any>, meta?: object}>} fn
    */
@@ -211,7 +211,7 @@ export function createPlatformRouter(db, { mfaLimiter } = {}) {
         if (!reason) return erro(res, 400, "Informe o motivo (pelo menos 3 caracteres).", "REASON_REQUIRED");
         const id = String(req.params.id);
         const out = await db.tx(async (tx) => {
-          const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forUpdate(tx)}`, [id]);
+          const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
           if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
           const r = await fn(tx, conta, req);
           if (r.erro) return r;

@@ -9,21 +9,9 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId } from "./db.mjs";
-import { assertLimit } from "./billing/limites.mjs";
+import { assertLimit, travarLimite } from "./billing/limites.mjs";
+import { forNoKeyUpdate } from "./data/locks.mjs";
 import { DEMO_EMAIL } from "./security.mjs";
-
-/** Colunas novas. Clínicas que já existiam antes do assistente ficam como "já feito". */
-export function ensurePrimeiroAcessoSchema(raw) {
-  const cols = raw.prepare("PRAGMA table_info(clinics)").all().map((c) => c.name);
-  if (!cols.includes("exemplo")) {
-    raw.exec("ALTER TABLE clinics ADD COLUMN exemplo INTEGER NOT NULL DEFAULT 0");
-    raw.exec("UPDATE clinics SET exemplo = 1 WHERE id IN ('cli_helena', 'cli_odontoprime')");
-  }
-  if (!cols.includes("onboarding_done_at")) {
-    raw.exec("ALTER TABLE clinics ADD COLUMN onboarding_done_at TEXT DEFAULT NULL");
-    raw.exec("UPDATE clinics SET onboarding_done_at = COALESCE(created_at, datetime('now'))");
-  }
-}
 
 const ehContaDemo = (user) => {
   const email = String(user?.email || "").toLowerCase();
@@ -102,7 +90,9 @@ export function createPrimeiroAcessoRouter(db) {
     const registro = String(req.body?.registro || "").trim().slice(0, 80);
     // Leitura do membro e escrita dependente na mesma transação (D20).
     const profId = await db.tx(async (tx) => {
-      const membro = await tx.one("SELECT * FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [req.user.id, req.clinic.id]);
+      // Trava consultiva do limite antes da linha do membro (M2-T5).
+      await travarLimite(tx, req.clinic.account_id, "professionals");
+      const membro = await tx.one(`SELECT * FROM clinic_members WHERE user_id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [req.user.id, req.clinic.id]);
       if (!membro) return null;
       let id = membro.professional_id;
       const atual = id ? await tx.one("SELECT active FROM professionals WHERE id = ? AND clinic_id = ?", [id, req.clinic.id]) : null;

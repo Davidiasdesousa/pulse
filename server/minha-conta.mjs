@@ -3,7 +3,7 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
 
-/** @param {import("./data/db.mjs").Db} db */
+/** @param {import("./data/types.mjs").Db} db */
 export function createMinhaContaRouter(db) {
   const router = express.Router();
   // Gestao da clinica ativa (roleGuard barra recepcao, enfermagem, consultorio e o suporte).

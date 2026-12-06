@@ -1,0 +1,1002 @@
+{
+  "accounts": {
+    "colunas": {
+      "asaas_customer_id": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "features_override_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "grace_until": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "limits_override_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "name": {"tipo":"text","notnull":true,"def":""},
+      "owner_user_id": {"tipo":"text","notnull":false,"def":null},
+      "plan_id": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"trial"},
+      "trial_ends_at": {"tipo":"text","notnull":false,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_accounts_owner": {"cols":"owner_user_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "owner_user_id -> users.id ON DELETE SET NULL",
+      "plan_id -> plans.id ON DELETE NO ACTION"
+    ]
+  },
+  "ai_usage": {
+    "colunas": {
+      "agent_id": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "cost_usd_micros": {"tipo":"bigint","notnull":true,"def":"0"},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "feature": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "input_tokens": {"tipo":"bigint","notnull":true,"def":"0"},
+      "model": {"tipo":"text","notnull":true,"def":""},
+      "output_tokens": {"tipo":"bigint","notnull":true,"def":"0"},
+      "provider": {"tipo":"text","notnull":true,"def":""},
+      "who": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_ai_usage_clinic_date": {"cols":"clinic_id,created_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "anexos": {
+    "colunas": {
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "created_by": {"tipo":"text","notnull":true,"def":""},
+      "created_by_user": {"tipo":"text","notnull":true,"def":""},
+      "file_mime": {"tipo":"text","notnull":true,"def":null},
+      "file_name": {"tipo":"text","notnull":true,"def":null},
+      "file_path": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "size_bytes": {"tipo":"bigint","notnull":true,"def":"0"},
+      "title": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_anexos_patient": {"cols":"clinic_id,patient_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE"
+    ]
+  },
+  "api_keys": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "key_hash": {"tipo":"text","notnull":true,"def":null},
+      "key_prefix": {"tipo":"text","notnull":true,"def":null},
+      "last_used_at": {"tipo":"text","notnull":false,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "scopes_json": {"tipo":"text","notnull":true,"def":"[\"read\",\"write\"]"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "api_keys_key_hash_key": {"cols":"key_hash","unico":true,"pred":null},
+      "idx_api_keys_hash": {"cols":"key_hash","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "appointments": {
+    "colunas": {
+      "called_at": {"tipo":"text","notnull":false,"def":null},
+      "called_room": {"tipo":"text","notnull":true,"def":""},
+      "channel": {"tipo":"text","notnull":true,"def":"site"},
+      "checked_in_at": {"tipo":"text","notnull":false,"def":null},
+      "chief_complaint": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "confirm_token": {"tipo":"text","notnull":false,"def":null},
+      "confirmed_at": {"tipo":"text","notnull":false,"def":null},
+      "contract_id": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "deposit_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "deposit_paid_at": {"tipo":"text","notnull":false,"def":null},
+      "deposit_status": {"tipo":"text","notnull":true,"def":"pending"},
+      "desfecho_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "duration_min": {"tipo":"integer","notnull":true,"def":"45"},
+      "ends_at": {"tipo":"text","notnull":true,"def":null},
+      "escuta_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "finished_at": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "kind": {"tipo":"text","notnull":true,"def":"consultation"},
+      "notes": {"tipo":"text","notnull":true,"def":""},
+      "patient_id": {"tipo":"text","notnull":false,"def":null},
+      "pix_payload": {"tipo":"text","notnull":true,"def":""},
+      "pix_txid": {"tipo":"text","notnull":true,"def":""},
+      "price_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "professional_id": {"tipo":"text","notnull":true,"def":null},
+      "risk": {"tipo":"text","notnull":true,"def":""},
+      "service_id": {"tipo":"text","notnull":false,"def":null},
+      "started_at": {"tipo":"text","notnull":false,"def":null},
+      "starts_at": {"tipo":"text","notnull":true,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"scheduled"},
+      "title": {"tipo":"text","notnull":true,"def":""},
+      "triage_completed_at": {"tipo":"text","notnull":false,"def":null},
+      "triage_token": {"tipo":"text","notnull":false,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "appointments_confirm_token_key": {"cols":"confirm_token","unico":true,"pred":null},
+      "appointments_triage_token_key": {"cols":"triage_token","unico":true,"pred":null},
+      "idx_appointments_clinic_starts": {"cols":"clinic_id,starts_at","unico":false,"pred":null},
+      "idx_appointments_confirm": {"cols":"confirm_token","unico":false,"pred":null},
+      "idx_appointments_prof_starts": {"cols":"professional_id,starts_at","unico":false,"pred":null},
+      "idx_appointments_triage": {"cols":"triage_token","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE SET NULL",
+      "professional_id -> professionals.id ON DELETE CASCADE",
+      "service_id -> services.id ON DELETE SET NULL"
+    ]
+  },
+  "audit_log": {
+    "colunas": {
+      "action": {"tipo":"text","notnull":true,"def":null},
+      "clinic_id": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "ip": {"tipo":"text","notnull":true,"def":""},
+      "meta_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "method": {"tipo":"text","notnull":true,"def":""},
+      "path": {"tipo":"text","notnull":true,"def":""},
+      "status": {"tipo":"integer","notnull":false,"def":null},
+      "user_agent": {"tipo":"text","notnull":true,"def":""},
+      "user_id": {"tipo":"text","notnull":false,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_audit_log_clinic": {"cols":"clinic_id,created_at","unico":false,"pred":null},
+      "idx_audit_log_user": {"cols":"user_id,created_at","unico":false,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "auth_tokens": {
+    "colunas": {
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "expires_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "kind": {"tipo":"text","notnull":true,"def":null},
+      "token_hash": {"tipo":"text","notnull":true,"def":null},
+      "used_at": {"tipo":"text","notnull":false,"def":null},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "auth_tokens_token_hash_key": {"cols":"token_hash","unico":true,"pred":null},
+      "idx_auth_tokens_user": {"cols":"user_id,kind","unico":false,"pred":null}
+    },
+    "fks": [
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "billing_events": {
+    "colunas": {
+      "account_id": {"tipo":"text","notnull":false,"def":null},
+      "error": {"tipo":"text","notnull":false,"def":null},
+      "event_at": {"tipo":"text","notnull":false,"def":null},
+      "event_id": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "payload_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "processed_at": {"tipo":"text","notnull":false,"def":null},
+      "provider": {"tipo":"text","notnull":true,"def":"asaas"},
+      "received_at": {"tipo":"text","notnull":true,"def":null},
+      "type": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "billing_events_event_id_key": {"cols":"event_id","unico":true,"pred":null},
+      "idx_billing_events_account": {"cols":"account_id,received_at","unico":false,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "clinic_ai": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "config_enc": {"tipo":"text","notnull":true,"def":""},
+      "settings_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "clinic_members": {
+    "colunas": {
+      "accesses": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "professional_id": {"tipo":"text","notnull":false,"def":null},
+      "role": {"tipo":"text","notnull":true,"def":"owner"},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"user_id,clinic_id","unico":true,"pred":null},
+      "idx_clinic_members_clinic": {"cols":"clinic_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "clinical_notes": {
+    "colunas": {
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "assessment": {"tipo":"text","notnull":true,"def":""},
+      "author_name": {"tipo":"text","notnull":true,"def":""},
+      "body_marks_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "cid_code": {"tipo":"text","notnull":true,"def":""},
+      "cid_label": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "content": {"tipo":"text","notnull":true,"def":""},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "note_type": {"tipo":"text","notnull":true,"def":"evolution"},
+      "objective": {"tipo":"text","notnull":true,"def":""},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "plan": {"tipo":"text","notnull":true,"def":""},
+      "prescription_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "professional_id": {"tipo":"text","notnull":false,"def":null},
+      "sigtap_code": {"tipo":"text","notnull":true,"def":""},
+      "sigtap_label": {"tipo":"text","notnull":true,"def":""},
+      "subjective": {"tipo":"text","notnull":true,"def":""},
+      "title": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_clinical_notes_patient": {"cols":"patient_id,created_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE",
+      "professional_id -> professionals.id ON DELETE SET NULL"
+    ]
+  },
+  "clinics": {
+    "colunas": {
+      "account_id": {"tipo":"text","notnull":true,"def":null},
+      "address": {"tipo":"text","notnull":true,"def":""},
+      "avg_ticket_cents": {"tipo":"integer","notnull":true,"def":"38000"},
+      "city": {"tipo":"text","notnull":true,"def":""},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "deposit_policy": {"tipo":"text","notnull":true,"def":"Sinal abatido integralmente na consulta. Reagendamento gratuito com ate 12h de antecedencia."},
+      "deposit_required": {"tipo":"integer","notnull":true,"def":"1"},
+      "email": {"tipo":"text","notnull":true,"def":""},
+      "escuta_inicial": {"tipo":"integer","notnull":true,"def":"0"},
+      "exemplo": {"tipo":"integer","notnull":true,"def":"0"},
+      "faqs_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "gallery_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "google_rating": {"tipo":"double precision","notnull":true,"def":"4.9"},
+      "google_reviews_count": {"tipo":"integer","notnull":true,"def":"120"},
+      "hero_headline": {"tipo":"text","notnull":true,"def":""},
+      "hero_image": {"tipo":"text","notnull":true,"def":"/clinica/medico-1.webp"},
+      "hero_subheadline": {"tipo":"text","notnull":true,"def":""},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "is_demo": {"tipo":"integer","notnull":true,"def":"0"},
+      "logo_url": {"tipo":"text","notnull":true,"def":""},
+      "maps_url": {"tipo":"text","notnull":true,"def":""},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "onboarding_done_at": {"tipo":"text","notnull":false,"def":null},
+      "opening_hours_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "opening_hours_label": {"tipo":"text","notnull":true,"def":"Segunda a sexta, 8h as 19h"},
+      "palette": {"tipo":"text","notnull":true,"def":"azul"},
+      "pay_at_clinic": {"tipo":"integer","notnull":true,"def":"1"},
+      "phone": {"tipo":"text","notnull":true,"def":""},
+      "pix_key": {"tipo":"text","notnull":true,"def":""},
+      "pix_key_type": {"tipo":"text","notnull":true,"def":"aleatoria"},
+      "pix_merchant_city": {"tipo":"text","notnull":true,"def":""},
+      "pix_merchant_name": {"tipo":"text","notnull":true,"def":""},
+      "primary_color": {"tipo":"text","notnull":true,"def":"#1a5cff"},
+      "slug": {"tipo":"text","notnull":true,"def":null},
+      "specialty": {"tipo":"text","notnull":true,"def":null},
+      "state": {"tipo":"text","notnull":true,"def":"SP"},
+      "tagline": {"tipo":"text","notnull":true,"def":""},
+      "testimonials_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "tv_notice": {"tipo":"text","notnull":true,"def":"Bem-vindo! Acompanhe sua chamada no painel ou preencha sua pre-triagem pelo celular."},
+      "tv_token": {"tipo":"text","notnull":false,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "whatsapp": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "clinics_slug_key": {"cols":"slug","unico":true,"pred":null},
+      "idx_clinics_account": {"cols":"account_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "account_id -> accounts.id ON DELETE NO ACTION"
+    ]
+  },
+  "contracts": {
+    "colunas": {
+      "activated_at": {"tipo":"text","notnull":false,"def":null},
+      "billing_day": {"tipo":"integer","notnull":true,"def":"10"},
+      "client_contact": {"tipo":"text","notnull":true,"def":""},
+      "client_doc": {"tipo":"text","notnull":true,"def":""},
+      "client_email": {"tipo":"text","notnull":true,"def":""},
+      "client_name": {"tipo":"text","notnull":true,"def":""},
+      "client_phone": {"tipo":"text","notnull":true,"def":""},
+      "client_type": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "ends_on": {"tipo":"text","notnull":false,"def":null},
+      "first_due_date": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "installments": {"tipo":"integer","notnull":true,"def":"1"},
+      "items_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "kind": {"tipo":"text","notnull":true,"def":null},
+      "method": {"tipo":"text","notnull":true,"def":"pix"},
+      "monthly_cap_cents": {"tipo":"bigint","notnull":true,"def":"0"},
+      "notes": {"tipo":"text","notnull":true,"def":""},
+      "number": {"tipo":"text","notnull":true,"def":null},
+      "patient_id": {"tipo":"text","notnull":false,"def":null},
+      "proposal_id": {"tipo":"text","notnull":false,"def":null},
+      "starts_on": {"tipo":"text","notnull":true,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"rascunho"},
+      "terms": {"tipo":"text","notnull":true,"def":""},
+      "title": {"tipo":"text","notnull":true,"def":null},
+      "total_cents": {"tipo":"bigint","notnull":true,"def":"0"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_contracts_clinic": {"cols":"clinic_id,status","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE SET NULL",
+      "proposal_id -> proposals.id ON DELETE SET NULL"
+    ]
+  },
+  "email_outbox": {
+    "colunas": {
+      "attempts": {"tipo":"integer","notnull":true,"def":"0"},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "error": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "payload_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "sent_at": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pending"},
+      "subject": {"tipo":"text","notnull":true,"def":""},
+      "template": {"tipo":"text","notnull":true,"def":null},
+      "to_email": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_email_outbox_status": {"cols":"status,created_at","unico":false,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "exames": {
+    "colunas": {
+      "acao": {"tipo":"text","notnull":true,"def":""},
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "arrived_at": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "delivered_at": {"tipo":"text","notnull":false,"def":null},
+      "evaluated_at": {"tipo":"text","notnull":false,"def":null},
+      "file_mime": {"tipo":"text","notnull":true,"def":""},
+      "file_name": {"tipo":"text","notnull":true,"def":""},
+      "file_path": {"tipo":"text","notnull":true,"def":""},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "recado": {"tipo":"text","notnull":true,"def":""},
+      "requested_at": {"tipo":"text","notnull":true,"def":null},
+      "requested_by": {"tipo":"text","notnull":true,"def":""},
+      "result_note": {"tipo":"text","notnull":true,"def":""},
+      "status": {"tipo":"text","notnull":true,"def":"pedido"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_exames_patient": {"cols":"clinic_id,patient_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE"
+    ]
+  },
+  "impersonations": {
+    "colunas": {
+      "admin_user_id": {"tipo":"text","notnull":true,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "ended_at": {"tipo":"text","notnull":false,"def":null},
+      "expires_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "reason": {"tipo":"text","notnull":true,"def":null},
+      "started_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_impersonations_clinic": {"cols":"clinic_id,started_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "patient_problems": {
+    "colunas": {
+      "cid_code": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "history_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "label": {"tipo":"text","notnull":true,"def":null},
+      "opened_at": {"tipo":"text","notnull":true,"def":null},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "resolved_at": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pendente"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_patient_problems_patient": {"cols":"clinic_id,patient_id,status","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE"
+    ]
+  },
+  "patients": {
+    "colunas": {
+      "allergies": {"tipo":"text","notnull":true,"def":""},
+      "archived_at": {"tipo":"text","notnull":false,"def":null},
+      "birth_date": {"tipo":"text","notnull":true,"def":""},
+      "blood_type": {"tipo":"text","notnull":true,"def":""},
+      "chief_complaint": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "cpf": {"tipo":"text","notnull":true,"def":""},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "email": {"tipo":"text","notnull":true,"def":""},
+      "estimated_value_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "last_visit_at": {"tipo":"text","notnull":false,"def":null},
+      "medications": {"tipo":"text","notnull":true,"def":""},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "notes": {"tipo":"text","notnull":true,"def":""},
+      "phone": {"tipo":"text","notnull":true,"def":null},
+      "source": {"tipo":"text","notnull":true,"def":"site"},
+      "stage": {"tipo":"text","notnull":true,"def":"lead_site"},
+      "stage_history_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "tags_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "triage_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "utm_campaign": {"tipo":"text","notnull":true,"def":""},
+      "utm_source": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_patients_clinic_phone": {"cols":"clinic_id,phone","unico":false,"pred":null},
+      "idx_patients_clinic_stage": {"cols":"clinic_id,stage","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "plans": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "billing_interval": {"tipo":"text","notnull":true,"def":"month"},
+      "code": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "description": {"tipo":"text","notnull":true,"def":""},
+      "features_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "limits_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "price_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "public": {"tipo":"integer","notnull":true,"def":"1"},
+      "sort_order": {"tipo":"integer","notnull":true,"def":"0"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "plans_code_key": {"cols":"code","unico":true,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "platform_admins": {
+    "colunas": {
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "role": {"tipo":"text","notnull":true,"def":"support"},
+      "totp_activation_expires_at": {"tipo":"text","notnull":false,"def":null},
+      "totp_activation_hash": {"tipo":"text","notnull":false,"def":null},
+      "totp_enabled_at": {"tipo":"text","notnull":false,"def":null},
+      "totp_last_step": {"tipo":"integer","notnull":false,"def":null},
+      "totp_secret_enc": {"tipo":"text","notnull":false,"def":null},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"user_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "platform_audit": {
+    "colunas": {
+      "action": {"tipo":"text","notnull":true,"def":null},
+      "admin_user_id": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "ip": {"tipo":"text","notnull":true,"def":""},
+      "meta_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "reason": {"tipo":"text","notnull":true,"def":""},
+      "target_id": {"tipo":"text","notnull":true,"def":""},
+      "target_type": {"tipo":"text","notnull":true,"def":""}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_platform_audit_created": {"cols":"created_at","unico":false,"pred":null},
+      "idx_platform_audit_target": {"cols":"target_type,target_id","unico":false,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "professionals": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "avatar_url": {"tipo":"text","notnull":true,"def":"/clinica/medico-1.webp"},
+      "bio": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "commission_pct": {"tipo":"double precision","notnull":true,"def":"45"},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "registry": {"tipo":"text","notnull":true,"def":""},
+      "role": {"tipo":"text","notnull":true,"def":null},
+      "room_name": {"tipo":"text","notnull":true,"def":"Consultorio 01"},
+      "schedule_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "slot_interval_min": {"tipo":"integer","notnull":true,"def":"30"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_professionals_clinic": {"cols":"clinic_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "proposals": {
+    "colunas": {
+      "accepted_at": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "deposit_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "discount_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "final_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "guarantee_text": {"tipo":"text","notnull":true,"def":"Acompanhamento de retorno incluso por 90 dias."},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "installments_label": {"tipo":"text","notnull":true,"def":"Ate 6x sem juros ou 10% a vista no Pix"},
+      "items_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "pix_payload": {"tipo":"text","notnull":true,"def":""},
+      "pix_txid": {"tipo":"text","notnull":true,"def":""},
+      "professional_id": {"tipo":"text","notnull":false,"def":null},
+      "sent_at": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"sent"},
+      "summary": {"tipo":"text","notnull":true,"def":""},
+      "title": {"tipo":"text","notnull":true,"def":null},
+      "token": {"tipo":"text","notnull":true,"def":null},
+      "total_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "valid_until": {"tipo":"text","notnull":false,"def":null},
+      "viewed_at": {"tipo":"text","notnull":false,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_proposals_clinic_status": {"cols":"clinic_id,status","unico":false,"pred":null},
+      "idx_proposals_token": {"cols":"token","unico":false,"pred":null},
+      "proposals_token_key": {"cols":"token","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE",
+      "professional_id -> professionals.id ON DELETE SET NULL"
+    ]
+  },
+  "pulso_config": {
+    "colunas": {
+      "key": {"tipo":"text","notnull":true,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "value": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"key","unico":true,"pred":null}
+    },
+    "fks": [
+    ]
+  },
+  "recepcao_tarefas": {
+    "colunas": {
+      "amount_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "created_by": {"tipo":"text","notnull":true,"def":""},
+      "detail": {"tipo":"text","notnull":true,"def":""},
+      "done_at": {"tipo":"text","notnull":false,"def":null},
+      "done_by": {"tipo":"text","notnull":true,"def":""},
+      "due_date": {"tipo":"text","notnull":false,"def":null},
+      "exam_id": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "kind": {"tipo":"text","notnull":true,"def":null},
+      "patient_id": {"tipo":"text","notnull":false,"def":null},
+      "title": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_tarefas_open": {"cols":"clinic_id,done_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE SET NULL"
+    ]
+  },
+  "recovery_actions": {
+    "colunas": {
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "channel": {"tipo":"text","notnull":true,"def":"whatsapp"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "notes": {"tipo":"text","notnull":true,"def":""},
+      "patient_id": {"tipo":"text","notnull":true,"def":null},
+      "potential_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "proposal_id": {"tipo":"text","notnull":false,"def":null},
+      "queue_type": {"tipo":"text","notnull":true,"def":null},
+      "recovered_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "resolved_at": {"tipo":"text","notnull":false,"def":null},
+      "script_used": {"tipo":"text","notnull":true,"def":""},
+      "status": {"tipo":"text","notnull":true,"def":"contacted"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_recovery_clinic_queue": {"cols":"clinic_id,queue_type,status","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE CASCADE",
+      "proposal_id -> proposals.id ON DELETE SET NULL"
+    ]
+  },
+  "services": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "category": {"tipo":"text","notnull":true,"def":"Consulta"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "deposit_cents": {"tipo":"integer","notnull":true,"def":"7000"},
+      "description": {"tipo":"text","notnull":true,"def":""},
+      "duration_min": {"tipo":"integer","notnull":true,"def":"45"},
+      "featured": {"tipo":"integer","notnull":true,"def":"1"},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "price_cents": {"tipo":"integer","notnull":true,"def":"35000"},
+      "return_cycle_days": {"tipo":"integer","notnull":true,"def":"180"},
+      "sigtap_code": {"tipo":"text","notnull":true,"def":""},
+      "sigtap_name": {"tipo":"text","notnull":true,"def":""},
+      "sort_order": {"tipo":"integer","notnull":true,"def":"0"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_services_clinic": {"cols":"clinic_id,sort_order","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "sessions": {
+    "colunas": {
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "expires_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "impersonation_id": {"tipo":"text","notnull":false,"def":null},
+      "ip": {"tipo":"text","notnull":true,"def":""},
+      "last_seen_at": {"tipo":"text","notnull":false,"def":null},
+      "platform_mfa_at": {"tipo":"text","notnull":false,"def":null},
+      "token_hash": {"tipo":"text","notnull":true,"def":null},
+      "user_agent": {"tipo":"text","notnull":true,"def":""},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_sessions_token": {"cols":"token_hash","unico":false,"pred":null},
+      "sessions_token_hash_key": {"cols":"token_hash","unico":true,"pred":null}
+    },
+    "fks": [
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "subscriptions": {
+    "colunas": {
+      "account_id": {"tipo":"text","notnull":true,"def":null},
+      "asaas_subscription_id": {"tipo":"text","notnull":false,"def":null},
+      "cancelled_at": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "current_period_end": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "plan_id": {"tipo":"text","notnull":true,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pending"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_subscriptions_account": {"cols":"account_id,created_at","unico":false,"pred":null},
+      "idx_subscriptions_plan": {"cols":"plan_id,status","unico":false,"pred":null},
+      "subscriptions_asaas_subscription_id_key": {"cols":"asaas_subscription_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "account_id -> accounts.id ON DELETE CASCADE",
+      "plan_id -> plans.id ON DELETE NO ACTION"
+    ]
+  },
+  "transactions": {
+    "colunas": {
+      "amount_cents": {"tipo":"integer","notnull":true,"def":null},
+      "appointment_id": {"tipo":"text","notnull":false,"def":null},
+      "category": {"tipo":"text","notnull":true,"def":"consulta"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "contract_id": {"tipo":"text","notnull":false,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "description": {"tipo":"text","notnull":true,"def":null},
+      "due_date": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "method": {"tipo":"text","notnull":true,"def":"pix"},
+      "paid_at": {"tipo":"text","notnull":false,"def":null},
+      "patient_id": {"tipo":"text","notnull":false,"def":null},
+      "pix_payload": {"tipo":"text","notnull":true,"def":""},
+      "pix_txid": {"tipo":"text","notnull":true,"def":""},
+      "professional_id": {"tipo":"text","notnull":false,"def":null},
+      "proposal_id": {"tipo":"text","notnull":false,"def":null},
+      "status": {"tipo":"text","notnull":true,"def":"pending"},
+      "type": {"tipo":"text","notnull":true,"def":"income"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_transactions_clinic_status": {"cols":"clinic_id,status,due_date","unico":false,"pred":null}
+    },
+    "fks": [
+      "appointment_id -> appointments.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE SET NULL",
+      "professional_id -> professionals.id ON DELETE SET NULL",
+      "proposal_id -> proposals.id ON DELETE SET NULL"
+    ]
+  },
+  "users": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "avatar_url": {"tipo":"text","notnull":true,"def":""},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "default_clinic_id": {"tipo":"text","notnull":false,"def":null},
+      "email": {"tipo":"text","notnull":true,"def":null},
+      "email_verified_at": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "password_hash": {"tipo":"text","notnull":true,"def":null},
+      "role": {"tipo":"text","notnull":true,"def":"owner"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "users_email_key": {"cols":"email","unico":true,"pred":null}
+    },
+    "fks": [
+      "default_clinic_id -> clinics.id ON DELETE SET NULL"
+    ]
+  },
+  "wa_agent_status": {
+    "colunas": {
+      "available": {"tipo":"integer","notnull":true,"def":"1"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id,user_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_ai_agents": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "department_id": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "instructions": {"tipo":"text","notnull":true,"def":""},
+      "model": {"tipo":"text","notnull":true,"def":""},
+      "name": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_connections": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "config_enc": {"tipo":"text","notnull":true,"def":""},
+      "provider": {"tipo":"text","notnull":true,"def":"baileys"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null},
+      "webhook_token": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_contacts": {
+    "colunas": {
+      "ai_error": {"tipo":"text","notnull":false,"def":null},
+      "ai_paused_until": {"tipo":"text","notnull":false,"def":null},
+      "assigned_agent_id": {"tipo":"text","notnull":false,"def":null},
+      "assigned_user_id": {"tipo":"text","notnull":false,"def":null},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "conv_status": {"tipo":"text","notnull":true,"def":"open"},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "department_id": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "jid": {"tipo":"text","notnull":false,"def":null},
+      "last_message_at": {"tipo":"text","notnull":false,"def":null},
+      "last_preview": {"tipo":"text","notnull":true,"def":""},
+      "name": {"tipo":"text","notnull":true,"def":""},
+      "needs_human": {"tipo":"integer","notnull":true,"def":"0"},
+      "patient_id": {"tipo":"text","notnull":false,"def":null},
+      "phone": {"tipo":"text","notnull":true,"def":null},
+      "resolved_at": {"tipo":"text","notnull":false,"def":null},
+      "unread_count": {"tipo":"integer","notnull":true,"def":"0"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_wa_contacts_assigned": {"cols":"clinic_id,conv_status,assigned_user_id","unico":false,"pred":null},
+      "idx_wa_contacts_clinic_last": {"cols":"clinic_id,last_message_at","unico":false,"pred":null},
+      "wa_contacts_clinic_id_phone_key": {"cols":"clinic_id,phone","unico":true,"pred":null}
+    },
+    "fks": [
+      "assigned_user_id -> users.id ON DELETE SET NULL",
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "patient_id -> patients.id ON DELETE SET NULL"
+    ]
+  },
+  "wa_department_members": {
+    "colunas": {
+      "department_id": {"tipo":"text","notnull":true,"def":null},
+      "user_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"department_id,user_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "department_id -> wa_departments.id ON DELETE CASCADE",
+      "user_id -> users.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_departments": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "color": {"tipo":"text","notnull":true,"def":""},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "sort_order": {"tipo":"integer","notnull":true,"def":"0"}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_messages": {
+    "colunas": {
+      "author": {"tipo":"text","notnull":true,"def":""},
+      "body": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "contact_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "direction": {"tipo":"text","notnull":true,"def":null},
+      "error": {"tipo":"text","notnull":false,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "meta_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "seq": {"tipo":"bigint","notnull":true,"def":"identity"},
+      "status": {"tipo":"text","notnull":true,"def":"received"},
+      "wa_id": {"tipo":"text","notnull":false,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_wa_messages_contact_seq": {"cols":"contact_id,created_at,seq","unico":false,"pred":null},
+      "idx_wa_messages_waid": {"cols":"clinic_id,wa_id","unico":true,"pred":"wa_id is not null"}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "contact_id -> wa_contacts.id ON DELETE CASCADE"
+    ]
+  },
+  "wa_team_settings": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "settings_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "webhook_logs": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "duration_ms": {"tipo":"bigint","notnull":true,"def":"0"},
+      "error_message": {"tipo":"text","notnull":true,"def":""},
+      "event": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "ok": {"tipo":"integer","notnull":true,"def":"0"},
+      "request_body": {"tipo":"text","notnull":true,"def":""},
+      "response_body": {"tipo":"text","notnull":true,"def":""},
+      "status_code": {"tipo":"integer","notnull":false,"def":null},
+      "webhook_id": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_webhook_logs_webhook": {"cols":"webhook_id,created_at","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "webhook_id -> webhooks.id ON DELETE CASCADE"
+    ]
+  },
+  "webhooks": {
+    "colunas": {
+      "active": {"tipo":"integer","notnull":true,"def":"1"},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "events_json": {"tipo":"text","notnull":true,"def":"[\"*\"]"},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "name": {"tipo":"text","notnull":true,"def":null},
+      "secret": {"tipo":"text","notnull":true,"def":""},
+      "url": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_webhooks_clinic": {"cols":"clinic_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  }
+}

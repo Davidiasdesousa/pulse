@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { getDb, hashPassword, hashSecret, openDatabase } from "./db.mjs";
+import { hashPassword, hashSecret } from "./db.mjs";
 import { generatePixPayload } from "./pix.mjs";
-import { wrapSqlite } from "./data/db.mjs";
+import { lockResource } from "./data/locks.mjs";
 
 const DEFAULT_HOURS = {
   0: { enabled: false, start: "08:00", end: "12:00", lunchStart: "", lunchEnd: "" },
@@ -158,7 +158,9 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
   const nowIso = now.toISOString();
 
   return await db.tx(async (tx) => {
-    // Checagem dentro da tx: duas chamadas simultaneas nao populam duas vezes.
+    // Checagem dentro da tx: duas chamadas simultaneas nao populam duas vezes (no Postgres,
+    // com a trava abaixo, D20).
+    await lockResource(tx, "seed", "global");
     const existing = await tx.one("SELECT COUNT(*) AS total FROM clinics");
     if (!force && existing && existing.total > 0) {
       return { seeded: false, reason: "already_populated" };
@@ -1766,19 +1768,15 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       nowIso
 ]);
 
-    if (tx.dialect === "postgres") {
-      // No SQLite as colunas `exemplo`/`onboarding_done_at` nascem depois do seed, e o
-      // ensurePrimeiroAcessoSchema marca as clinicas que ja existiam (exemplo e "primeiro
-      // acesso feito"). No Postgres as colunas vem da migracao: o seed faz o mesmo aqui.
-      // M2-T7: quando o SQLite sair, isto fica so (sem o if).
-      const ids = clinics.map((c) => c.id);
-      await tx.run(
-        `UPDATE clinics SET exemplo = CASE WHEN id IN ('cli_helena', 'cli_odontoprime') THEN 1 ELSE exemplo END,
-           onboarding_done_at = COALESCE(onboarding_done_at, created_at)
-         WHERE id IN (${ids.map(() => "?").join(", ")})`,
-        ids,
-      );
-    }
+    // Clinicas de exemplo marcadas como tal e com o primeiro acesso feito (o assistente nao
+    // aparece para elas).
+    const ids = clinics.map((c) => c.id);
+    await tx.run(
+      `UPDATE clinics SET exemplo = CASE WHEN id IN ('cli_helena', 'cli_odontoprime') THEN 1 ELSE exemplo END,
+         onboarding_done_at = COALESCE(onboarding_done_at, created_at)
+       WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      ids,
+    );
 
     return {
       seeded: true,
@@ -1799,16 +1797,14 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
 const isDirectRun = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isDirectRun) {
   const force = process.argv.includes("--force");
-  let db;
-  if (process.env.DATABASE_URL) {
-    const { createPgDb } = await import("./data/pg.mjs");
-    const { migrate } = await import("./migrate.mjs");
-    db = createPgDb(process.env.DATABASE_URL, { max: 2 });
-    await migrate(db);
-  } else {
-    // M2-T7: remover ramo sqlite
-    db = process.env.PULSO_DB_PATH ? wrapSqlite(openDatabase(process.env.PULSO_DB_PATH)) : getDb();
+  if (!process.env.DATABASE_URL) {
+    console.error("DATABASE_URL nao definida (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)");
+    process.exit(1);
   }
+  const { createPgDb } = await import("./data/pg.mjs");
+  const { migrate } = await import("./migrate.mjs");
+  const db = createPgDb(process.env.DATABASE_URL, { max: 2 });
+  await migrate(db);
   try {
     const result = await seedDatabase(db, { force });
     console.log(JSON.stringify(result, null, 2));

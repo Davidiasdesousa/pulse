@@ -90,7 +90,7 @@ export function driverFromEnv(env = process.env) {
 const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @param {{driver?: EmailDriver, log?: {error?: Function}}} [opts]
  */
 export function createMailer(db, { driver = driverFromEnv(), log = console } = {}) {

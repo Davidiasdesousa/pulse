@@ -238,11 +238,6 @@ export function createCsrfGuard(extraOrigins) {
 // Nunca vem do pedido de quem não está logado: um Host/X-Forwarded-Host forjado no agendamento
 // faria o link do paciente apontar para outro site. Ordem: PULSO_PUBLIC_URL; o endereço por onde
 // a equipe entrou no painel (gravado no login); 127.0.0.1 na porta do servidor.
-/** DDL do boot (nunca por requisicao): chamada por hardenInstallation. Substituido por migracoes no M2. */
-export function ensureOrigemTabela(raw) {
-  raw.exec("CREATE TABLE IF NOT EXISTS pulso_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)");
-}
-
 function normalizarOrigem(valor) {
   try {
     const u = new URL(String(valor || "").trim());

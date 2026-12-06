@@ -6,9 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { createPgDb } from "../server/data/pg.mjs";
 import { MIGRATIONS_DIR, migrate } from "../server/migrate.mjs";
-import { criarBancoDeTeste, PG_SKIP } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
-const opts = PG_SKIP ? { skip: PG_SKIP } : {};
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-contas-mig-"));
 const limpeza = [];
 after(async () => {
@@ -49,7 +48,7 @@ async function cenario(db) {
   await membro("u3", "c4", "admin", 23); // c4 sem owner; c5 sem membro nenhum
 }
 
-test("backfill: uma conta por dono atual, clinicas do mesmo dono juntas, sem dono numa conta so", opts, async () => {
+test("backfill: uma conta por dono atual, clinicas do mesmo dono juntas, sem dono numa conta so", async () => {
   const { db, dir } = await bancoAntesDasContas();
   await cenario(db);
   for (const f of todas) fs.copyFileSync(path.join(MIGRATIONS_DIR, f), path.join(dir, f));
@@ -93,7 +92,7 @@ test("backfill: uma conta por dono atual, clinicas do mesmo dono juntas, sem don
   assert.equal(await db.one("SELECT 1 AS x FROM pg_proc WHERE proname = 'pulso_backfill_accounts'"), undefined, "funcao auxiliar removida");
 });
 
-test("migracao idempotente: rodar expand e contract de novo nao muda nada", opts, async () => {
+test("migracao idempotente: rodar expand e contract de novo nao muda nada", async () => {
   const { db, dir } = await bancoAntesDasContas();
   await cenario(db);
   for (const f of todas) fs.copyFileSync(path.join(MIGRATIONS_DIR, f), path.join(dir, f));
@@ -113,7 +112,7 @@ test("migracao idempotente: rodar expand e contract de novo nao muda nada", opts
   assert.equal((await migrate(db, dir)).applied.length, 0);
 });
 
-test("contract pega clinica criada sem conta depois da expand (API antiga)", opts, async () => {
+test("contract pega clinica criada sem conta depois da expand (API antiga)", async () => {
   const { db, dir } = await bancoAntesDasContas();
   fs.copyFileSync(path.join(MIGRATIONS_DIR, `${EXPAND}.sql`), path.join(dir, `${EXPAND}.sql`));
   for (const f of todas.filter((f) => f > `${EXPAND}.sql` && f < `${CONTRACT}.sql`)) {

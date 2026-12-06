@@ -51,7 +51,7 @@ export function trialDias() {
 
 /**
  * Cria uma conta. Chame dentro da tx que cria a primeira clinica dela.
- * @param {import("./data/db.mjs").Db} tx
+ * @param {import("./data/types.mjs").Db} tx
  * @param {{name: string, ownerUserId?: string|null, status?: string, trialEndsAt?: string|null, now?: Date}} dados
  * @returns {Promise<string>} id da conta
  */
@@ -76,7 +76,7 @@ export { assertLimit } from "./billing/limites.mjs";
 /**
  * Conta em que o usuario cria clinicas pelo Modo Agencia: a pedida (`accountId`) ou a da
  * clinica ativa. So o dono da conta pode. Devolve `{account}` ou `{erro: [status, corpo]}`.
- * @param {import("./data/db.mjs").Db} db
+ * @param {import("./data/types.mjs").Db} db
  * @param {{userId: string, accountId?: string|null, clinicAccountId?: string|null}} p
  */
 export async function contaDoDono(db, { userId, accountId = null, clinicAccountId = null }) {
@@ -94,7 +94,7 @@ export async function contaDoDono(db, { userId, accountId = null, clinicAccountI
  * Regra de produto (revisao do M6a): no SaaS, enquanto o e-mail do dono da conta nao for
  * confirmado, a conta nao cria chave de API nem cadastra/convida pessoas. Devolve o erro
  * `[403, corpo]` ou null.
- * @param {import("./data/db.mjs").Db} db
+ * @param {import("./data/types.mjs").Db} db
  * @param {{account_id?: string|null}} clinic
  */
 export async function bloqueioEmailNaoVerificado(db, clinic) {

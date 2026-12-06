@@ -2,7 +2,7 @@
 // com acesso de recepcao e o redator clinico ligado (nada de prontuario). Sessao propria no
 // cookie `pulso_suporte`; a sessao normal do superadmin continua intacta.
 import { hashSecret, makeId, makeToken } from "../db.mjs";
-import { lockResource } from "../data/locks.mjs";
+import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { getClientIp } from "../security.mjs";
 import { auditarPlataforma } from "./audit.mjs";
 
@@ -27,7 +27,7 @@ export function clearSuporteCookie(req, res) {
 /**
  * Abre a impersonacao: encerra as do mesmo admin que estiverem abertas, grava a nova, a
  * sessao de 30 min e a auditoria, tudo numa tx.
- * @param {import("../data/db.mjs").Db} db
+ * @param {import("../data/types.mjs").Db} db
  * @returns {Promise<{rawToken: string, impersonation: {id: string, clinicId: string, clinicName: string, expiresAt: string}}|null>} null se a clinica nao existe
  */
 export async function iniciarImpersonacao(db, req, { adminUserId, clinicId, reason }) {
@@ -79,7 +79,7 @@ export async function encerrarImpersonacao(db, req, rawToken) {
     const s = await tx.one(
       `SELECT s.impersonation_id, s.user_id, i.clinic_id, i.expires_at, i.ended_at
          FROM sessions s JOIN impersonations i ON i.id = s.impersonation_id
-        WHERE s.token_hash = ? AND s.impersonation_id IS NOT NULL`,
+        WHERE s.token_hash = ? AND s.impersonation_id IS NOT NULL${forNoKeyUpdate(tx, "i")}`,
       [hashSecret(String(rawToken))],
     );
     if (!s) return null;
