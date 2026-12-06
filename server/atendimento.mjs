@@ -193,7 +193,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
       // (consultivas, em ordem canonica), depois a linha da conta (D20, M2-T5).
       const conta = await tx.one("SELECT account_id FROM clinics WHERE id = ?", [clinicId]);
       await lockResources(tx, [["usuario-email", cleanEmail], ...(conta?.account_id ? [chaveLimite(conta.account_id, "members")] : [])]);
-      let user = await tx.one(`SELECT id, name FROM users WHERE email = ?${forNoKeyUpdate(tx)}`, [cleanEmail]);
+      let user = await tx.one(`SELECT id, name, active FROM users WHERE email = ?${forNoKeyUpdate(tx)}`, [cleanEmail]);
       if (!user) {
         if (!cleanName) throw fail(400, "Informe o nome.", "INVALID_NAME");
         if (!senhaValida || !senhaHash) {
@@ -214,6 +214,10 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
       } else if (isSaasMode() && !(await usuarioSoDestaConta(tx, user.id, conta?.account_id))) {
         // Revisao M11 (C1): no SaaS so entra quem e membro apenas de clinicas desta conta.
         throw fail(409, EMAIL_INDISPONIVEL.error, EMAIL_INDISPONIVEL.code);
+      } else if (!Number(user.active)) {
+        // Como no cadastro de funcionario (fila.mjs): quem saiu da ultima clinica foi desativado;
+        // anexar de novo daria um membro que nao entra.
+        throw fail(409, "Esse e-mail é de uma conta desativada. Use outro e-mail.", "INACTIVE");
       }
       // Limite de pessoas do plano (M7-T3): quem ja e de outra clinica da conta nao conta de novo.
       await assertLimit(tx, conta?.account_id, "members", { userId: user.id });

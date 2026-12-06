@@ -1540,8 +1540,10 @@ try {
       await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ userId: ana.id }) });
       assert.equal((await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/messages`, { headers: { Cookie: anaCookie } })).status, 200, "Esta com ela: ve");
       // Medico nao atende WhatsApp: nao recebe conversa nem entra em setor.
-      await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Caio", email: "caio@clinica-a.com", password: "senha-inicial-forte" }) });
-      const caioId = (await db.one("SELECT id FROM users WHERE email = 'caio@clinica-a.com'")).id;
+      // E-mail proprio: remover da equipe desativa quem fica sem clinica (revisao M11, C1), e o
+      // Dr. Caio do teste das Equipes entra depois com o e-mail dele.
+      await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Caio", email: "caio.wa@clinica-a.com", password: "senha-inicial-forte" }) });
+      const caioId = (await db.one("SELECT id FROM users WHERE email = 'caio.wa@clinica-a.com'")).id;
       await db.run("UPDATE clinic_members SET accesses = 'profissional' WHERE clinic_id = ? AND user_id = ?", [clinicA.id, caioId]);
       const toDoctor = await httpJson(`/api/admin/whatsapp/conversations/${c2.id}/assign`, { method: "POST", headers: H, body: JSON.stringify({ userId: caioId }) });
       assert.equal(toDoctor.status, 400, "Conversa nao vai para quem nao abre as Conversas");
@@ -1630,7 +1632,12 @@ try {
       assert.equal(rm.status, 200);
       assert.equal((await contactByPhone("5511933332222")).assigned_user_id, null);
       const anaAfter = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: anaCookie } });
-      assert.ok([403, 404].includes(anaAfter.status), "Quem saiu da equipe perde o acesso na hora");
+      // Sem outra clinica ela e desativada e a sessao cai (401); com outra, 403/404 nesta.
+      assert.ok([401, 403, 404].includes(anaAfter.status), "Quem saiu da equipe perde o acesso na hora");
+      assert.equal(Number((await db.one("SELECT active FROM users WHERE id = ?", [ana.id])).active), 0, "Sem clinica, a conta da atendente e desativada");
+      const deVolta = await httpJson("/api/admin/whatsapp/team/members", { method: "POST", headers: H, body: JSON.stringify({ name: "Ana", email: "ana@clinica-a.com", password: "senha-inicial-forte" }) });
+      assert.equal(deVolta.status, 409, "Anexar de novo quem foi desativado nao cria membro que nao entra");
+      assert.equal(deVolta.json.code, "INACTIVE");
     } finally {
       gw.close();
     }
