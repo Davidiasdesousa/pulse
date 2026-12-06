@@ -29,6 +29,7 @@ import { hashDoToken } from "../server/wa/evolution-managed.mjs";
 import { nomeDaInstancia } from "../server/wa/evolution-client.mjs";
 import { storageKey } from "../server/storage/index.mjs";
 import { getSaoPauloTodayDateStr } from "../server/routes-public.mjs";
+import { linkDoPacote } from "../server/lgpd/exportacao.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8")).fronteiras || {};
@@ -172,6 +173,19 @@ async function montar(lado) {
   const fp = path.join(S.tmpDir, "storage", storageKey(id, "site", C[lado].foto));
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   fs.writeFileSync(fp, Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(m)]));
+
+  // Exportacao total pronta (M10-T3): pacote no storage e link assinado (o do e-mail).
+  const exp = { id: `exp_front_${lado}_${rand}`, expires_at: new Date(Date.now() + 72 * 3600 * 1000).toISOString() };
+  const chaveExp = storageKey(id, "exports", `${exp.id}.zip`);
+  const fpExp = path.join(S.tmpDir, "storage", chaveExp);
+  fs.mkdirSync(path.dirname(fpExp), { recursive: true });
+  fs.writeFileSync(fpExp, Buffer.from(`PK pacote ${m}`));
+  await S.db.run(
+    `INSERT INTO tenant_exports (id, account_id, clinic_id, status, origin, storage_key, created_at, ready_at, expires_at)
+     VALUES (?, ?, ?, 'ready', 'owner', ?, ?, ?, ?)`,
+    [exp.id, conta, id, chaveExp, agora, agora, exp.expires_at],
+  );
+  C[lado].exportacao = { ...exp, link: linkDoPacote("", exp) };
 
   // WhatsApp: token generico, token da instancia gerenciada e Meta (app secret + verify token).
   Object.assign(C[lado], {
@@ -550,6 +564,41 @@ test("4e. desafio HTTP do dominio proprio (revisao M8): a prova de B so sai no d
     const r = await desafio(host, l);
     assert.equal(r.status, 404, `${host} com o token de ${l}: ${r.status}`);
     assert.ok(!vaza(r, "B") && !vaza(r, "A"));
+  }
+});
+
+test("4f. exportacao: o link assinado de A nao baixa o pacote de B, e no host de B o pacote de A nao sai", async () => {
+  cobertas.add("GET /api/public/exportacao/:id");
+  const { link: linkA } = C.A.exportacao;
+  const u = new URL(linkA, "http://x");
+  const comId = (id) => `/api/public/exportacao/${encodeURIComponent(id)}${u.search}`;
+  const ateB = Date.parse(C.B.exportacao.expires_at);
+  const tentativas = [
+    ["id de B com a assinatura de A", comId(C.B.exportacao.id), APP],
+    ["validade de B com a assinatura de A", `/api/public/exportacao/${C.B.exportacao.id}?ate=${ateB}&ass=${u.searchParams.get("ass")}`, APP],
+    ["sem assinatura", `/api/public/exportacao/${C.B.exportacao.id}?ate=${ateB}`, APP],
+    ["assinatura de lixo", `/api/public/exportacao/${C.B.exportacao.id}?ate=${ateB}&ass=${"A".repeat(32)}`, APP],
+    ["curinga no id", `/api/public/exportacao/exp_%25?ate=${ateB}&ass=x`, APP],
+    ["link de B no host de A", C.B.exportacao.link, C.A.hostSub],
+    ["link de B no dominio de A", C.B.exportacao.link, C.A.hostDominio],
+  ];
+  for (const [onde, url, host] of tentativas) {
+    const r = await S.http("GET", url, { host });
+    assert.equal(r.status, 403, `${onde}: ${r.status}`);
+    assert.equal(r.json.code, "LINK_INVALID", onde);
+    assert.ok(!vaza(r, "B") && !vaza(r, "A"), onde);
+  }
+  // O link de A no host de B responde igual ao link invalido (o host de B so entrega B).
+  for (const host of [C.B.hostSub, C.B.hostDominio]) {
+    const r = await S.http("GET", linkA, { host });
+    assert.equal(r.status, 403, `link de A no host de B (${host}): ${r.status}`);
+    assert.ok(!vaza(r, "A"));
+  }
+  // Controle: o link de A baixa o pacote de A no app (o link do e-mail) e no host de A.
+  for (const host of [APP, C.A.hostSub]) {
+    const ok = await S.http("GET", linkA, { host });
+    assert.equal(ok.status, 200, `controle no ${host}: ${ok.status}`);
+    assert.ok(vaza(ok, "A"));
   }
 });
 
