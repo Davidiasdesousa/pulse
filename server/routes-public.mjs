@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { origemPublica } from "./security.mjs";
+import { publicOriginFor } from "./origens.mjs";
 import { tvChaveDe } from "./fila.mjs";
 import express from "express";
 import {
@@ -784,7 +784,7 @@ export function createPublicRouter(db) {
         });
       }
 
-      const baseUrl = await origemPublica(db);
+      const baseUrl = await publicOriginFor(db, clinic);
       const confirmUrl = `/confirmar/${confirmToken}`;
       const triageUrl = `/triagem/${triageToken}`;
       const icsUrl = `/api/public/appointment/${confirmToken}/ics`;
@@ -1592,7 +1592,7 @@ ${noteLine}` : noteLine;
       return res.status(404).json({ error: "Consulta nao encontrada.", code: "APPOINTMENT_NOT_FOUND" });
     }
 
-    const baseUrl = await origemPublica(db);
+    const baseUrl = await publicOriginFor(db, row.clinic_id);
     const title = `${row.title || row.service_name || "Consulta"} — ${row.clinic_name}`;
     const descParts = [
       `Profissional: ${row.professional_name} (${row.professional_role})`,

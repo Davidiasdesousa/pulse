@@ -10,7 +10,8 @@ import {
   createRequireAuth,
   getMembershipRole,
 } from "./auth.mjs";
-import { audit, origemDoPainel } from "./security.mjs";
+import { audit } from "./security.mjs";
+import { caminhoDoSite, publicOriginFor, publicOriginsFor } from "./origens.mjs";
 import { SUBDOMINIOS_RESERVADOS } from "./hosts.mjs";
 import { assertLimit, bloqueioEmailNaoVerificado, contaDoDono, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import { travarLimite } from "./billing/limites.mjs";
@@ -128,7 +129,8 @@ function buildWhatsAppUrl(phone, message) {
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
-const getBaseOrigin = (req) => origemDoPainel(req);
+/** Origem dos links do paciente da clinica ativa (M8-T4: o site da clinica, com a raiz). */
+const getBaseOrigin = (db, req) => publicOriginFor(db, req.clinic, { req });
 
 function slugify(value) {
   const base = String(value || "")
@@ -441,7 +443,8 @@ function formatClinicFull(clinic, baseOrigin = "") {
       landingPath,
       bookingPath,
       tvPath,
-      landingUrl: baseOrigin ? `${baseOrigin}${landingPath}` : landingPath,
+      // M8-T4: com a raiz, a pagina da clinica e a raiz do host dela.
+      landingUrl: baseOrigin ? `${baseOrigin}${caminhoDoSite(clinic)}` : landingPath,
       bookingUrl: baseOrigin ? `${baseOrigin}${bookingPath}` : bookingPath,
       tvUrl: baseOrigin ? `${baseOrigin}${tvPath}` : tvPath,
     },
@@ -1299,7 +1302,7 @@ export function createGrowthAdminRouter(db) {
 
   router.get("/recovery", async (req, res) => {
     const report = await buildRecoveryReport(db, req.clinic, {
-      baseOrigin: getBaseOrigin(req),
+      baseOrigin: await getBaseOrigin(db, req),
       stalledDays: req.query.stalledDays != null ? Number(req.query.stalledDays) : 3,
       noshowHours: req.query.noshowHours != null ? Number(req.query.noshowHours) : 48,
       returnDays: req.query.returnDays != null ? Number(req.query.returnDays) : 150,
@@ -1749,7 +1752,7 @@ export function createGrowthAdminRouter(db) {
       .map(formatServiceRow);
 
     return res.json({
-      clinic: formatClinicFull(clinic, getBaseOrigin(req)),
+      clinic: formatClinicFull(clinic, await getBaseOrigin(db, req)),
       professionals,
       services,
       palettes: PALETTE_PRESETS,
@@ -1891,7 +1894,7 @@ export function createGrowthAdminRouter(db) {
     });
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
     const { updated } = out;
-    return res.json({ clinic: formatClinicFull(updated, getBaseOrigin(req)) });
+    return res.json({ clinic: formatClinicFull(updated, await getBaseOrigin(db, req)) });
   }
 
   router.put("/studio/clinic", handleUpdateStudioClinic);
@@ -2192,13 +2195,15 @@ export function createGrowthAdminRouter(db) {
   // =========================================================================
 
   router.get("/agency/clinics", async (req, res) => {
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const start30dDate = addDaysToDateStr(getSaoPauloTodayDateStr(), -29);
     const rows = await db.all(`
         SELECT c.* FROM clinics c
         JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
         ORDER BY c.is_demo ASC, c.created_at ASC
       `, [req.user.id]);
+    // M8-T4: cada clinica com a origem do proprio site.
+    const origens = await publicOriginsFor(db, rows, { req });
 
     const clinics = [];
     for (const c of rows) {
@@ -2214,7 +2219,7 @@ export function createGrowthAdminRouter(db) {
         (await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ? AND active = 1", [c.id]))?.n || 0;
 
       clinics.push({
-        ...formatClinicFull(c, baseOrigin),
+        ...formatClinicFull(c, origens.get(c.id) || baseOrigin),
         metrics: {
           patientsCount,
           appointments30dCount,
@@ -2253,7 +2258,7 @@ export function createGrowthAdminRouter(db) {
     }
     await audit(db, req, "clinic.create", { clinicId: id, status: 201, meta: { accountId: out.accountId } });
     const created = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [id]);
-    return res.status(201).json({ clinic: formatClinicFull(created, getBaseOrigin(req)) });
+    return res.status(201).json({ clinic: formatClinicFull(created, await publicOriginFor(db, created, { req })) });
   });
 
   router.post("/agency/clinics/clone", async (req, res) => {
@@ -2569,9 +2574,8 @@ export function createGrowthAdminRouter(db) {
     await db.run("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?", [new Date().toISOString(), newClinicId]);
     await audit(db, req, "clinic.clone", { clinicId: newClinicId, status: 201, meta: { from: source.id } });
 
-    const baseOrigin = getBaseOrigin(req);
     const created = await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [newClinicId]);
-    const formatted = formatClinicFull(created, baseOrigin);
+    const formatted = formatClinicFull(created, await publicOriginFor(db, created, { req }));
     const pitchMsg =
       `Olá! Montei uma demonstração ao vivo exclusiva para a ${formatted.name} com site de agendamento 24h, sinal no Pix e painel da recepção funcionando:\n\n` +
       `Site: ${formatted.urls.landingUrl}\nAgendamento: ${formatted.urls.bookingUrl}\nTV Recepção: ${formatted.urls.tvUrl}`;
@@ -3037,7 +3041,7 @@ export function createPublicApiV1Router(db) {
       .map(formatProfessionalRow);
 
     return res.json({
-      clinic: formatClinicFull(clinic, getBaseOrigin(req)),
+      clinic: formatClinicFull(clinic, await getBaseOrigin(db, req)),
       services,
       professionals,
     });
@@ -3183,7 +3187,7 @@ export function createPublicApiV1Router(db) {
         ORDER BY a.starts_at ASC
       `, [...params]);
 
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     return res.json({
       period: { from, to },
       total: rows.length,
@@ -3393,7 +3397,7 @@ export function createPublicApiV1Router(db) {
         });
       }
 
-      const baseOrigin = getBaseOrigin(req);
+      const baseOrigin = await getBaseOrigin(db, req);
       const payload = {
         id,
         clinicId: clinic.id,
@@ -3471,7 +3475,7 @@ export function createPublicApiV1Router(db) {
 
   router.get("/recovery", requireRead, attachClinic, async (req, res) => {
     const report = await buildRecoveryReport(db, req.clinic, {
-      baseOrigin: getBaseOrigin(req),
+      baseOrigin: await getBaseOrigin(db, req),
       stalledDays: req.query.stalledDays != null ? Number(req.query.stalledDays) : 3,
       noshowHours: req.query.noshowHours != null ? Number(req.query.noshowHours) : 48,
       returnDays: req.query.returnDays != null ? Number(req.query.returnDays) : 150,

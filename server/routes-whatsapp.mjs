@@ -4,6 +4,7 @@ import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction, vinculoForaDaClinica } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { publicOriginFor } from "./origens.mjs";
 import { bloqueioEmailNaoVerificado } from "./contas.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
@@ -72,6 +73,7 @@ function formatMessage(m) {
   };
 }
 
+// Webhooks do WhatsApp chegam na API (o app); os links do paciente usam publicOriginFor (M8-T4).
 const baseOrigin = (req) => origemDoPainel(req);
 
 /** /api/admin/whatsapp — Conversas e Conexoes da clinica ativa. */
@@ -245,7 +247,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 
   router.get("/ai", async (req, res) => {
     if (!(await requireManager(req, res))) return;
-    await ai.rememberPublicBaseUrl(req.clinic.id, baseOrigin(req));
+    await ai.rememberPublicBaseUrl(req.clinic.id, await publicOriginFor(db, req.clinic, { req }));
     res.json({
       provider: await ai.getPublicProviderConfig(req.clinic.id),
       settings: await ai.lerSettings(req.clinic.id),
@@ -276,7 +278,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
 
   router.put("/ai/settings", async (req, res) => {
     if (!(await requireManager(req, res))) return;
-    const out = await ai.salvarSettings(req.clinic.id, { ...(req.body || {}), publicBaseUrl: baseOrigin(req) });
+    const out = await ai.salvarSettings(req.clinic.id, { ...(req.body || {}), publicBaseUrl: await publicOriginFor(db, req.clinic, { req }) });
     await audit(db, req, "ai.settings_saved", { meta: { autoReply: out.autoReply } });
     res.json(out);
   });
@@ -569,7 +571,7 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
   router.post("/conversations/:id/ai-draft", async (req, res) => {
     const contact = await getContact(req);
     if (!contact) return notFound(res);
-    await ai.rememberPublicBaseUrl(req.clinic.id, baseOrigin(req));
+    await ai.rememberPublicBaseUrl(req.clinic.id, await publicOriginFor(db, req.clinic, { req }));
     const out = await ai.draftReply(req.clinic.id, contact.id);
     if (!out.ok) {
       return res.status(out.noKey ? 400 : 502).json({

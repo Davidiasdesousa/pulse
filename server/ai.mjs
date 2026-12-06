@@ -10,6 +10,8 @@
  */
 import crypto from "node:crypto";
 import { forNoKeyUpdate, forUpdate } from "./data/locks.mjs";
+import { configDeHosts } from "./hosts.mjs";
+import { caminhoDoSite, publicOriginFor } from "./origens.mjs";
 import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
@@ -594,7 +596,10 @@ ${agent.instructions ? `\nINSTRUÇÕES DESTE AGENTE:\n${agent.instructions}` : "
 
     const perm = settings.permissoes.whatsapp;
     if (!perm.proximaConsulta && contact.patient_id) patientLine = "Paciente cadastrado (dados de consulta não liberados para a IA).";
-    const bookingUrl = perm.linkAgendamento && settings.publicBaseUrl && clinic?.slug ? `${settings.publicBaseUrl}/c/${clinic.slug}` : "";
+    // M8-T4: com a raiz, o link e o site da clinica (dominio proprio ou <slug>.<raiz>), nunca a
+    // origem guardada nas configuracoes (que podia ser a do painel).
+    const baseLink = clinic?.slug ? (configDeHosts() ? await publicOriginFor(db, clinic) : settings.publicBaseUrl) : "";
+    const bookingUrl = perm.linkAgendamento && baseLink && clinic?.slug ? `${baseLink}${caminhoDoSite(clinic)}` : "";
     const servicesText = !perm.precos
       ? services.map((s) => `- ${s.name}${s.category ? ` (${s.category})` : ""}, ${s.duration_min} min`).join("\n") +
         "\n(Preços: não informe valores; diga que a equipe passa o orçamento e termine com " + HANDOFF_MARKER + " se a pessoa insistir.)"

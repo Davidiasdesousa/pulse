@@ -1,4 +1,5 @@
-import { audit, origemDoPainel } from "./security.mjs";
+import { audit } from "./security.mjs";
+import { caminhoDoSite, publicOriginFor } from "./origens.mjs";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -104,7 +105,8 @@ function buildWhatsAppUrl(phone, message) {
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
-const getBaseOrigin = (req) => origemDoPainel(req);
+/** Origem dos links do paciente da clinica ativa (M8-T4: o site da clinica, com a raiz). */
+const getBaseOrigin = (db, req) => publicOriginFor(db, req.clinic, { req });
 
 function sanitizeTags(raw) {
   if (!Array.isArray(raw)) return [];
@@ -711,7 +713,7 @@ export function createAdminRouter(db) {
    */
   router.get("/overview", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const daysParam = Math.min(90, Math.max(7, Number(req.query.days || 14)));
     const todayStr = getSaoPauloTodayDateStr();
     const startSeriesDate = addDaysToDateStr(todayStr, -(daysParam - 1));
@@ -979,7 +981,7 @@ export function createAdminRouter(db) {
           actionLabel: "Chamar para retorno",
           whatsappUrl: buildWhatsAppUrl(
             pat.phone,
-            `Ola ${pat.name.split(/\s+/)[0]}! Ja faz cerca de ${Math.round(daysSince / 30)} meses desde seu ultimo acompanhamento na ${clinic.name}. Que tal garantir sua revisao desta semana? Link direto da agenda: ${baseOrigin}/c/${clinic.slug}`,
+            `Ola ${pat.name.split(/\s+/)[0]}! Ja faz cerca de ${Math.round(daysSince / 30)} meses desde seu ultimo acompanhamento na ${clinic.name}. Que tal garantir sua revisao desta semana? Link direto da agenda: ${baseOrigin}${caminhoDoSite(clinic)}`,
           ),
           linkPath: `/admin/pacientes?id=${pat.id}`,
         });
@@ -1176,7 +1178,7 @@ export function createAdminRouter(db) {
    */
   router.get("/appointments", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const todayStr = getSaoPauloTodayDateStr();
 
     const singleDate = String(req.query.date || "").trim();
@@ -1281,7 +1283,7 @@ export function createAdminRouter(db) {
    */
   router.get("/appointments/:id", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const row = await db.one(`
         SELECT
           a.*,
@@ -1313,7 +1315,7 @@ export function createAdminRouter(db) {
   router.post("/appointments", async (req, res, next) => {
     try {
       const clinic = req.clinic;
-      const baseOrigin = getBaseOrigin(req);
+      const baseOrigin = await getBaseOrigin(db, req);
       const body = req.body || {};
 
       const kind = APPOINTMENT_KINDS.has(body.kind) ? body.kind : "consultation";
@@ -1656,7 +1658,7 @@ export function createAdminRouter(db) {
    */
   router.patch("/appointments/:id", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const body = req.body || {};
 
     const current = await db.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
@@ -1940,7 +1942,7 @@ export function createAdminRouter(db) {
    */
   router.post("/appointments/:id/status", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const status = String(req.body?.status || "").trim();
     if (!APPOINTMENT_STATUSES.has(status)) {
       return res.status(400).json({ error: "Status invalido.", code: "INVALID_STATUS" });
@@ -2016,7 +2018,7 @@ export function createAdminRouter(db) {
    */
   router.post("/appointments/:id/checkin", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const nowIso = new Date().toISOString();
     // Releitura travada, checagens e escritas numa tx (D20).
     const out = await db.tx(async (tx) => {
@@ -2067,7 +2069,7 @@ export function createAdminRouter(db) {
    */
   router.post("/appointments/:id/call-tv", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const nowIso = new Date().toISOString();
     // Releitura travada, checagens e escrita numa tx (D20).
     const out = await db.tx(async (tx) => {
@@ -2136,7 +2138,7 @@ export function createAdminRouter(db) {
    */
   router.post("/appointments/:id/confirm-deposit", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const current = await db.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!current) {
       return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
@@ -2494,7 +2496,7 @@ export function createAdminRouter(db) {
    */
   router.get("/patients/:id", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const pat = await db.one("SELECT * FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
 
     if (!pat) {
@@ -3133,7 +3135,7 @@ export function createAdminRouter(db) {
    */
   router.get("/proposals", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const statusFilter = String(req.query.status || "").trim();
     const patientId = String(req.query.patientId || "").trim();
 
@@ -3168,7 +3170,7 @@ export function createAdminRouter(db) {
   router.post("/patients/:id/proposals", async (req, res, next) => {
     try {
       const clinic = req.clinic;
-      const baseOrigin = getBaseOrigin(req);
+      const baseOrigin = await getBaseOrigin(db, req);
       const body = req.body || {};
 
       const patient = await db.one("SELECT * FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
@@ -3324,7 +3326,7 @@ export function createAdminRouter(db) {
    */
   router.patch("/proposals/:id", async (req, res) => {
     const clinic = req.clinic;
-    const baseOrigin = getBaseOrigin(req);
+    const baseOrigin = await getBaseOrigin(db, req);
     const body = req.body || {};
 
     const current = await db.one("SELECT * FROM proposals WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);

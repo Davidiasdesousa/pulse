@@ -1,7 +1,7 @@
 // Avisos de cobranca por e-mail (DUVIDAS Q27: so e-mail, nada pelo WhatsApp da plataforma).
 // Sempre fora de tx (I/O externo): o chamador manda depois do commit. Falha de envio nunca
 // derruba o webhook nem o cron (fica registrada na email_outbox).
-import { origemPublica } from "../security.mjs";
+import { origemDoApp } from "../security.mjs";
 
 const DATA_BR = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" });
 
@@ -31,7 +31,7 @@ export async function enviarAvisoCobranca(db, mailer, aviso, { log = console } =
       [aviso.accountId],
     );
     if (!conta?.email) return false;
-    const origem = await origemPublica(db);
+    const origem = await origemDoApp(db);
     const sub = await db.one(
       "SELECT invoice_url, next_due_date FROM subscriptions WHERE account_id = ? AND status <> 'cancelled' ORDER BY created_at DESC, id DESC LIMIT 1",
       [conta.id],

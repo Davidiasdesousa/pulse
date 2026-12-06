@@ -6,6 +6,7 @@
  * - Exames: pedido pelo profissional, recepcao registra a chegada, profissional avalia e deixa
  *   um recado para a recepcao; a recepcao ve a situacao e o recado, nunca o resultado.
  */
+import { publicOriginFor } from "./origens.mjs";
 import crypto from "node:crypto";
 import express from "express";
 import fs from "node:fs";
@@ -664,7 +665,9 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const acc = m ? parseAccesses(m.accesses, m.role, m.professional_id) : new Set();
     if (!acc.has("recepcao") && !acc.has("gestao")) return deny(res, "Só a recepção ou a gestão abre a TV.");
     const k = await tvChaveDe(db, clinic.id);
-    return res.json({ slug: clinic.slug, key: k, path: `/tv/${clinic.slug}?k=${encodeURIComponent(k)}` });
+    const path = `/tv/${clinic.slug}?k=${encodeURIComponent(k)}`;
+    // M8-T4: link completo no site da clinica (com a raiz, o host dela).
+    return res.json({ slug: clinic.slug, key: k, path, url: `${await publicOriginFor(db, clinic, { req })}${path}` });
   });
 
   /** Caixa de hoje da recepcao: o que entrou hoje, por forma de pagamento, para fechar a gaveta no fim do dia. */

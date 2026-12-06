@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { makeId } from "./db.mjs";
+import { configDeHosts } from "./hosts.mjs";
 
 /**
  * Camada de seguranca do Pulso.
@@ -249,8 +250,11 @@ function normalizarOrigem(valor) {
 }
 
 /** Origem do pedido de quem está logado (req.protocol respeita o "trust proxy"; X-Forwarded-Host cru não). */
-export function origemDoPainel(req) {
-  const env = normalizarOrigem(process.env.PULSO_PUBLIC_URL);
+export function origemDoPainel(req, envVars = process.env) {
+  // Com a raiz (M8), o painel so abre no host do app: a origem e sempre a dele.
+  const cfg = configDeHosts(envVars);
+  if (cfg) return cfg.appOrigin;
+  const env = normalizarOrigem(envVars.PULSO_PUBLIC_URL);
   if (env) return env;
   const host = String(req.get?.("host") || "").trim();
   return /^[a-z0-9.-]+(:\d{1,5})?$/i.test(host) ? `${req.protocol}://${host}` : `http://127.0.0.1:${process.env.PORT || 4320}`;
@@ -259,7 +263,7 @@ export function origemDoPainel(req) {
 /** Chamado quando alguém da equipe entra: guarda o endereço por onde a clínica usa o Pulso. */
 export async function lembrarOrigem(db, req) {
   // No SaaS a origem e sempre a PULSO_PUBLIC_URL (obrigatoria): nada vem do Host de um pedido.
-  if (process.env.PULSO_SAAS === "1" || normalizarOrigem(process.env.PULSO_PUBLIC_URL)) return;
+  if (process.env.PULSO_SAAS === "1" || normalizarOrigem(process.env.PULSO_PUBLIC_URL) || configDeHosts()) return;
   const origem = normalizarOrigem(origemDoPainel(req));
   if (!origem) return;
   try {
@@ -269,9 +273,14 @@ export async function lembrarOrigem(db, req) {
   }
 }
 
-/** Endereço para links que saem de rotas públicas (sem login). */
-export async function origemPublica(db) {
-  const env = normalizarOrigem(process.env.PULSO_PUBLIC_URL);
+/**
+ * Origem do app (painel e API) para links que saem sem pedido logado: e-mails da conta e da
+ * cobranca. Links do paciente usam `publicOriginFor(clinic)` (server/origens.mjs, M8-T4).
+ */
+export async function origemDoApp(db, envVars = process.env) {
+  const cfg = configDeHosts(envVars);
+  if (cfg) return cfg.appOrigin;
+  const env = normalizarOrigem(envVars.PULSO_PUBLIC_URL);
   if (env) return env;
   try {
     const row = await db.one("SELECT value FROM pulso_config WHERE key = 'origem_publica'", []);
