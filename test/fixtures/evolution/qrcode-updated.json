@@ -1,0 +1,17 @@
+{
+  "_origem": "captura real da Evolution v2.3.8 (docker-compose.dev.yml, profile whatsapp) em 06/12/2026; instancia/URL trocadas para a clinica de teste",
+  "event": "qrcode.updated",
+  "instance": "pulso_cli_ger",
+  "data": {
+    "qrcode": {
+      "instance": "pulso_cli_ger",
+      "pairingCode": null,
+      "code": "2@qWQKEzSjGRCcJHj+09HCO2GJ+wHY+dLId4NVdWZN4va/lag6EXijBBsdV1...",
+      "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+  },
+  "destination": "http://127.0.0.1:4320/api/public/whatsapp/cli_ger/webhook?token=pevo_TOKEN",
+  "date_time": "2026-12-06T08:24:58.780Z",
+  "server_url": "http://127.0.0.1:8095",
+  "apikey": null
+}

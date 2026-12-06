@@ -1,0 +1,17 @@
+{
+  "_origem": "escrito a partir da documentacao da Evolution API v2 (doc.evolution-api.com, webhook com base64 ligado) e do formato real dos outros eventos; a M5-T7 troca por captura real com numero de teste",
+  "event": "connection.update",
+  "instance": "pulso_cli_ger",
+  "data": {
+    "instance": "pulso_cli_ger",
+    "wuid": "5511977776666@s.whatsapp.net",
+    "profileName": "Clínica Gerenciada",
+    "profilePictureUrl": null,
+    "state": "open",
+    "statusReason": 200
+  },
+  "destination": "http://127.0.0.1:4320/api/public/whatsapp/cli_ger/webhook?token=pevo_TOKEN",
+  "date_time": "2026-12-06T08:30:00.000Z",
+  "server_url": "http://127.0.0.1:8095",
+  "apikey": null
+}

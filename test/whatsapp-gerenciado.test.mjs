@@ -191,3 +191,91 @@ test("M5-T2: provedores por ambiente (PULSO_SAAS=1: evolution_managed e meta; se
   assert.ok("baileys" in cfg2.providers);
   await assert.rejects(semEvo.connectManaged(CLI, { webhookBase: base }), (e) => e.status === 503);
 });
+
+// ---------------------------------------------------------------- M5-T3: entrada normalizada
+const FIXTURES = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "fixtures", "evolution");
+const fixture = (nome) => {
+  const b = JSON.parse(fs.readFileSync(path.join(FIXTURES, `${nome}.json`), "utf8"));
+  delete b._origem;
+  // A hora da fixture fica plausível (a gravação usa a hora do provedor).
+  if (b.data?.messageTimestamp) b.data.messageTimestamp = Math.floor(Date.now() / 1000) - 30;
+  return b;
+};
+const postarFixture = (corpo) =>
+  fetch(`${base}/api/public/whatsapp/${CLI}/webhook?token=${tokenDoWebhook()}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+
+test("M5-T3: MESSAGES_UPSERT de texto, imagem, áudio e documento vira wa_messages; a mídia vai para o storage", async () => {
+  for (const nome of ["messages-upsert-text", "messages-upsert-extended-text", "messages-upsert-image", "messages-upsert-audio", "messages-upsert-document", "messages-upsert-group", "messages-upsert-lid"]) {
+    const r = await postarFixture(fixture(nome));
+    assert.equal(r.status, 200, nome);
+  }
+  await drenar();
+  const contato = await app.db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = '5511988887777'", [CLI]);
+  assert.equal(contato.name, "Maria Souza");
+  const msgs = await app.db.all("SELECT wa_id, body, meta_json, direction FROM wa_messages WHERE contact_id = ? ORDER BY created_at, seq", [contato.id]);
+  assert.deepEqual(msgs.map((m) => m.body), ["Oi, tem horário amanhã?", "Pode ser às 14h? https://exemplo.com", "Minha receita", "🎤 Áudio", "Resultado do exame"]);
+  const midias = msgs.map((m) => JSON.parse(m.meta_json).media).filter(Boolean);
+  assert.deepEqual(midias.map((x) => [x.kind, x.file, x.mimetype]), [
+    ["image", "wa_3EB0A1B2C3D4E5F60003.jpg", "image/jpeg"],
+    ["audio", "wa_3EB0A1B2C3D4E5F60004.ogg", "audio/ogg"],
+    ["document", "wa_3EB0A1B2C3D4E5F60005.pdf", "application/pdf"],
+  ]);
+  const fx = fixture("messages-upsert-image");
+  const salvo = await app.storage.getStream(`clinics/${CLI}/whatsapp/wa_3EB0A1B2C3D4E5F60003.jpg`);
+  const partes = [];
+  for await (const c of salvo.stream) partes.push(c);
+  assert.ok(Buffer.concat(partes).equals(Buffer.from(fx.data.message.base64, "base64")), "os bytes do base64 chegaram ao storage");
+  // A mídia abre pela rota da conversa (com a caixa de areia).
+  const rota = await api("/media/wa_3EB0A1B2C3D4E5F60005.pdf");
+  assert.equal(rota.status, 200);
+  assert.equal(rota.headers.get("content-type"), "application/pdf");
+  // O payload do job não leva o base64 (só a chave).
+  const jobs = await app.db.all("SELECT data::text AS d FROM pgboss.job WHERE name = 'wa.inbound' AND data::text LIKE '%3EB0A1B2C3D4E5F60003%'");
+  assert.ok(jobs.length && jobs.every((j) => !j.d.includes(fx.data.message.base64)));
+  // Grupo ficou de fora; @lid entrou pelo número real.
+  assert.equal(await app.db.one("SELECT 1 AS x FROM wa_messages WHERE wa_id = '3EB0A1B2C3D4E5F60007'"), undefined);
+  assert.ok(await app.db.one("SELECT 1 AS x FROM wa_contacts WHERE clinic_id = ? AND phone = '5511955554444'", [CLI]));
+  // Reentrega do mesmo evento não duplica.
+  await postarFixture(fixture("messages-upsert-text"));
+  await drenar();
+  assert.equal(Number((await app.db.one("SELECT count(*) AS n FROM wa_messages WHERE wa_id = '3EB0A1B2C3D4E5F60001'")).n), 1);
+});
+
+test("M5-T3: resposta mandada pelo celular (fromMe) entra como saída da conversa", async () => {
+  assert.equal((await postarFixture(fixture("messages-upsert-from-me"))).status, 200);
+  await drenar();
+  const m = await app.db.one("SELECT direction, author, body FROM wa_messages WHERE wa_id = '3EB0A1B2C3D4E5F60006'");
+  assert.deepEqual({ ...m }, { direction: "out", author: "Celular", body: "Respondi pelo celular" });
+});
+
+test("M5-T3: CONNECTION_UPDATE e QRCODE_UPDATED (capturas reais) vão para wa_connections", async () => {
+  await postarFixture(fixture("connection-update-connecting"));
+  await postarFixture(fixture("qrcode-updated"));
+  await drenar();
+  let c = await conexao();
+  assert.equal(c.managed_state, "connecting");
+  assert.match(c.managed_qr, /^data:image\/png;base64,/);
+  await postarFixture(fixture("connection-update-open"));
+  await drenar();
+  c = await conexao();
+  assert.equal(c.managed_state, "open");
+  assert.equal(c.managed_qr, null);
+  assert.deepEqual(JSON.parse(c.managed_user), { id: "5511977776666@s.whatsapp.net", name: "Clínica Gerenciada" });
+  await postarFixture(fixture("connection-update-close"));
+  await drenar();
+  c = await conexao();
+  assert.equal(c.managed_state, "close");
+  assert.match(c.managed_error, /desconectada no celular/);
+});
+
+test("M5-T3: mídia grande (base64 > 2 MB) só passa com o token da instância; sem ele, o limite de sempre", async () => {
+  const grande = fixture("messages-upsert-image");
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(3 * 1024 * 1024), Buffer.from([0xff, 0xd9])]);
+  grande.data.key.id = "3EB0GRANDE000001";
+  grande.data.message.base64 = jpg.toString("base64");
+  const semToken = await fetch(`${base}/api/public/whatsapp/${CLI}/webhook?token=pevo_errado`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(grande) });
+  assert.equal(semToken.status, 413);
+  assert.equal((await postarFixture(grande)).status, 200);
+  await drenar();
+  assert.equal((await app.storage.getStream(`clinics/${CLI}/whatsapp/wa_3EB0GRANDE000001.jpg`)).size, jpg.length);
+});
