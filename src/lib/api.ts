@@ -464,12 +464,22 @@ export interface PublicBookPix {
   merchantCity: string;
 }
 
+/** O que a pessoa digitou ao agendar pelo site: fica na consulta, não na ficha (revisão M11). */
+export interface DadosDoAgendamento {
+  name?: string;
+  email?: string;
+  cpf?: string;
+  birthDate?: string;
+}
+
 /** Pré-triagem que chegou pelo link público: fica na consulta, não na ficha (revisão M11). */
 export interface PreTriagemDaConsulta {
   chiefComplaint?: string;
   allergies?: string;
   medications?: string;
   bloodType?: string;
+  cpf?: string;
+  birthDate?: string;
   symptomsDuration?: string;
   conditions?: string[];
   surgeries?: string;
@@ -1534,6 +1544,8 @@ export interface AppointmentItem {
   chiefComplaint: string;
   /** Pré-triagem do link público, guardada na consulta (informada por quem agendou). */
   triage?: PreTriagemDaConsulta;
+  /** Dados digitados no agendamento pelo site (não entram na ficha de quem já era paciente). */
+  booking?: DadosDoAgendamento;
   channel: string;
   notes: string;
   createdAt: string;

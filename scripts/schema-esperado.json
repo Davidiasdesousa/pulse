@@ -99,6 +99,7 @@
   },
   "appointments": {
     "colunas": {
+      "booking_json": {"tipo":"text","notnull":true,"def":"{}"},
       "called_at": {"tipo":"text","notnull":false,"def":null},
       "called_room": {"tipo":"text","notnull":true,"def":""},
       "channel": {"tipo":"text","notnull":true,"def":"site"},

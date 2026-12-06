@@ -1,8 +1,8 @@
 // Revisao M11 (publico I-1): quem sabe o telefone de uma paciente agenda pelo site e recebe os
 // links. Cenario "Maria Sigilosa": a resposta do /book nao traz o id da ficha, a confirmacao so
-// mostra o primeiro nome (sem telefone) e nem o agendamento nem a pre-triagem gravam na ficha:
-// queixa, triagem, alergias e remedios ficam na consulta (a equipe ve la). O agendamento so
-// preenche campo vazio da ficha (nome, e-mail, CPF, nascimento).
+// mostra o primeiro nome digitado no agendamento (sem telefone) e nem o agendamento nem a
+// pre-triagem gravam na ficha de quem ja e paciente, nem em campo vazio: dados digitados, queixa,
+// triagem, alergias e remedios ficam na consulta (a equipe ve la).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { subirApp } from "./helpers/plataforma.mjs";
@@ -66,12 +66,13 @@ test("Maria Sigilosa: /book sem o id da ficha, confirmacao so com o primeiro nom
   let f = await ficha();
   assert.equal(f.chief_complaint, "", "queixa do site nao entra na ficha de quem ja era paciente");
   assert.equal(f.name, "Maria Sigilosa da Silva");
-  // Campo vazio da ficha pode ser preenchido pelo agendamento.
-  assert.equal(f.email, "atacante@x.test");
+  // Nem campo vazio da ficha e preenchido: o e-mail digitado fica na consulta.
+  assert.equal(f.email, "");
+  assert.equal(JSON.parse((await S.db.one("SELECT booking_json FROM appointments WHERE id = ?", [book.json.appointment.id])).booking_json).email, "atacante@x.test");
 
   const conf = await S.http("GET", `/api/public/confirm/${book.json.appointment.confirmToken}`);
   assert.equal(conf.status, 200);
-  assert.equal(conf.json.patient.name, "Maria");
+  assert.equal(conf.json.patient.name, "Atacante", "primeiro nome digitado no agendamento, nao o da ficha");
   const dump = JSON.stringify(conf.json);
   for (const segredo of ["Sigilosa", "98888", "88887777"]) assert.ok(!dump.includes(segredo), `confirmacao vazou ${segredo}`);
 
@@ -101,6 +102,7 @@ test("Maria Sigilosa: /book sem o id da ficha, confirmacao so com o primeiro nom
   const a = ag.json.appointment || ag.json;
   assert.equal(a.triage?.allergies, "penicilina");
   assert.equal(a.chiefComplaint, "triagem do atacante");
+  assert.equal(a.booking?.name, "Atacante", "a recepcao ve o nome digitado no agendamento");
 });
 
 test("paciente novo pelo site: a ficha nasce com a queixa do agendamento; a triagem fica na consulta", async () => {
