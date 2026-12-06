@@ -1,0 +1,25 @@
+# Postgres 17 para desenvolvimento e testes (M2).
+#   docker compose -f docker-compose.dev.yml up -d
+# Porta do host 5434 por padrao (na maquina de dev a 5432/5433 ja estao em uso);
+# PULSO_PG_PORT sobrescreve. URLs em .env.example.
+services:
+  postgres:
+    image: postgres:17
+    container_name: pulso-pg-dev
+    environment:
+      POSTGRES_USER: pulso
+      POSTGRES_PASSWORD: pulso
+      POSTGRES_DB: pulso
+    ports:
+      - "${PULSO_PG_PORT:-5434}:5432"
+    volumes:
+      - pulso-pg-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulso -d pulso"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pulso-pg-dev:
