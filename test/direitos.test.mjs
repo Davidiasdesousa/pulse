@@ -251,7 +251,12 @@ test("mapa rota -> recurso", () => {
     ["/api/admin/agency/clinics/clone", "POST", "agencia"],
     ["/api/admin/api-keys", "POST", "api"],
     ["/api/v1/patients", "GET", "api"],
-    ["/api/admin/patients/p1/notes", "GET", "prontuario"],
+    // D13: o prontuario fora do plano so barra a escrita.
+    ["/api/admin/patients/p1/notes", "GET", null],
+    ["/api/admin/patients/p1/notes", "POST", "prontuario"],
+    ["/api/admin/exames/e1/arquivo", "GET", null],
+    ["/api/admin/anexos", "POST", "prontuario"],
+    ["/api/admin/patients/p1/problemas", "PATCH", "prontuario"],
     ["/api/admin/patients/p1", "GET", null],
     ["/api/admin/recovery", "GET", "crm"],
     ["/api/admin/sus/search", "GET", "sus"],

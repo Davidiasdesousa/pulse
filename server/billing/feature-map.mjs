@@ -1,6 +1,7 @@
 // Mapa rota -> recurso do plano (M7-T2, spec §5). A primeira regra que casa decide; rota sem
 // regra nao exige recurso. `metodos` (opcional) limita a regra a esses metodos. Uma regra pode
-// exigir mais de um recurso (API v1: `api` e o modulo).
+// exigir mais de um recurso (API v1: `api` e o modulo). `soEscrita` faz a regra valer so para
+// metodos que gravam (D13: a leitura do prontuario nunca e barrada pelo plano).
 //
 // O caminho e normalizado antes (revisao M7a, I1): o Express casa rotas sem diferenciar
 // maiusculas, ignora a barra final e aceita `//`; o mapa precisa ver o mesmo caminho que o
@@ -14,7 +15,9 @@
 // - GET /api/admin/agency/clinics: e a lista de clinicas do usuario; o Modo Agencia so barra
 //   criar, clonar e remover.
 
-/** @type {Array<{re: RegExp, features: string[], metodos?: string[]}>} */
+const LEITURA = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** @type {Array<{re: RegExp, features: string[], metodos?: string[], soEscrita?: boolean}>} */
 export const FEATURE_MAP = [
   // IA antes do WhatsApp: as rotas de IA moram dentro de /whatsapp (o simulador roda a IA).
   { re: /^\/api\/admin\/whatsapp\/(ai|agents|simulador)(\/|$)/, features: ["ia"] },
@@ -38,8 +41,10 @@ export const FEATURE_MAP = [
   { re: /^\/api\/v1\/(finance|pix)(\/|$)/, features: ["api", "financeiro"] },
   { re: /^\/api\/v1\/appointments(\/|$)/, features: ["api", "agenda"] },
   { re: /^\/api\/v1(\/|$)/, features: ["api"] },
-  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, features: ["prontuario"] },
-  { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, features: ["prontuario"] },
+  // D13: o prontuario (notas, problemas, exames e anexos) nunca fica ilegivel por causa do plano;
+  // fora do plano, so a escrita e barrada.
+  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, features: ["prontuario"], soEscrita: true },
+  { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, features: ["prontuario"], soEscrita: true },
   { re: /^\/api\/admin\/(fila|tarefas)(\/|$)/, features: ["recepcao"] },
   { re: /^\/api\/admin\/appointments(\/|$)/, features: ["agenda"] },
 ];
@@ -69,6 +74,7 @@ export function featuresDaRota(path, metodo = "GET") {
   for (const r of FEATURE_MAP) {
     if (!r.re.test(p)) continue;
     if (r.metodos && !r.metodos.includes(m)) continue;
+    if (r.soEscrita && LEITURA.has(m)) return [];
     return r.features;
   }
   return [];
