@@ -16,6 +16,7 @@ import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
 import { createLocalStorage } from "../server/storage/index.mjs";
 import { QR_FALSO, criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
 import { criarBancoDeTeste } from "./helpers/pg.mjs";
+import { inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-gerenciado-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -58,7 +59,7 @@ before(async () => {
   cookie = res.headers.get("set-cookie").split(";")[0];
   const { user } = await res.json();
   const now = new Date().toISOString();
-  await app.db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, 'Clinica Gerenciada', 'geral', ?, ?)", [CLI, CLI, now, now]);
+  await inserirClinica(app.db, { id: CLI, name: "Clinica Gerenciada", now });
   await app.db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, ?, 'owner', ?)", [user.id, CLI, now]);
 });
 

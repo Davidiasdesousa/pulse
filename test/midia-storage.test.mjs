@@ -8,6 +8,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { createLocalStorage } from "../server/storage/index.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-midia-st-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -53,7 +54,7 @@ before(async () => {
   cookie = res.headers.get("set-cookie").split(";")[0];
   const { user } = await res.json();
   const now = new Date().toISOString();
-  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_a', 'cli_a', 'Clinica A', 'geral', ?, ?)", [now, now]);
+  await inserirClinica(db, { id: "cli_a", name: "Clinica A", now });
   await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
 });
 

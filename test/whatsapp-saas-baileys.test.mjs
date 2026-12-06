@@ -14,6 +14,7 @@ import { createWhatsAppService } from "../server/whatsapp.mjs";
 import { createLocalStorage } from "../server/storage/index.mjs";
 import { provedoresPermitidos } from "../server/wa/evolution-managed.mjs";
 import { criarDbDeTeste } from "./helpers/pg.mjs";
+import { inserirClinica } from "./helpers/contas.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const BOOT = path.join(AQUI, "helpers", "boot-whatsapp.mjs");
@@ -25,7 +26,7 @@ let banco;
 before(async () => {
   banco = await criarDbDeTeste();
   const now = new Date().toISOString();
-  await banco.db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES (?, ?, 'Clinica com QR antigo', 'geral', ?, ?)", [CLI, CLI, now, now]);
+  await inserirClinica(banco.db, { id: CLI, name: "Clinica com QR antigo", now });
   await banco.db.run("INSERT INTO wa_connections (clinic_id, provider, config_enc, webhook_token, updated_at) VALUES (?, 'baileys', '', 'pwh_teste', ?)", [CLI, now]);
   // Sessao do Baileys salva em disco: e o que a retomada do boot procura.
   fs.mkdirSync(path.join(waDir, "sessions", CLI), { recursive: true });

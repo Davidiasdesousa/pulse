@@ -11,6 +11,7 @@ import { createLocalStorage } from "../server/storage/index.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 import { createStorageDelHandler } from "../server/jobs/handlers/storage-del.mjs";
 import { GUARDA_UPLOAD_S } from "../server/storage/limpeza.mjs";
+import { inserirClinica } from "./helpers/contas.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-arquivos-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -66,7 +67,7 @@ before(async () => {
   cookie = res.headers.get("set-cookie").split(";")[0];
   const { user } = await res.json();
   const now = new Date().toISOString();
-  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_a', 'cli_a', 'Clinica A', 'geral', ?, ?)", [now, now]);
+  await inserirClinica(db, { id: "cli_a", name: "Clinica A", now });
   await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
   await db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pac_a', 'cli_a', 'Paciente A', '11999990000', ?, ?)", [now, now]);
 });
