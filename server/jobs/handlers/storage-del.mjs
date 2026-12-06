@@ -15,10 +15,12 @@ export async function midiaEsperandoEntrada(db, key) {
   const m = MIDIA_WA_RE.exec(key);
   if (!m) return false;
   const [, clinica, nome] = m;
-  const like = `%"file": ${JSON.stringify(nome).replace(/[\%_]/g, "\$&")}%`;
+  // Revisao da M5b (M-7): continencia no jsonb (exata; o LIKE de antes tratava `_` do nome como
+  // curinga). Payload do wa.inbound: { clinicId, messages: [{ meta: { media: { file } } }] }.
+  const alvo = JSON.stringify({ clinicId: clinica, messages: [{ meta: { media: { file: nome } } }] });
   const row = await db.one(
-    "SELECT 1 AS ok FROM pgboss.job WHERE name = ? AND state IN ('created', 'retry', 'active') AND data->>'clinicId' = ? AND data::text LIKE ? ESCAPE '\' LIMIT 1",
-    [QUEUES.WA_INBOUND, clinica, like],
+    "SELECT 1 AS ok FROM pgboss.job WHERE name = ? AND state IN ('created', 'retry', 'active') AND data @> ?::jsonb LIMIT 1",
+    [QUEUES.WA_INBOUND, alvo],
   );
   return Boolean(row);
 }
