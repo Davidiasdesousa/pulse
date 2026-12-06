@@ -21,6 +21,7 @@ import { contaRotaDe } from "./lib/conta-rotas"; // [trilha B] M6
 import type { AuthMeConta } from "./lib/api-conta"; // [trilha B] M6
 import { AvisoEmailNaoConfirmado } from "./components/AvisoEmail"; // [trilha B] M6
 const ContaPaginas = lazy(() => import("./pages/Conta").then((m) => ({ default: m.ContaPaginas }))); // [trilha B] M6
+const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
 
 const ConfirmPage = lazy(() =>
   import("./pages/ConfirmPage").then((m) => ({ default: m.ConfirmPage })),
@@ -282,6 +283,14 @@ export const App: React.FC = () => {
     return (
       <Suspense fallback={<ModuleFallback />}>
         <ContaPaginas rota={contaRota} theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
+  // [trilha B] M6-T8: superadmin com shell próprio (login do painel + TOTP).
+  if (typeof window !== "undefined" && /^\/superadmin(\/|$)/.test(window.location.pathname)) {
+    return (
+      <Suspense fallback={<ModuleFallback />}>
+        <SuperadminApp theme={theme} onToggleTheme={toggleTheme} />
       </Suspense>
     );
   }
