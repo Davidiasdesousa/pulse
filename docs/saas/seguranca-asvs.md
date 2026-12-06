@@ -32,7 +32,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | A2 | `/midia/<B>/img_*` servido no host da clínica A | Média | **Corrigido** `3b039b0` (M10-T1) |
 | A3 | Em produção atrás do Traefik (que não é loopback), o `trust proxy` padrão deixava `req.secure` falso: cookie de sessão sem `Secure` nem `__Host-` e sem HSTS. Além disso, `req.ip` virava o IP do proxy, e todos os limitadores por IP passavam a ser um balde só: 30 senhas erradas de qualquer pessoa travariam o login de todos | **Alta** (V3.4, V14.1, V2.2) | **Corrigido** `025ba11`: o boot SaaS em produção com https exige `PULSO_TRUST_PROXY` |
 | A4 | O tratador global de erros não registrava o 5xx, e em produção devolvia `err.code` (código do driver do Postgres) | Média (V7.1, V7.4) | **Corrigido** `0e861dc` |
-| A5 | Rotas públicas por token e o agendamento público (`/clinic/:slug/book`) sem limite de tentativas por IP | Média (V11.1.4) | **Corrigido** (P1, pedido do controlador): `server/limite-publico.mjs`. Ver "Avaliação" |
+| A5 | Rotas públicas por token e o agendamento público (`/clinic/:slug/book`) sem limite de tentativas por IP | Média (V11.1.4) | **Corrigido** `d038e0f` (P1, pedido do controlador): `server/limite-publico.mjs`. Ver "Avaliação" |
 | A6 | Membros da clínica sem segundo fator. O TOTP é obrigatório só para a equipe da plataforma | Média (V2.2, V4.3.1) | Pendente (P2) |
 | A7 | Senha mínima de 10 caracteres (o ASVS pede 12) e sem checagem contra senhas vazadas | Baixa (V2.1.1, V2.1.7) | Pendente (P3) |
 | A8 | Sem aviso por e-mail quando a senha ou o e-mail mudam | Baixa (V2.2.3, V2.5.5) | Pendente (P3) |
@@ -311,7 +311,7 @@ A revisão dedicada da M10y não foi repetida. Os achados dela estão sendo corr
 
 | # | O quê | Quando |
 |---|---|---|
-| P1 | ~~Limitador `publico-ip` nas rotas por token e no agendamento público (A5)~~ | **Feito** (`server/limite-publico.mjs`) |
+| P1 | ~~Limitador `publico-ip` nas rotas por token e no agendamento público (A5)~~ | **Feito** `d038e0f` (`server/limite-publico.mjs`) |
 | P2 | Segundo fator (TOTP) opcional para membros da clínica e obrigatório para o dono (A6) | M12, ou antes se o piloto pedir |
 | P3 | Senha de 12 caracteres, lista de senhas vazadas e e-mail de aviso na troca de senha ou e-mail (A7, A8) | M11 |
 | P4 | Padrão de ociosidade da sessão no SaaS (A9) | Decisão no go-live |
