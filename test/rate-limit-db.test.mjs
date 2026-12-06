@@ -99,17 +99,23 @@ test("rate_limits: janela vence, release só devolve a própria reserva, reset a
 
 test("rate_limits: sem now, a janela usa o relógio do banco (instâncias com relógio torto não mudam nada)", async () => {
   const db = apps[0].db;
-  const rl = createRateLimiter({ db, scope: "relogio", windowMs: 1_500, maxAttempts: 2 });
+  // Janela longa (60 s): com o Postgres carregado, os tres pedidos nunca passam da janela. O fim
+  // da janela e simulado no proprio banco (sem esperar o relogio de parede).
+  const rl = createRateLimiter({ db, scope: "relogio", windowMs: 60_000, maxAttempts: 2 });
   assert.equal((await rl.take("k")).allowed, true);
   assert.equal((await rl.take("k")).allowed, true);
   const negado = await rl.take("k");
   assert.equal(negado.allowed, false);
-  assert.ok(negado.retryAfterSec >= 1 && negado.retryAfterSec <= 2, `retryAfterSec ${negado.retryAfterSec}`);
-  const row = await db.one("SELECT window_start, expires_at FROM rate_limits WHERE key = ?", ["relogio|k"]);
-  assert.equal(Number(row.expires_at) - Number(row.window_start), 1_500);
+  assert.ok(negado.retryAfterSec >= 1 && negado.retryAfterSec <= 60, `retryAfterSec ${negado.retryAfterSec}`);
+  const agoraDoBanco = "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
+  const row = await db.one(`SELECT window_start, expires_at, ${agoraDoBanco} AS agora FROM rate_limits WHERE key = ?`, ["relogio|k"]);
+  assert.equal(Number(row.expires_at) - Number(row.window_start), 60_000);
+  // Retry-After e o que falta da janela no relogio do banco (lido depois, entao nunca maior).
+  const restante = Math.ceil((Number(row.expires_at) - Number(row.agora)) / 1000);
+  assert.ok(negado.retryAfterSec >= restante, `retryAfterSec ${negado.retryAfterSec} >= ${restante}`);
   assert.ok(Math.abs(Number(row.window_start) - Date.now()) < 60_000, "instante em ms desde a época");
-  // Passou a janela no relógio do banco: abre de novo.
-  await new Promise((r) => setTimeout(r, 1_600));
+  // Passou a janela no relógio do banco (expires_at 1 ms antes do clock_timestamp()): abre de novo.
+  await db.run(`UPDATE rate_limits SET window_start = ${agoraDoBanco} - 60001, expires_at = ${agoraDoBanco} - 1 WHERE key = ?`, ["relogio|k"]);
   assert.equal((await rl.check("k")).allowed, true);
   assert.equal((await rl.take("k")).allowed, true);
 });

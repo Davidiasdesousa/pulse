@@ -62,17 +62,28 @@ after(async () => {
 // Como no worker da fila wa.inbound: espera os ganchos (a IA enfileira o ai.reply) antes de seguir.
 const ESPERA = { esperarGanchos: true };
 
+/**
+ * Fim do debounce sem relógio de parede: o debounce dos testes é longo (30 s, nunca vence sozinho
+ * com o Postgres carregado) e aqui os ai.reply agendados ficam prontos agora. O handler decide pelo
+ * ticket, como quando o tempo passa de verdade.
+ */
+async function fimDoDebounce() {
+  await app.db.run("UPDATE pgboss.job SET start_after = now() WHERE name = ? AND state IN ('created', 'retry') AND start_after > now()", [QUEUES.AI_REPLY]);
+}
+
 const respostasIa = async (contactId) =>
   (await app.db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ? AND author = 'IA'", [contactId])).n;
 
 test("duas mensagens dentro do debounce geram uma resposta (cada uma numa instância)", async () => {
-  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 1, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
+  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 30, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
   const antes = chamadas.length;
   const r1 = await app.wa.handleInbound(clinicId, { phone: "5511955550001", name: "Ana", text: "Oi", waId: "deb-1" }, ESPERA);
   const r2 = await app2.wa.handleInbound(clinicId, { phone: "5511955550001", name: "Ana", text: "quero marcar", waId: "deb-2" }, ESPERA);
   assert.equal(r1.contactId, r2.contactId);
   assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [r1.contactId])).ai_ticket), 2);
   assert.equal(await respostasIa(r1.contactId), 0, "ninguém responde antes do debounce");
+  assert.equal(Number((await app.db.one("SELECT COUNT(*) AS n FROM pgboss.job WHERE name = ? AND state = 'created' AND start_after > now()", [QUEUES.AI_REPLY])).n), 2, "os dois ai.reply esperam o debounce");
+  await fimDoDebounce();
   await app.jobs.drain({ queues: [QUEUES.AI_REPLY], timeoutMs: 15_000 });
   if (app2 !== app) await app2.jobs.drain({ queues: [QUEUES.AI_REPLY], timeoutMs: 15_000 });
   assert.equal(chamadas.length - antes, 1, "uma chamada ao modelo");
@@ -83,10 +94,11 @@ test("duas mensagens dentro do debounce geram uma resposta (cada uma numa instâ
 });
 
 test("atendente responde dentro do debounce: a IA agendada não responde", async () => {
-  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 1 });
+  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 30 });
   const antes = chamadas.length;
   const r = await app.wa.handleInbound(clinicId, { phone: "5511955550002", name: "Bia", text: "Oi", waId: "deb-3" }, ESPERA);
   await app.wa.sendText(clinicId, r.contactId, "Oi Bia, aqui é a recepção.", { author: "Recepção" });
+  await fimDoDebounce();
   await app.jobs.drain({ queues: [QUEUES.AI_REPLY], timeoutMs: 15_000 });
   assert.equal(chamadas.length, antes);
   assert.equal(await respostasIa(r.contactId), 0);

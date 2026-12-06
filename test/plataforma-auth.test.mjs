@@ -161,10 +161,13 @@ test("login novo pede o codigo de novo; codigo reusado e recusado; 2FA vence em 
   const cookie = await A.login("dono@pulso.app");
   assert.equal((await A.http("GET", "/api/platform/me", { cookie })).status, 401, "sessao nova sem 2FA");
 
-  // O codigo do cadastro (mesmo passo) nao vale de novo.
-  const reuso = await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: totpGenerate(secret) } });
+  // O codigo do cadastro (mesmo passo) nao vale de novo. Os codigos saem do passo gravado no banco,
+  // nao do relogio: se o passo virar entre o cadastro e aqui, o "reuso" continua sendo o passo usado.
+  const usado = Number((await A.db.one("SELECT totp_last_step FROM platform_admins WHERE user_id = ?", [userId])).totp_last_step);
+  assert.ok(Number.isInteger(usado) && usado > 0, "o cadastro gravou o passo usado");
+  const reuso = await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: totpGenerate(secret, usado * 30_000) } });
   assert.equal(reuso.status, 400);
-  const proximo = totpGenerate(secret, Date.now() + 30_000);
+  const proximo = totpGenerate(secret, (usado + 1) * 30_000);
   const ok = await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: proximo } });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   assert.equal((await A.http("GET", "/api/platform/me", { cookie })).status, 200);
