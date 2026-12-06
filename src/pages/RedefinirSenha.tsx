@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { apiConta, tokenDoLink } from "../lib/api-conta";
@@ -19,6 +19,11 @@ export const RedefinirSenha: React.FC<Props> = ({ theme, onToggleTheme }) => {
   const [busy, setBusy] = useState(false);
   const [erro, setErro] = useState(token ? "" : "Link incompleto. Peça um novo em “Esqueci minha senha”.");
 
+  // O token já está no estado: sai da barra de endereço (histórico, captura de tela, extensões).
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     setErro("");
@@ -27,7 +32,6 @@ export const RedefinirSenha: React.FC<Props> = ({ theme, onToggleTheme }) => {
     setBusy(true);
     try {
       await apiConta.reset(token, senha);
-      window.history.replaceState({}, "", window.location.pathname);
       window.location.assign("/admin");
     } catch (err) {
       setErro(err instanceof ApiError ? err.message : "Não foi possível trocar a senha. Tente de novo.");
