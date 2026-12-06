@@ -23,6 +23,8 @@ import { seedDatabase } from "./seed.mjs";
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
 import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
+// [trilha A] arquivos em object storage (M4)
+import { createStorage } from "./storage/index.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -87,8 +89,14 @@ export async function createApp({
   role = "all",
   jobs: providedJobs = null,
   jobsOptions = {},
+  // [trilha A] storage de arquivos (M4): pronto (`storage`) ou pelo ambiente (PULSO_STORAGE);
+  // `storageDir` e a pasta do driver local (testes). `examesDir`, `midiaDir` e a `media/` do `whatsappDir` so
+  // servem para ler (e apagar) arquivo antigo que ficou em disco antes do M4.
+  storage: providedStorage = null,
+  storageDir = undefined,
 } = {}) {
   const log = silent ? {} : console;
+  const storage = providedStorage ?? createStorage(process.env, { dir: storageDir }); // [trilha A]
   const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
   let db;
   if (providedDb) {
@@ -315,7 +323,7 @@ export async function createApp({
     return res.status(status).type("text/plain").send("Erro interno no servidor.");
   });
 
-  return { app, db, wa, ai, team, jobs };
+  return { app, db, wa, ai, team, jobs, storage };
 }
 
 /**

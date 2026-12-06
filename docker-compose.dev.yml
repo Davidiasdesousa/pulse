@@ -76,6 +76,47 @@ services:
       <<: *pulso-env
       PULSO_ROLE: worker
 
+  # Object storage S3-compativel para dev e para o teste de contrato (M4), so com o profile
+  # `storage`:  docker compose -f docker-compose.dev.yml --profile storage up -d
+  # API S3 em http://127.0.0.1:9010 (PULSO_MINIO_PORT), console em :9011. O minio-init cria os
+  # buckets privados `pulso` (app) e `pulso-test` (teste de contrato) e sai. URLs em .env.example.
+  minio:
+    # A MinIO parou de publicar a imagem comunitaria no Docker Hub (minio/minio e minio/mc
+    # nao existem mais); a do Coolify (mesma infra do D15) traz o servidor e o `mc`.
+    image: coollabsio/minio:latest
+    profiles: ["storage"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    container_name: pulso-minio-dev
+    environment:
+      MINIO_ROOT_USER: pulso
+      MINIO_ROOT_PASSWORD: pulso-dev-secret
+    ports:
+      - "${PULSO_MINIO_PORT:-9010}:9000"
+      - "${PULSO_MINIO_CONSOLE_PORT:-9011}:9001"
+    volumes:
+      - pulso-minio-dev:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  minio-init:
+    image: coollabsio/minio:latest
+    profiles: ["storage"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 pulso pulso-dev-secret &&
+        mc mb --ignore-existing local/pulso local/pulso-test &&
+        mc anonymous set none local/pulso &&
+        mc anonymous set none local/pulso-test
+    restart: "no"
+
   caddy:
     image: caddy:2
     profiles: ["stack"]
@@ -90,4 +131,5 @@ services:
 
 volumes:
   pulso-pg-dev:
+  pulso-minio-dev:
   pulso-stack-data:
