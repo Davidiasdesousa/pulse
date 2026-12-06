@@ -5,13 +5,14 @@
 //
 // Fail-closed: erro ao ler os direitos tambem deixa o site indisponivel (503).
 import { getEntitlements } from "./entitlements.mjs";
+import { findClinicBySlugOrDefault } from "../routes-public.mjs";
 
-const ROTA_SITE = /^\/clinic(?:\/([^/]+))?(?:\/(slots|book))?\/?$/i;
+const ROTA_SITE = /^\/(?:clinic(?:\/([^/]+))?(?:\/(slots|book))?|site)\/?$/i;
 
-/** Mesma escolha do router publico (findClinicBySlugOrDefault). */
-async function clinicaDaRota(db, slug) {
-  if (slug && slug !== "default") return db.one("SELECT id, slug, name, account_id FROM clinics WHERE slug = ? OR id = ? LIMIT 1", [slug, slug]);
-  return db.one("SELECT id, slug, name, account_id FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
+/** Mesma escolha do router publico (findClinicBySlugOrDefault, ciente do host desde a M8-T5). */
+async function clinicaDaRota(db, slug, req) {
+  if (req?.hostInfo?.kind === "root") return null; // /site na raiz e o site da plataforma
+  return findClinicBySlugOrDefault(db, slug, req);
 }
 
 /**
@@ -43,7 +44,7 @@ export function createSitePublicoGuard(db, { env = process.env } = {}) {
     } catch {
       return next();
     }
-    const clinica = await clinicaDaRota(db, slug);
+    const clinica = await clinicaDaRota(db, slug, req);
     if (!clinica) return next(); // o router publico responde 404
     const motivo = await siteIndisponivel(db, clinica, { env });
     if (!motivo) return next();

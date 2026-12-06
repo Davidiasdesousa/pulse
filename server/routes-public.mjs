@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { publicOriginFor } from "./origens.mjs";
+import { sitePlataforma } from "./site-plataforma.mjs";
 import { tvChaveDe } from "./fila.mjs";
 import express from "express";
 import {
@@ -156,10 +157,22 @@ function formatServicePublic(srv) {
   };
 }
 
-async function findClinicBySlugOrDefault(db, slug) {
-  if (slug && slug !== "default") {
-    return await db.one("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1", [slug, slug]);
+/**
+ * Clinica de uma rota publica. Com `req` (M8-T5): no host de uma clinica (`<slug>.<raiz>` ou
+ * dominio proprio) so a propria clinica responde (sem slug = ela; slug de outra = null, 404); com
+ * a raiz configurada, fora do host da clinica nao ha "clinica padrao". Sem a raiz, como sempre.
+ */
+export async function findClinicBySlugOrDefault(db, slug, req = null) {
+  const daRota = slug && slug !== "default" ? String(slug) : "";
+  const doHost = req?.hostInfo?.clinic;
+  if (doHost) {
+    if (daRota && daRota !== doHost.slug && daRota !== doHost.id) return null;
+    return await db.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [doHost.id]);
   }
+  if (daRota) {
+    return await db.one("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1", [daRota, daRota]);
+  }
+  if (req?.hostCfg) return null;
   return await db.one("SELECT * FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
 }
 
@@ -466,12 +479,25 @@ export function createPublicRouter(db) {
     });
   });
 
+  // Site do host (M8-T5): no host da clinica, a landing dela; na raiz, o site da plataforma
+  // (M8-T6); sem PULSO_ROOT_DOMAIN, a clinica padrao (igual a /clinic).
+  router.get("/site", async (req, res) => {
+    if (req.hostInfo?.kind === "root") return res.json(await sitePlataforma(db));
+    const clinic = await findClinicBySlugOrDefault(db, null, req);
+    if (!clinic) return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
+    return res.json({ kind: "clinic", ...(await payloadDaLanding(clinic)) });
+  });
+
   // Dados completos da Landing Page da clinica
   router.get(["/clinic", "/clinic/:slug"], async (req, res) => {
-    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
+    return res.json(await payloadDaLanding(clinic));
+  });
+
+  async function payloadDaLanding(clinic) {
 
     const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? AND active = 1 ORDER BY created_at ASC", [clinic.id]))
       .map(formatProfessionalPublic);
@@ -486,17 +512,17 @@ export function createPublicRouter(db) {
       durationMin: defaultDuration,
     });
 
-    return res.json({
+    return {
       clinic: formatClinicPublic(clinic),
       professionals,
       services,
       nextAvailableSlot: previewSlots.firstAvailable,
-    });
-  });
+    };
+  }
 
   // Calculo real de horarios disponiveis sem conflito
   router.get("/clinic/:slug/slots", async (req, res) => {
-    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }
@@ -536,7 +562,7 @@ export function createPublicRouter(db) {
   // Agendamento direto com sinal Pix + tokens unicos + webhook
   router.post("/clinic/:slug/book", async (req, res, next) => {
     try {
-      const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
+      const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
       if (!clinic) {
         return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
       }
@@ -1622,7 +1648,7 @@ ${noteLine}` : noteLine;
 
   // Painel TV de recepcao ao vivo (chamada atual + fila de espera + proximos)
   router.get("/tv/:slug", async (req, res) => {
-    const clinic = await findClinicBySlugOrDefault(db, req.params.slug);
+    const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     }

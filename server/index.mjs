@@ -32,6 +32,7 @@ import { validarConfigHosts } from "./hosts.mjs"; // [trilha B]
 import { createHostGate } from "./host-gate.mjs"; // [trilha B]
 import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
 import { criarDisparoSync } from "./dominios-traefik.mjs"; // [trilha B]
+import { htmlDaPlataforma } from "./site-plataforma.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -263,11 +264,21 @@ export async function createApp({
       };
       const esc = (t) => String(t || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
       app.get(/^\/(?!api\/).*/, async (req, res) => {
+        // [trilha B] M8-T5/T6: na raiz, o site da plataforma (a SPA le a marca <meta name="pulso-host">).
+        if (req.hostInfo?.kind === "root") {
+          res.set("Cache-Control", "no-cache");
+          return res.type("html").send(htmlDaPlataforma(lerHtml()));
+        }
         const m = req.path.match(/^\/(?:c\/([^/]+)\/?)?$/);
         if (!m) return res.sendFile(indexHtml);
+        const colunas = "SELECT name, city, state, tagline, specialty, logo_url FROM clinics";
         const clinic = m[1]
-          ? await db.one("SELECT name, city, state, tagline, specialty, logo_url FROM clinics WHERE slug = ?", [decodeURIComponent(m[1])])
-          : await db.one("SELECT name, city, state, tagline, specialty, logo_url FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
+          ? await db.one(`${colunas} WHERE slug = ?`, [decodeURIComponent(m[1])])
+          : req.hostInfo?.clinic // [trilha B] M8-T5: no host da clinica, a propria
+            ? await db.one(`${colunas} WHERE id = ?`, [req.hostInfo.clinic.id])
+            : req.hostCfg
+              ? null
+              : await db.one(`${colunas} ORDER BY is_demo DESC, created_at ASC LIMIT 1`);
         if (!clinic) return res.sendFile(indexHtml);
         const lugar = [clinic.city, clinic.state].filter(Boolean).join("/");
         const titulo = esc(lugar ? `${clinic.name} · ${lugar}` : clinic.name);

@@ -1,17 +1,40 @@
-// Portao por host (M8-T1): classifica o host de todo pedido (`req.hostInfo`) e responde 404 a
-// host desconhecido (fora da raiz, slug inexistente, dominio que nao esta ativo). Sem
-// PULSO_ROOT_DOMAIN todo host e o app e nada muda.
+// Portao por host (M8-T1/T5/T8): classifica o host de todo pedido (`req.hostInfo`), responde 404 a
+// host desconhecido (fora da raiz, slug inexistente, dominio que nao esta ativo) e separa o que
+// cada host serve. Sem PULSO_ROOT_DOMAIN todo host e o app e nada muda.
+//
+// Com a raiz:
+//  - app (`app.<raiz>`): painel, API, cadastro. `/` vai para `/admin`; `/c/<slug>` e
+//    `/agendar/<slug>` vao para o site da clinica. Links antigos de paciente (confirmar, triagem,
+//    proposta, TV) seguem abrindo aqui. Com PULSO_PLATFORM_HOST, `/superadmin` e `/api/platform`
+//    saem do app (M8-T8).
+//  - clinica (`<slug>.<raiz>` ou dominio proprio ativo): o site e as paginas do paciente; so
+//    `/api/public` (da propria clinica). Paginas do painel redirecionam para o app.
+//  - raiz (`<raiz>`, `www.<raiz>`): o site da plataforma; so `/api/public/site`. Painel e cadastro
+//    redirecionam para o app.
+//  - plataforma (PULSO_PLATFORM_HOST, M8-T8): so `/superadmin`, `/api/platform` e `/api/auth`.
+//
+// Redirecionamento so para origens conhecidas (app, plataforma, site de uma clinica que existe),
+// nunca para o Host do pedido.
 import { normalizarCaminho } from "./billing/feature-map.mjs";
 import { classifyHost, configDeHosts } from "./hosts.mjs";
+import { publicOriginFor } from "./origens.mjs";
 
 /** Healthcheck do Coolify/Docker chega pelo IP ou pelo nome do container: nunca passa pelo host. */
 const LIVRE_DE_HOST = new Set(["/api/health"]);
+/** Paginas do painel e da conta: so no app. */
+const PAGINAS_DO_APP = /^\/(admin|cadastro|criar-conta|verificar-email|esqueci-senha|redefinir-senha|conta|minha-conta)(\/|$)/;
+const PAGINAS_DA_PLATAFORMA = /^\/superadmin(\/|$)/;
+const SITE_POR_SLUG = /^\/(c|agendar)\/([^/]+)$/;
+
+const ehApi = (p) => p === "/api" || p.startsWith("/api/");
 
 function naoEncontrado(req, res) {
-  const p = normalizarCaminho(req.path);
-  if (p === "/api" || p.startsWith("/api/")) return res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" });
+  if (ehApi(normalizarCaminho(req.path))) return res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" });
   return res.status(404).type("text/plain; charset=utf-8").send("Endereço não encontrado.");
 }
+
+/** Caminho + query do pedido (sem o host), para redirecionar para outra origem. */
+const caminhoDoPedido = (req) => (String(req.originalUrl || "/").startsWith("/") ? String(req.originalUrl || "/") : "/");
 
 /**
  * @param {import("./data/types.mjs").Db} db
@@ -24,7 +47,8 @@ export function createHostGate(db, { env = process.env } = {}) {
       req.hostInfo = { kind: "app", host: "" };
       return next();
     }
-    if (LIVRE_DE_HOST.has(normalizarCaminho(req.path))) return next();
+    const p = normalizarCaminho(req.path);
+    if (LIVRE_DE_HOST.has(p)) return next();
     let info;
     try {
       info = await classifyHost(db, req.headers.host, { cfg });
@@ -33,7 +57,56 @@ export function createHostGate(db, { env = process.env } = {}) {
     }
     req.hostInfo = info;
     req.hostCfg = cfg;
-    if (info.kind === "unknown") return naoEncontrado(req, res);
-    return next();
+    const api = ehApi(p);
+    const pagina = !api && (req.method === "GET" || req.method === "HEAD");
+    const ir = (origem, caminho) => res.redirect(302, `${origem}${caminho}`);
+
+    /** `/c/<slug>` e `/agendar/<slug>` fora do host da clinica: para o site dela, se existe. */
+    async function siteDaClinica() {
+      const m = SITE_POR_SLUG.exec(p);
+      if (!m) return false;
+      let slug;
+      try {
+        slug = decodeURIComponent(m[2]);
+      } catch {
+        return false;
+      }
+      const clinic = await db.one("SELECT id, slug FROM clinics WHERE slug = ? LIMIT 1", [slug]);
+      if (!clinic) return false;
+      ir(await publicOriginFor(db, clinic, { env }), m[1] === "agendar" ? "/agendar" : "/");
+      return true;
+    }
+
+    try {
+      switch (info.kind) {
+        case "unknown":
+          return naoEncontrado(req, res);
+        case "app":
+          if (cfg.platformHost && /^\/api\/platform(\/|$)/.test(p)) return naoEncontrado(req, res);
+          if (cfg.platformHost && pagina && PAGINAS_DA_PLATAFORMA.test(p)) return ir(cfg.platformOrigin, caminhoDoPedido(req));
+          if (pagina && p === "/") return ir(cfg.appOrigin, "/admin");
+          if (pagina && (await siteDaClinica())) return;
+          return next();
+        case "platform":
+          if (api) return /^\/api\/(platform|auth)(\/|$)/.test(p) ? next() : naoEncontrado(req, res);
+          if (pagina && p === "/") return ir(cfg.platformOrigin, "/superadmin");
+          if (pagina && PAGINAS_DO_APP.test(p)) return ir(cfg.appOrigin, caminhoDoPedido(req));
+          return next();
+        case "root":
+          if (api) return p === "/api/public/site" ? next() : naoEncontrado(req, res);
+          if (pagina && PAGINAS_DO_APP.test(p)) return ir(cfg.appOrigin, caminhoDoPedido(req));
+          if (pagina && PAGINAS_DA_PLATAFORMA.test(p)) return ir(cfg.platformOrigin || cfg.appOrigin, caminhoDoPedido(req));
+          if (pagina && (await siteDaClinica())) return;
+          return next();
+        default:
+          // clinic | custom
+          if (api) return /^\/api\/public(\/|$)/.test(p) ? next() : naoEncontrado(req, res);
+          if (pagina && PAGINAS_DO_APP.test(p)) return ir(cfg.appOrigin, caminhoDoPedido(req));
+          if (pagina && PAGINAS_DA_PLATAFORMA.test(p)) return ir(cfg.platformOrigin || cfg.appOrigin, caminhoDoPedido(req));
+          return next();
+      }
+    } catch (err) {
+      return next(err);
+    }
   };
 }

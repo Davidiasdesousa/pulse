@@ -1800,7 +1800,8 @@ export const api = {
       request<{ clinics: ClinicBrief[] }>("/api/public/clinics", { includeClinic: false }),
     getClinic: (slug?: string | null) =>
       request<PublicClinicPayload>(
-        slug ? `/api/public/clinic/${encodeURIComponent(slug)}` : "/api/public/clinic",
+        // M8-T5: sem slug, a clinica do host (o site dela); sem PULSO_ROOT_DOMAIN, a padrao.
+        slug ? `/api/public/clinic/${encodeURIComponent(slug)}` : "/api/public/site",
         { includeClinic: false },
       ),
     getSlots: (slug: string, query: { date?: string; days?: number; serviceId?: string; professionalId?: string; durationMin?: number }) =>
