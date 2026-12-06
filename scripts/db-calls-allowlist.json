@@ -1,6 +1,0 @@
-{
-  "server/datasus.mjs": {
-    "max": 999,
-    "motivo": "sus.sqlite (D6)"
-  }
-}
