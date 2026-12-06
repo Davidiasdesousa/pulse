@@ -27,6 +27,8 @@ export async function subirApp(prefixo, { hostPadrao = "", ...extra } = {}) {
     whatsappDir: tmpDir,
     examesDir: path.join(tmpDir, "exames"),
     midiaDir: path.join(tmpDir, "midia"),
+    // Storage local na pasta do teste (M4, trilha A): sem isso o driver grava em data/storage.
+    storageDir: path.join(tmpDir, "storage"),
     ...extra,
   });
   const server = created.app.listen(0, "127.0.0.1");

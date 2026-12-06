@@ -116,7 +116,7 @@ test("whatsapp_numbers: clinica nova conectando passa do limite; reconectar a me
   await limites({});
 });
 
-test("storage_mb: anexo que passaria da cota da 403 e o arquivo nao fica no disco", async () => {
+test("storage_mb: anexo que passaria da cota da 403 e o arquivo nao fica no storage", async () => {
   await A.db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pac_lim', 'cli_lim', 'Paciente', '11977776666', ?, ?)", [agora(), agora()]);
   await limites({ storage_mb: 1 });
   const pdf = (kb) => Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(kb * 1024, 32)]).toString("base64");
@@ -126,7 +126,8 @@ test("storage_mb: anexo que passaria da cota da 403 e o arquivo nao fica no disc
   const a2 = await anexo(600);
   assert.equal(a2.status, 403);
   assert.equal(a2.json.code, "LIMIT_REACHED");
-  const pasta = path.join(A.tmpDir, "exames", "anexos", "cli_lim");
+  // Storage da trilha A (M4): o envio recusado pela cota sai do storage (a tx desfez).
+  const pasta = path.join(A.tmpDir, "storage", "clinics", "cli_lim", "anexos");
   assert.equal(fs.readdirSync(pasta).length, 1, "so o primeiro arquivo ficou");
   assert.ok((await usoAtual(A.db, "acc_lim", "storage_mb")) >= 600 * 1024);
   await limites({});
