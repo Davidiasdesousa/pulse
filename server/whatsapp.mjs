@@ -624,6 +624,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const legenda = midia.caption || "";
     const rotulo = midia.kind === "audio" ? "🎤 Áudio" : midia.kind === "image" ? legenda || "📷 Imagem" : legenda || `📄 ${midia.fileName || "Documento"}`;
     if (!midia.base64) return { ...msg, text: `📎 ${midia.kind === "audio" ? "Áudio" : midia.kind === "image" ? "Imagem" : "Documento"} recebido (veja no celular)` };
+    // Reentrega do mesmo evento (revisao do M5a, menor 8): a mensagem ja esta gravada, nao sobe de
+    // novo (o handleInbound descarta pela mesma checagem).
+    if (await isDuplicate(clinicId, m.waId)) return { ...msg, text: rotulo };
     const buf = Buffer.from(midia.base64, "base64");
     if (!buf.length || buf.length > MAX_MEDIA_BYTES) return { ...msg, text: `📎 ${midia.fileName || "Arquivo"}: grande demais, veja no celular` };
     const ext = MEDIA_EXT[midia.mimetype] || "bin";

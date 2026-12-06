@@ -487,3 +487,15 @@ test("revisão do M5a, menor 7: Radar pelo gerenciado só conta o contato quando
   const acao = await app.db.one("SELECT status, queue_type, potential_cents FROM recovery_actions WHERE patient_id = 'pat_radar_m7'");
   assert.deepEqual({ ...acao, potential_cents: Number(acao.potential_cents) }, { status: "contacted", queue_type: "overdue_return", potential_cents: 15000 });
 });
+
+test("revisão do M5a, menor 8: reentrega de mídia já gravada não sobe de novo para o storage", async () => {
+  const puts = [];
+  const espiao = { ...app.storage, put: async (k, b, o) => { puts.push(k); return app.storage.put(k, b, o); } };
+  const svc = createWhatsAppService(app.db, { log: { error: () => {} }, storage: espiao, evolution: null, env: {} });
+  const m = { phone: "5511988887777", name: "Maria", waId: "3EB0A1B2C3D4E5F60003", jid: "5511988887777@s.whatsapp.net", ts: null, text: "", midia: { kind: "image", mimetype: "image/jpeg", base64: Buffer.from("jpg").toString("base64") } };
+  assert.ok(await app.db.one("SELECT 1 AS x FROM wa_messages WHERE clinic_id = ? AND wa_id = ?", [CLI, m.waId]), "a imagem da M5-T3 já está gravada");
+  await svc.prepararMidiaEvolution(CLI, m);
+  assert.deepEqual(puts, []);
+  await svc.prepararMidiaEvolution(CLI, { ...m, waId: "3EB0NOVAIMG0001" });
+  assert.deepEqual(puts, [`clinics/${CLI}/whatsapp/wa_3EB0NOVAIMG0001.jpg`]);
+});
