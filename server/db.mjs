@@ -554,6 +554,17 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
     );
     CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits (expires_at);
   `);
+  // M3-T6 (migracao 20261206T1200 no Postgres): presenca na conversa no banco.
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_viewers (
+      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      contact_id TEXT NOT NULL REFERENCES wa_contacts(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      seen_at INTEGER NOT NULL,
+      PRIMARY KEY (contact_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_conversation_viewers_seen ON conversation_viewers (seen_at);
+  `);
   return raw;
 }
 

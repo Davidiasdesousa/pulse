@@ -495,11 +495,11 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       [contact.id, req.clinic.id],
     );
     if (contact.unread_count > 0) await db.run("UPDATE wa_contacts SET unread_count = 0 WHERE id = ?", [contact.id]);
-    team.touchViewer(contact.id, req.user);
+    await team.touchViewer(contact.id, req.user, req.clinic.id);
     res.json({
       messages: rows.map(formatMessage),
       conversation: formatContact(await fullContact(contact.id)),
-      viewers: team.otherViewers(contact.id, req.user.id),
+      viewers: await team.otherViewers(contact.id, req.user.id),
     });
   });
 
