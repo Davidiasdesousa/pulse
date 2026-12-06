@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
+import { createLocalStorage } from "../server/storage/index.mjs";
 import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-ready-"));
@@ -19,10 +20,13 @@ after(async () => {
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
-test("/api/ready: 200 com banco e fila de pé; 503 com a fila parada; /api/health não muda", async () => {
+test("/api/ready: 200 com banco, fila e storage de pé; 503 com o storage fora ou a fila parada; /api/health não muda", async () => {
   banco = await criarBancoDeTeste();
+  const local = createLocalStorage({ dir: path.join(tmpDir, "storage") });
+  let storageFora = false;
+  const storage = { ...local, check: async () => { if (storageFora) throw new Error("HEAD do bucket respondeu 403"); return local.check(); } };
   app = await createApp({
-    databaseUrl: banco.url, role: "api",
+    databaseUrl: banco.url, role: "api", storage,
     silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
   });
   server = app.app.listen(0, "127.0.0.1");
@@ -31,12 +35,17 @@ test("/api/ready: 200 com banco e fila de pé; 503 com a fila parada; /api/healt
   const pronto = await fetch(`${base}/api/ready`);
   assert.equal(pronto.status, 200);
   const corpo = await pronto.json();
-  assert.deepEqual(corpo.checks, { db: "ok", jobs: "ok" });
+  assert.deepEqual(corpo.checks, { db: "ok", jobs: "ok", storage: "ok" });
   assert.equal(corpo.role, "api");
+  storageFora = true;
+  const semStorage = await fetch(`${base}/api/ready`);
+  assert.equal(semStorage.status, 503);
+  assert.deepEqual((await semStorage.json()).checks, { db: "ok", jobs: "ok", storage: "falhou" }, "revisão do M4, M3");
+  storageFora = false;
   await app.jobs.stop();
   const parado = await fetch(`${base}/api/ready`);
   assert.equal(parado.status, 503);
-  assert.deepEqual((await parado.json()).checks, { db: "ok", jobs: "falhou" }, "sem detalhe do erro no corpo (vai para o log)");
+  assert.deepEqual((await parado.json()).checks, { db: "ok", jobs: "falhou", storage: "ok" }, "sem detalhe do erro no corpo (vai para o log)");
   assert.equal((await fetch(`${base}/api/health`)).status, 200);
 });
 

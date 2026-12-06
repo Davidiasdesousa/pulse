@@ -210,8 +210,8 @@ export async function createApp({
     res.json({ ok: true, service: "pulso", time: new Date().toISOString() });
   });
 
-  // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde e a
-  // fila está de pé. 503 se não. O /api/health acima segue leve (liveness).
+  // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde, a
+  // fila está de pé e o storage alcança o bucket/pasta. 503 se não. O /api/health acima segue leve (liveness).
   app.get("/api/ready", async (_req, res) => {
     // Rota sem login: o corpo diz só ok/falhou; o detalhe do erro vai para o log (revisão do M3b, menor 3).
     const checar = async (nome, fn) => {
@@ -226,9 +226,16 @@ export async function createApp({
         clearTimeout(timer);
       }
     };
-    const [banco, fila] = await Promise.all([checar("db", () => db.one("SELECT 1 AS ok")), checar("jobs", () => jobs.ready())]);
-    const ok = banco === "ok" && fila === "ok";
-    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila }, time: new Date().toISOString() });
+    // Storage (revisao do M4, M3): HEAD do bucket no s3, acesso a pasta no local.
+    const [banco, fila, arquivos] = await Promise.all([
+      checar("db", () => db.one("SELECT 1 AS ok")),
+      checar("jobs", () => jobs.ready()),
+      checar("storage", async () => {
+        await storage.check?.();
+      }),
+    ]);
+    const ok = banco === "ok" && fila === "ok" && arquivos === "ok";
+    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila, storage: arquivos }, time: new Date().toISOString() });
   });
 
   // Rotas de autenticacao e rotas publicas
