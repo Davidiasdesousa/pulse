@@ -1345,7 +1345,8 @@ export interface WaMessage {
   direction: "in" | "out" | "note" | "event";
   author: string;
   body: string;
-  status: "received" | "sent" | "failed";
+  /** queued: WhatsApp gerenciado, na fila de envio (M5-T4). */
+  status: "received" | "queued" | "sent" | "failed";
   error: string | null;
   createdAt: string;
   media: { kind: "audio" | "image" | "document"; url: string; mimetype: string; caption: string; fileName: string } | null;

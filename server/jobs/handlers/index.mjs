@@ -6,6 +6,7 @@ import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs"
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
 import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
+import { createWaSendHandler } from "./wa-send.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 
 /** Fuso dos crons: o horário da clínica, não o do servidor (UTC no container). */
@@ -19,6 +20,7 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
   jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
+  jobs.handle(QUEUES.WA_SEND, createWaSendHandler(deps));
   const susSync = createSusSyncHandler(deps);
   jobs.handle(QUEUES.SUS_SYNC, susSync);
   // SIGTERM: a thread da importação termina e o job volta para a fila (revisão do M3b, I2).

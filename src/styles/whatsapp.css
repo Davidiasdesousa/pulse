@@ -862,6 +862,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* M5-T4: WhatsApp gerenciado, mensagem na fila de envio */
+.wa-queued {
+  font-style: italic;
+}
+
 .wa-failed {
   display: inline-flex;
   align-items: center;

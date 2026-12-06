@@ -1,0 +1,17 @@
+/** Tentativas do `wa.send` (retryLimit da fila + 1). */
+export const WA_SEND_TENTATIVAS = 3;
+
+/**
+ * `wa.send` (M5-T4): uma mensagem para o WhatsApp gerenciado (Evolution). O job sai com startAfter
+ * na vez reservada da instância (1 mensagem/s) e no grupo da instância (um envio por vez entre os
+ * workers). Falha de rede/Evolution lança e a fila tenta de novo (3 tentativas); a última marca a
+ * mensagem como não enviada, com o motivo, na conversa.
+ *
+ * @param {{ wa: { processarEnvio: (clinicId: string, messageId: string, opts?: object) => Promise<any> } }} deps
+ */
+export function createWaSendHandler({ wa }) {
+  return async ({ clinicId, messageId, typing = false }, job) => {
+    const tentativa = (Number(job?.retryCount) || 0) + 1;
+    return await wa.processarEnvio(clinicId, messageId, { ultima: tentativa >= WA_SEND_TENTATIVAS, typing });
+  };
+}

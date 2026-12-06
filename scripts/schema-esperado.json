@@ -688,6 +688,8 @@
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
       "config_enc": {"tipo":"text","notnull":true,"def":""},
       "managed_error": {"tipo":"text","notnull":false,"def":null},
+      "managed_last_send_at": {"tipo":"bigint","notnull":false,"def":null},
+      "managed_next_send_at": {"tipo":"bigint","notnull":false,"def":null},
       "managed_qr": {"tipo":"text","notnull":false,"def":null},
       "managed_qr_at": {"tipo":"text","notnull":false,"def":null},
       "managed_state": {"tipo":"text","notnull":false,"def":null},

@@ -24,6 +24,8 @@ export const QUEUES = Object.freeze({
   // Revisão do M4 (M1): objeto do storage a apagar (del que falhou depois do commit, ou guarda
   // de upload que só apaga se nada no banco aponta para a chave).
   STORAGE_DEL: "storage.del",
+  // M5-T4: envio pelo WhatsApp gerenciado (Evolution), 1 mensagem/s por instância.
+  WA_SEND: "wa.send",
 });
 
 /**
@@ -65,6 +67,9 @@ export const QUEUE_OPTIONS = Object.freeze({
   // Limpeza de hora em hora: se falhar, a próxima apaga o mesmo e mais.
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
   // Storage fora do ar: tenta por umas horas (30 s, 1 min ... até 1 h). Payload é só a chave.
+  // 3 tentativas (5 s, 10 s); a última falha marca a mensagem "não enviada" (sem fila de falhas:
+  // a conversa mostra o motivo e o atendente reenvia).
+  [QUEUES.WA_SEND]: { retryLimit: 2, retryDelay: 5, retryBackoff: true, retryDelayMax: 60, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
   [QUEUES.STORAGE_DEL]: { retryLimit: 8, retryDelay: 30, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },
 });
 
@@ -92,6 +97,7 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.SUS_SYNC]: 1,
   [QUEUES.HOUSEKEEPING]: 1,
   [QUEUES.STORAGE_DEL]: 2,
+  [QUEUES.WA_SEND]: 4,
 });
 
 /**
@@ -101,6 +107,8 @@ export const QUEUE_CONCURRENCY = Object.freeze({
 export const QUEUE_GROUP_CONCURRENCY = Object.freeze({
   [QUEUES.WA_INBOUND]: 1,
   [QUEUES.AI_REPLY]: 1,
+  // Um envio por instância por vez, entre todos os workers (o intervalo conta a partir dele).
+  [QUEUES.WA_SEND]: 1,
 });
 
 /** Campos de política que valem por job (o resto é opção de envio). */

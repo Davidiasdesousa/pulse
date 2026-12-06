@@ -19,6 +19,7 @@ import { isProduction } from "./security.mjs";
 import { createStorage, isNotFound, storageKey } from "./storage/index.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { apagarOuAgendar, guardarUpload } from "./storage/limpeza.mjs";
+import { QUEUES, jobsDoDb } from "./jobs/boss.mjs";
 import { evolutionDoAmbiente, isEvolutionError, nomeDaInstancia } from "./wa/evolution-client.mjs";
 import { MANAGED, QR_VALIDADE_MS, hashDoToken, motivoDaQueda, novoToken, provedoresPermitidos, tokenConfere } from "./wa/evolution-managed.mjs";
 
@@ -151,7 +152,7 @@ async function gatewayFetch(url, init) {
  * ambiente (PULSO_EVOLUTION_URL/PULSO_EVOLUTION_API_KEY), null = sem WhatsApp gerenciado.
  * `env`: de onde saem PULSO_SAAS e PULSO_WA_PROVIDERS (provedores que a clinica ve).
  */
-export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage(), evolution = evolutionDoAmbiente(), env = process.env } = {}) {
+export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage(), evolution = evolutionDoAmbiente(), env = process.env, intervaloEnvioMs = intervaloDeEnvio(env) } = {}) {
   const sessions = new Map(); // clinicId -> estado do Baileys
   /** Provedores que a clinica ve e pode ativar (M5-T2). */
   const permitidos = () => provedoresPermitidos(Object.keys(WA_PROVIDERS), { env, temEvolution: Boolean(evolution) });
@@ -817,6 +818,11 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     if (!contact) throw Object.assign(new Error("Conversa não encontrada."), { status: 404 });
     // Atendente (pessoa) respondeu: a IA sai de cena nesta conversa.
     if (author !== "IA" && !silentHuman) await fireHook("onHumanReply", { clinicId, contactId: contact.id, userId });
+    // M5-T4: WhatsApp gerenciado envia pela fila wa.send (1 mensagem/s por instância, 3 tentativas).
+    const jobs = jobsDoDb(db);
+    if (jobs && evolution && (await getConnection(clinicId)).provider === MANAGED) {
+      return await enfileirarEnvio(jobs, clinicId, contact, { author, body, meta, typing });
+    }
     const result = await sendViaProvider(clinicId, contact, body, { typing });
     return await insertMessage(clinicId, contact.id, {
       direction: "out",
@@ -827,6 +833,69 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       status: result.sent ? "sent" : "failed",
       error: result.sent ? null : result.reason || "Não enviada.",
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Envio pela fila wa.send (M5-T4, WhatsApp gerenciado)
+  // -------------------------------------------------------------------------
+
+  // Relogio do banco em ms: o mesmo para a API (que reserva a vez) e para o worker (que envia).
+  const AGORA_MS = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint";
+
+  /**
+   * A mensagem entra na conversa como "enviando" (`queued`) e o job sai com startAfter na vez
+   * reservada da instancia: vez = max(agora, vez anterior + intervalo), atomico no UPDATE.
+   */
+  async function enfileirarEnvio(jobs, clinicId, contact, { author, body, meta, typing }) {
+    const msg = await insertMessage(clinicId, contact.id, { direction: "out", author, body, meta, status: "queued" });
+    try {
+      const vez = await db.one(
+        `UPDATE wa_connections SET managed_next_send_at = GREATEST(${AGORA_MS}, COALESCE(managed_next_send_at, 0) + ?) WHERE clinic_id = ? RETURNING managed_next_send_at AS t`,
+        [intervaloEnvioMs, clinicId],
+      );
+      await jobs.enqueue(
+        QUEUES.WA_SEND,
+        { clinicId, messageId: msg.id, typing: Boolean(typing) },
+        { group: { id: `wa-send:${clinicId}` }, startAfter: new Date(Number(vez?.t) || Date.now()), singletonKey: `wa-send:${msg.id}` },
+      );
+    } catch (err) {
+      log.error?.(`[whatsapp] wa.send nao enfileirado (${msg.id}): ${err?.message || err}`);
+      await db.run("UPDATE wa_messages SET status = 'failed', error = ? WHERE id = ?", ["Não foi possível enviar agora. Tente de novo.", msg.id]);
+      return await db.one("SELECT * FROM wa_messages WHERE id = ?", [msg.id]);
+    }
+    return msg;
+  }
+
+  /**
+   * Job `wa.send`: espera o intervalo desde o ultimo envio da instancia (o grupo garante um envio
+   * por instancia por vez, entre workers), envia pela Evolution (fora de tx) e marca a mensagem.
+   * Falha: lanca para a fila tentar de novo; na ultima tentativa marca "nao enviada" com o motivo.
+   */
+  async function processarEnvio(clinicId, messageId, { ultima = true, typing = false } = {}) {
+    const msg = await db.one("SELECT * FROM wa_messages WHERE id = ? AND clinic_id = ?", [messageId, clinicId]);
+    if (!msg || msg.status !== "queued") return { ignorada: true };
+    const falhar = async (motivo) => {
+      await db.run("UPDATE wa_messages SET status = 'failed', error = ? WHERE id = ? AND status = 'queued'", [String(motivo).slice(0, 300), messageId]);
+      return { falhou: true, motivo };
+    };
+    const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [msg.contact_id, clinicId]);
+    const conn = await getConnection(clinicId);
+    if (!contact) return await falhar("Conversa não encontrada.");
+    if (!evolution || conn.provider !== MANAGED) return await falhar("WhatsApp gerenciado desligado nesta clínica.");
+    const espera = await db.one(`SELECT managed_last_send_at AS ultimo, ${AGORA_MS} AS agora FROM wa_connections WHERE clinic_id = ?`, [clinicId]);
+    const falta = Number(espera?.ultimo || 0) + intervaloEnvioMs - Number(espera?.agora || 0);
+    if (falta > 0) await sleep(Math.min(falta, intervaloEnvioMs));
+    await db.run(`UPDATE wa_connections SET managed_last_send_at = ${AGORA_MS} WHERE clinic_id = ?`, [clinicId]);
+    try {
+      const body = String(msg.body || "");
+      const r = await evolution.sendText(nomeDaInstancia(clinicId), digitsOnly(contact.phone), body, typing ? { delay: Math.min(TYPING_MAX_MS, 500 + body.length * TYPING_MS_PER_CHAR) } : {});
+      await db.run("UPDATE wa_messages SET status = 'sent', wa_id = COALESCE(?, wa_id), error = NULL WHERE id = ? AND status = 'queued'", [r.waId, messageId]);
+      return { enviada: true, waId: r.waId };
+    } catch (err) {
+      const motivo = isEvolutionError(err, "EVOLUTION_TIMEOUT") ? "O WhatsApp não respondeu a tempo." : conn.managed_state !== "open" ? "WhatsApp desconectado. Leia o QR em Conexões." : "Não foi possível enviar.";
+      if (ultima) return await falhar(motivo);
+      throw err;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1182,6 +1251,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     disconnectManaged,
     aplicarEventoEvolution,
     prepararMidiaEvolution,
+    processarEnvio,
     parseWebhookMessages,
     processInbound,
     ingestWebhook,
@@ -1267,6 +1337,12 @@ export function parseWebhookMessages(body = {}, agora = Date.now()) {
     out.push(comHora({ phone, name: String(body.pushName || body.senderName || ""), text: String(text), waId: waId ? String(waId) : null }, ts));
   }
   return out;
+}
+
+/** Intervalo minimo entre envios da mesma instancia gerenciada (M5-T4): PULSO_WA_SEND_INTERVAL_MS, padrao 1 s. */
+export function intervaloDeEnvio(env = process.env) {
+  const n = Number(env.PULSO_WA_SEND_INTERVAL_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 1000;
 }
 
 /**

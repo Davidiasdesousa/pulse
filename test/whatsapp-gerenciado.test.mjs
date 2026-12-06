@@ -279,3 +279,76 @@ test("M5-T3: mídia grande (base64 > 2 MB) só passa com o token da instância; 
   await drenar();
   assert.equal((await app.storage.getStream(`clinics/${CLI}/whatsapp/wa_3EB0GRANDE000001.jpg`)).size, jpg.length);
 });
+
+// ---------------------------------------------------------------- M5-T4: envio pela fila wa.send
+const drenarEnvio = () => app.jobs.drain({ queues: [QUEUES.WA_SEND], timeoutMs: 60_000 });
+async function conversaAberta() {
+  evo.abrir(INSTANCIA);
+  evo.ctl.falhasDeEnvio = 0;
+  await app.db.run("UPDATE wa_connections SET provider = 'evolution_managed', managed_state = 'open' WHERE clinic_id = ?", [CLI]);
+  const c = await app.db.one("SELECT id FROM wa_contacts WHERE clinic_id = ? AND phone = '5511988887777'", [CLI]);
+  return c.id;
+}
+const enviar = async (contato, texto) => {
+  const r = await api(`/conversations/${contato}/messages`, "POST", { text: texto });
+  assert.equal(r.status, 201, await r.clone().text());
+  return (await r.json()).message;
+};
+
+test("M5-T4: 10 envios seguidos respeitam o intervalo (1 por vez por instância, na ordem)", async () => {
+  const contato = await conversaAberta();
+  const antes = evo.enviados.length;
+  const ids = [];
+  for (let i = 1; i <= 10; i++) {
+    const m = await enviar(contato, `Mensagem ${i}`);
+    assert.equal(m.status, "queued", "a mensagem entra na conversa como enviando");
+    ids.push(m.id);
+  }
+  await drenarEnvio();
+  const feitos = evo.enviados.slice(antes);
+  assert.deepEqual(feitos.map((e) => e.text), ids.map((_, i) => `Mensagem ${i + 1}`));
+  assert.ok(feitos.every((e) => e.instancia === INSTANCIA && e.number === "5511988887777"));
+  const gaps = feitos.slice(1).map((e, i) => e.t - feitos[i].t);
+  // Intervalo do teste: 250 ms (PULSO_WA_SEND_INTERVAL_MS); folga de 25 ms para o relógio/HTTP.
+  assert.ok(gaps.every((g) => g >= 225), `intervalos: ${gaps.join(", ")}`);
+  const linhas = await app.db.all(`SELECT status, wa_id FROM wa_messages WHERE id IN (${ids.map(() => "?").join(",")})`, ids);
+  assert.ok(linhas.every((l) => l.status === "sent" && /^3EB0FALSO/.test(l.wa_id)));
+});
+
+test("M5-T4: falha da Evolution volta para a fila e a próxima tentativa envia", async () => {
+  const contato = await conversaAberta();
+  evo.ctl.falhasDeEnvio = 1;
+  const m = await enviar(contato, "Tenta de novo");
+  await drenarEnvio();
+  const linha = await app.db.one("SELECT status, error FROM wa_messages WHERE id = ?", [m.id]);
+  assert.equal(linha.status, "sent");
+  const job = await app.db.one("SELECT retry_count FROM pgboss.job WHERE name = 'wa.send' AND singleton_key = ?", [`wa-send:${m.id}`]);
+  assert.equal(Number(job.retry_count), 1);
+  assert.equal(evo.enviados.filter((e) => e.text === "Tenta de novo").length, 1);
+});
+
+test("M5-T4: 3 tentativas; a última falha marca a mensagem como não enviada, com o motivo", async () => {
+  const { QUEUE_OPTIONS } = await import("../server/jobs/boss.mjs");
+  const { WA_SEND_TENTATIVAS, createWaSendHandler } = await import("../server/jobs/handlers/wa-send.mjs");
+  assert.equal(QUEUE_OPTIONS[QUEUES.WA_SEND].retryLimit + 1, WA_SEND_TENTATIVAS);
+  assert.equal(WA_SEND_TENTATIVAS, 3);
+  const contato = await conversaAberta();
+  // A mensagem fica na fila sem worker: processa à mão as 3 tentativas do job.
+  const msg = await app.db.one(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'out', '', 'Três vezes', '{}', 'queued', ?) RETURNING id",
+    [`wam_t4_${Date.now()}`, CLI, contato, new Date().toISOString()],
+  );
+  const handler = createWaSendHandler({ wa: app.wa });
+  evo.ctl.falhasDeEnvio = 3;
+  await assert.rejects(handler({ clinicId: CLI, messageId: msg.id }, { retryCount: 0 }));
+  await assert.rejects(handler({ clinicId: CLI, messageId: msg.id }, { retryCount: 1 }));
+  assert.equal((await app.db.one("SELECT status FROM wa_messages WHERE id = ?", [msg.id])).status, "queued");
+  const r = await handler({ clinicId: CLI, messageId: msg.id }, { retryCount: 2 });
+  assert.equal(r.falhou, true);
+  const linha = await app.db.one("SELECT status, error FROM wa_messages WHERE id = ?", [msg.id]);
+  assert.equal(linha.status, "failed");
+  assert.match(linha.error, /Não foi possível enviar/);
+  // Job repetido (reentrega) não reenvia mensagem que já saiu da fila.
+  assert.deepEqual(await handler({ clinicId: CLI, messageId: msg.id }, { retryCount: 0 }), { ignorada: true });
+  assert.equal(evo.ctl.falhasDeEnvio, 0);
+});
