@@ -19,32 +19,52 @@ export const QUEUES = Object.freeze({
   WA_INBOUND: "wa.inbound",
 });
 
+/**
+ * Filas de falhas definitivas (dead letter, spec D19): o job que esgota as tentativas é copiado
+ * para cá. Ninguém consome; o /system do superadmin (M6) lê. Ficam fora do `drain`.
+ */
+export const DEAD_LETTER = Object.freeze({
+  [QUEUES.WEBHOOK_DELIVER]: "webhook.deliver.dead",
+  [QUEUES.WA_INBOUND]: "wa.inbound.dead",
+});
+
 const NOMES = new Set(Object.values(QUEUES));
+const MORTAS = new Set(Object.values(DEAD_LETTER));
 
 /**
  * Política por fila (spec §4.3). retryLimit conta as novas tentativas: 4 = 5 tentativas.
  * Payloads têm dado pessoal (mensagens, eventos da clínica): o job concluído some em 1 dia.
  */
 export const QUEUE_OPTIONS = Object.freeze({
-  [QUEUES.WEBHOOK_DELIVER]: { retryLimit: 4, retryDelay: 10, retryBackoff: true, retryDelayMax: 600, expireInSeconds: 60, deleteAfterSeconds: 86_400 },
+  [QUEUES.WEBHOOK_DELIVER]: { retryLimit: 4, retryDelay: 10, retryBackoff: true, retryDelayMax: 600, expireInSeconds: 60, deleteAfterSeconds: 86_400, deadLetter: DEAD_LETTER[QUEUES.WEBHOOK_DELIVER] },
   // Sem retentativa: a resposta pode ter saído antes da falha (reenviar duplicaria).
   [QUEUES.AI_REPLY]: { retryLimit: 0, expireInSeconds: 300, deleteAfterSeconds: 86_400 },
-  // handleInbound é idempotente pelo waId; só falha de banco chega aqui.
-  [QUEUES.WA_INBOUND]: { retryLimit: 2, retryDelay: 2, retryBackoff: true, expireInSeconds: 300, deleteAfterSeconds: 86_400 },
+  // handleInbound é idempotente pelo waId; só falha de banco chega aqui. Mensagem de paciente
+  // não pode sumir: 9 novas tentativas (2 s, 4 s ... até 5 min) e depois a fila de falhas.
+  [QUEUES.WA_INBOUND]: { retryLimit: 9, retryDelay: 2, retryBackoff: true, retryDelayMax: 300, expireInSeconds: 300, deleteAfterSeconds: 86_400, deadLetter: DEAD_LETTER[QUEUES.WA_INBOUND] },
 });
 
+/** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
+const OPCOES_MORTAS = Object.freeze({ retentionSeconds: 14 * 86_400, deleteAfterSeconds: 86_400 });
+
 /**
- * Jobs em paralelo por fila em cada worker. `wa.inbound` fica em 1 para gravar as mensagens na
- * ordem de chegada (com um worker); IA e webhooks esperam rede (LLM, receptor), então vão em 4.
+ * Jobs em paralelo por fila em cada worker. IA e webhooks esperam rede (LLM, receptor). A ordem
+ * de `wa.inbound` é por contato: cada job leva `group: { id }` (clínica + telefone) e só um job
+ * por grupo roda por vez, entre todos os workers (`groupConcurrency`, controlado no banco).
  */
 export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.WEBHOOK_DELIVER]: 4,
   [QUEUES.AI_REPLY]: 4,
+  [QUEUES.WA_INBOUND]: 4,
+});
+
+/** Filas em que um job por grupo (`opts.group.id`) roda por vez. */
+export const QUEUE_GROUP_CONCURRENCY = Object.freeze({
   [QUEUES.WA_INBOUND]: 1,
 });
 
 /** Campos de política que valem por job (o resto é opção de envio). */
-const CAMPOS_POLITICA = ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "deleteAfterSeconds"];
+const CAMPOS_POLITICA = ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "deleteAfterSeconds", "deadLetter"];
 
 function conferirFila(name) {
   if (!NOMES.has(name)) throw new Error(`fila desconhecida: ${name}`);
@@ -87,6 +107,8 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
   });
   boss.on("error", (err) => log.error?.(`[jobs] ${err?.message || err}`));
   await boss.start();
+  // A fila de falhas precisa existir antes da fila que aponta para ela.
+  for (const name of MORTAS) await boss.createQueue(name, OPCOES_MORTAS);
   for (const [name, opts] of Object.entries(QUEUE_OPTIONS)) await boss.createQueue(name, opts);
   return boss;
 }
@@ -130,18 +152,34 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
   let parado = false;
   let seq = 0;
 
+  /** `${fila}|${grupo}` -> fim do último job do grupo (um por vez, na ordem de envio). */
+  const grupos = new Map();
+
+  function emOrdem(job, fn) {
+    const id = job.group?.id;
+    if (!id || !QUEUE_GROUP_CONCURRENCY[job.name]) return fn();
+    const chave = `${job.name}|${id}`;
+    const anterior = grupos.get(chave) || Promise.resolve();
+    const vez = anterior.then(fn);
+    const fimDaVez = vez.catch(() => {});
+    grupos.set(chave, fimDaVez);
+    fimDaVez.then(() => { if (grupos.get(chave) === fimDaVez) grupos.delete(chave); });
+    return vez;
+  }
+
   function agendar(job, ms) {
     let fim;
     const entrada = { name: job.name, timer: null, feito: new Promise((ok) => { fim = ok; }) };
     pendentes.add(entrada);
-    entrada.timer = setTimeout(async () => {
-      try {
-        await rodar(job);
-      } finally {
-        pendentes.delete(entrada);
-        fim();
-      }
-    }, ms);
+    // A vez no grupo é marcada no envio (não quando o timer dispara): a ordem é a de enqueue.
+    let liberar;
+    const sinal = new Promise((ok) => { liberar = ok; });
+    const rodada = emOrdem(job, () => sinal.then(() => rodar(job)));
+    entrada.timer = setTimeout(() => liberar(), ms);
+    rodada.finally(() => {
+      pendentes.delete(entrada);
+      fim();
+    });
     entrada.timer.unref?.();
   }
 
@@ -156,11 +194,12 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
       await fn(job.data, job);
     } catch (err) {
       const pol = job.pol;
+      log.error?.(`[jobs] ${job.name} ${job.id} tentativa ${job.retryCount + 1} falhou: ${err?.message || err}`);
       if (job.retryCount < (Number(pol.retryLimit) || 0) && !parado) {
         const s = atrasoRetentativa(pol, job.retryCount);
         agendar({ ...job, retryCount: job.retryCount + 1 }, s * 1000);
       } else {
-        log.error?.(`[jobs] ${job.name} ${job.id} falhou: ${err?.message || err}`);
+        log.error?.(`[jobs] ${job.name} ${job.id} desistiu depois de ${job.retryCount + 1} tentativa(s)`);
       }
     }
   }
@@ -171,7 +210,7 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
       conferirFila(name);
       const id = `mem_${Date.now().toString(36)}_${++seq}`;
       if (parado) return id;
-      agendar({ id, name, data, retryCount: 0, pol: politica(name, opts) }, atrasoMs(opts.startAfter));
+      agendar({ id, name, data, retryCount: 0, group: opts.group || null, pol: politica(name, opts) }, atrasoMs(opts.startAfter));
       return id;
     },
     handle(name, fn) {
@@ -192,6 +231,7 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
       parado = true;
       for (const e of pendentes) clearTimeout(e.timer);
       pendentes.clear();
+      grupos.clear();
     },
   };
 }
@@ -202,6 +242,8 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
   const workers = new Map();
   const registros = [];
   let parado = false;
+  /** @type {Promise<void>|null} */
+  let parando = null;
 
   const acordar = (name) => {
     const id = workers.get(name);
@@ -225,7 +267,9 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       /** @type {Record<string, any>} */
       const envio = {};
       for (const k of CAMPOS_POLITICA) if (pol[k] !== undefined) envio[k] = pol[k];
-      for (const k of ["startAfter", "singletonKey", "singletonSeconds", "priority", "id"]) if (opts[k] !== undefined) envio[k] = opts[k];
+      // O pg-boss recusa teto de atraso sem backoff (ex.: override de teste com atraso fixo).
+      if (!envio.retryBackoff) delete envio.retryDelayMax;
+      for (const k of ["startAfter", "singletonKey", "singletonSeconds", "priority", "id", "group"]) if (opts[k] !== undefined) envio[k] = opts[k];
       const id = await boss.send(name, data, envio);
       // No mesmo processo dá para acordar o worker em vez de esperar o polling.
       const ms = atrasoMs(opts.startAfter);
@@ -236,9 +280,21 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
     handle(name, fn) {
       conferirFila(name);
       if (!consume) return;
+      /** @type {Record<string, any>} */
+      const opcoes = { pollingIntervalSeconds, localConcurrency: QUEUE_CONCURRENCY[name] || 1 };
+      if (QUEUE_GROUP_CONCURRENCY[name]) opcoes.groupConcurrency = QUEUE_GROUP_CONCURRENCY[name];
       const p = boss
-        .work(name, { pollingIntervalSeconds, localConcurrency: QUEUE_CONCURRENCY[name] || 1 }, async (jobs) => {
-          for (const job of jobs) await fn(job.data, job);
+        .work(name, opcoes, async (jobs) => {
+          for (const job of jobs) {
+            try {
+              await fn(job.data, job);
+            } catch (err) {
+              // O pg-boss guarda o erro no job, mas sem log ninguém vê a falha acontecer.
+              const tentativa = (Number(job.retryCount) || 0) + 1;
+              log.error?.(`[jobs] ${name} ${job.id} tentativa ${tentativa} falhou: ${err?.message || err}`);
+              throw err;
+            }
+          }
         })
         .then((id) => {
           workers.set(name, id);
@@ -246,6 +302,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       registros.push(p);
     },
     async drain({ queues = [...NOMES], timeoutMs = 15_000 } = {}) {
+      queues = queues.filter((q) => !MORTAS.has(q));
       await Promise.all(registros);
       const limite = Date.now() + timeoutMs;
       for (;;) {
@@ -255,11 +312,15 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
         await espera(50);
       }
     },
-    async stop() {
-      if (parado) return;
-      parado = true;
-      await Promise.allSettled(registros);
-      await boss.stop({ graceful: true, timeout: 10_000 });
+    // Idempotente: quem chama de novo espera o mesmo encerramento. 8 s de graça, abaixo dos
+    // 10 s que o Docker espera entre o SIGTERM e o SIGKILL.
+    stop() {
+      parando ??= (async () => {
+        parado = true;
+        await Promise.allSettled(registros);
+        await boss.stop({ graceful: true, timeout: 8_000 });
+      })();
+      return parando;
     },
   };
 }

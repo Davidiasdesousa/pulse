@@ -86,3 +86,42 @@ test("PULSO_ROLE=migrate aplica as migracoes e sai; papel invalido falha", { ski
   assert.match(r.stdout, /aplicadas: .*baseline/);
   await assert.rejects(() => run(process.execPath, [entry], { env: { ...process.env, PULSO_ROLE: "nada" } }), /PULSO_ROLE invalido/);
 });
+
+/**
+ * wa.inbound por contato (revisão do M3a, I1): jobs do mesmo grupo rodam um por vez e na ordem;
+ * um contato lento não segura os outros. `jobs` já tem o handler registrado.
+ */
+async function conferirGrupos(jobs, { lentoMs }) {
+  const eventos = [];
+  jobs.handle(QUEUES.WA_INBOUND, async ({ contato, n }) => {
+    eventos.push(`ini ${contato}${n}`);
+    if (contato === "A") await new Promise((r) => setTimeout(r, n === 1 ? lentoMs : 10));
+    eventos.push(`fim ${contato}${n}`);
+  });
+  await jobs.enqueue(QUEUES.WA_INBOUND, { contato: "A", n: 1 }, { group: { id: "c1:A" } });
+  await jobs.enqueue(QUEUES.WA_INBOUND, { contato: "A", n: 2 }, { group: { id: "c1:A" } });
+  await jobs.enqueue(QUEUES.WA_INBOUND, { contato: "B", n: 1 }, { group: { id: "c1:B" } });
+  await jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 20_000 });
+  const pos = (e) => eventos.indexOf(e);
+  assert.ok(pos("fim A1") < pos("ini A2"), `mesmo contato não se sobrepõe: ${eventos}`);
+  assert.ok(pos("fim B1") < pos("fim A1"), `contato lento não segura o outro: ${eventos}`);
+}
+
+test("fila em memória: wa.inbound em ordem por contato, contatos em paralelo", async () => {
+  const jobs = createMemoryJobs({ log: {} });
+  try {
+    await conferirGrupos(jobs, { lentoMs: 300 });
+  } finally {
+    await jobs.stop();
+  }
+});
+
+test("pg-boss: wa.inbound em ordem por contato (groupConcurrency), contatos em paralelo", { skip: PG_SKIP }, async () => {
+  const { url } = await banco();
+  const jobs = await createJobs({ databaseUrl: url, pollingIntervalSeconds: 0.5, log: {} });
+  try {
+    await conferirGrupos(jobs, { lentoMs: 2500 });
+  } finally {
+    await jobs.stop();
+  }
+});
