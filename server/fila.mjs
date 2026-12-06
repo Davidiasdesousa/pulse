@@ -563,7 +563,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       if (tipo === "encaminhar") {
         await addTask(req.clinic.id, { ...base, kind: "encaminhamento", title: `Encaminhamento: ${encaminhamento}`, detail: recado, dueDate: today }, tx);
       }
-      const paid = (await tx.one("SELECT COALESCE(SUM(amount_cents), 0) AS v FROM transactions WHERE appointment_id = ? AND type = 'income' AND status = 'paid'", [a.id])).v;
+      const paid = (await tx.one("SELECT COALESCE(SUM(amount_cents), 0) AS v FROM transactions WHERE appointment_id = ? AND clinic_id = ? AND type = 'income' AND status = 'paid'", [a.id, req.clinic.id])).v;
       const depositPaid = a.deposit_status === "paid" ? a.deposit_cents : 0;
       const due = Math.max(0, (a.price_cents || 0) - paid - depositPaid);
       if (due > 0 && body.cobrar !== false) {
@@ -682,7 +682,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const today = getSaoPauloTodayDateStr();
     const rows = await db.all(`
         SELECT t.id, t.amount_cents, t.method, t.category, t.paid_at, t.description, p.name AS patient_name
-        FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id
+        FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
         WHERE t.clinic_id = ? AND t.type = 'income' AND t.status = 'paid' AND substr(COALESCE(t.paid_at, ''), 1, 10) >= ?
         ORDER BY t.paid_at DESC LIMIT 300
       `, [req.clinic.id, addDaysToDateStr(today, -1)]);
@@ -710,7 +710,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!hasAccess(req, "recepcao")) return deny(res);
     const rows = await db.all(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone
-        FROM recepcao_tarefas t LEFT JOIN patients p ON p.id = t.patient_id
+        FROM recepcao_tarefas t LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
         WHERE t.clinic_id = ? AND (t.done_at IS NULL OR t.done_at >= ?)
         ORDER BY t.done_at IS NOT NULL, COALESCE(t.due_date, '9999') ASC, t.created_at ASC
         LIMIT 200

@@ -450,6 +450,8 @@ export async function recordRecoveryAction(db, clinic, body = {}) {
 
     const appointmentId = body.appointmentId ? String(body.appointmentId).trim() : null;
     const proposalId = body.proposalId ? String(body.proposalId).trim() : null;
+    const erroVinculo = await vinculoForaDaClinica(db, clinic.id, { appointmentId, proposalId });
+    if (erroVinculo) throw recoveryError(404, erroVinculo);
     const potentialCents = Math.max(0, Math.round(Number(body.potentialCents || 0)));
     let recoveredCents = Math.max(0, Math.round(Number(body.recoveredCents ?? 0)));
     if (status === "recovered" && recoveredCents === 0 && potentialCents > 0) {
@@ -874,8 +876,8 @@ export async function buildFinanceSummary(db, clinic, filters = {}) {
         p.phone AS patient_phone,
         pr.name AS professional_name
       FROM transactions t
-      LEFT JOIN patients p ON p.id = t.patient_id
-      LEFT JOIN professionals pr ON pr.id = t.professional_id
+      LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
+      LEFT JOIN professionals pr ON pr.id = t.professional_id AND pr.clinic_id = t.clinic_id
       WHERE ${conditions.join(" AND ")}
       ORDER BY t.due_date DESC, t.created_at DESC
     `, params);
@@ -1047,6 +1049,8 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
       return { error: "Profissional informado não encontrado nesta clínica.", status: 404 };
     }
   }
+  const erroVinculo = await vinculoForaDaClinica(db, clinic.id, { appointmentId, proposalId });
+  if (erroVinculo) return { error: erroVinculo.error, status: 404 };
 
   const txid = makePixTxid("PIX");
   const pix = await generatePixQr({
@@ -1085,8 +1089,8 @@ async function createStandalonePixCharge(db, clinic, body = {}) {
   const createdRow = await db.one(`
       SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
       FROM transactions t
-      LEFT JOIN patients p ON p.id = t.patient_id
-      LEFT JOIN professionals pr ON pr.id = t.professional_id
+      LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
+      LEFT JOIN professionals pr ON pr.id = t.professional_id AND pr.clinic_id = t.clinic_id
       WHERE t.id = ? LIMIT 1
     `, [id]);
 
@@ -1126,7 +1130,7 @@ const VINCULOS_DO_LANCAMENTO = [
 ];
 
 /** Primeiro id de `refs` que nao e da clinica, como corpo de erro 404; null se todos sao. */
-async function vinculoForaDaClinica(h, clinicId, refs) {
+export async function vinculoForaDaClinica(h, clinicId, refs) {
   for (const [campo, tabela, error, code] of VINCULOS_DO_LANCAMENTO) {
     const id = refs[campo];
     if (id && !(await h.one(`SELECT id FROM ${tabela} WHERE id = ? AND clinic_id = ? LIMIT 1`, [id, clinicId]))) {
@@ -1289,7 +1293,7 @@ export function createGrowthAdminRouter(db) {
       .map((r) => ({ method: r.method, cents: r.v }));
     const recentes = (await db.all(`
         SELECT t.id, t.description, t.amount_cents, t.method, t.paid_at, p.name AS patient_name
-        FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id
+        FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
         WHERE t.clinic_id = ? AND t.status = 'paid' AND t.type = 'income'
         ORDER BY t.paid_at DESC NULLS LAST LIMIT 7
       `, [cid]))
@@ -1428,8 +1432,8 @@ export function createGrowthAdminRouter(db) {
       const created = await db.one(`
           SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
           FROM transactions t
-          LEFT JOIN patients p ON p.id = t.patient_id
-          LEFT JOIN professionals pr ON pr.id = t.professional_id
+          LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
+          LEFT JOIN professionals pr ON pr.id = t.professional_id AND pr.clinic_id = t.clinic_id
           WHERE t.id = ? LIMIT 1
         `, [id]);
 
@@ -1514,8 +1518,8 @@ export function createGrowthAdminRouter(db) {
     const updated = await tx.one(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
         FROM transactions t
-        LEFT JOIN patients p ON p.id = t.patient_id
-        LEFT JOIN professionals pr ON pr.id = t.professional_id
+        LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
+        LEFT JOIN professionals pr ON pr.id = t.professional_id AND pr.clinic_id = t.clinic_id
         WHERE t.id = ? LIMIT 1
       `, [existing.id]);
     return { updated, method, appointmentSynced };
@@ -1570,8 +1574,8 @@ export function createGrowthAdminRouter(db) {
     const updated = await tx.one(`
         SELECT t.*, p.name AS patient_name, p.phone AS patient_phone, pr.name AS professional_name
         FROM transactions t
-        LEFT JOIN patients p ON p.id = t.patient_id
-        LEFT JOIN professionals pr ON pr.id = t.professional_id
+        LEFT JOIN patients p ON p.id = t.patient_id AND p.clinic_id = t.clinic_id
+        LEFT JOIN professionals pr ON pr.id = t.professional_id AND pr.clinic_id = t.clinic_id
         WHERE t.id = ? LIMIT 1
       `, [existing.id]);
     return { updated };

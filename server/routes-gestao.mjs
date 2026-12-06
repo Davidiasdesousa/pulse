@@ -326,7 +326,7 @@ async function production(db, c, month) {
   const done = list.filter((r) => r.status === "completed");
   const totalCents = done.reduce((n, r) => n + r.valueCents, 0);
   const billed = c.monthly_cap_cents > 0 ? Math.min(totalCents, c.monthly_cap_cents) : totalCents;
-  const charge = await db.one("SELECT id, amount_cents, status FROM transactions WHERE contract_id = ? AND category = 'convenio' AND substr(due_date, 1, 7) = ? AND status != 'cancelled' LIMIT 1", [c.id, addMonths(`${month}-01`, 1).slice(0, 7)]);
+  const charge = await db.one("SELECT id, amount_cents, status FROM transactions WHERE contract_id = ? AND clinic_id = ? AND category = 'convenio' AND substr(due_date, 1, 7) = ? AND status != 'cancelled' LIMIT 1", [c.id, c.clinic_id, addMonths(`${month}-01`, 1).slice(0, 7)]);
   return {
     month,
     label: monthLabel(month),
@@ -340,8 +340,8 @@ async function production(db, c, month) {
 }
 
 async function formatContract(db, c, { month, detail = false } = {}) {
-  const patient = c.patient_id ? await db.one("SELECT id, name, cpf, phone, email FROM patients WHERE id = ?", [c.patient_id]) : null;
-  const installments = await db.all("SELECT id, description, amount_cents, due_date, status, paid_at FROM transactions WHERE contract_id = ? AND category != 'convenio' ORDER BY due_date", [c.id]);
+  const patient = c.patient_id ? await db.one("SELECT id, name, cpf, phone, email FROM patients WHERE id = ? AND clinic_id = ?", [c.patient_id, c.clinic_id]) : null;
+  const installments = await db.all("SELECT id, description, amount_cents, due_date, status, paid_at FROM transactions WHERE contract_id = ? AND clinic_id = ? AND category != 'convenio' ORDER BY due_date", [c.id, c.clinic_id]);
   const paid = installments.filter((t) => t.status === "paid").reduce((n, t) => n + t.amount_cents, 0);
   const out = {
     id: c.id,
@@ -466,9 +466,9 @@ async function readBody(db, clinic, body, current) {
 /** Parcelas do contrato de paciente no Financeiro. Proposta já cobrada: aproveita o que existe. */
 async function createInstallments(db, clinic, c) {
   if (c.kind !== "paciente") return 0;
-  const has = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ?", [c.id])).n;
+  const has = (await db.one("SELECT COUNT(*) AS n FROM transactions WHERE contract_id = ? AND clinic_id = ?", [c.id, clinic.id])).n;
   if (has) return 0;
-  const patient = await db.one("SELECT name FROM patients WHERE id = ?", [c.patient_id]);
+  const patient = await db.one("SELECT name FROM patients WHERE id = ? AND clinic_id = ?", [c.patient_id, clinic.id]);
   let already = 0;
   if (c.proposal_id) {
     const prev = await db.all("SELECT id, amount_cents FROM transactions WHERE proposal_id = ? AND clinic_id = ? AND status != 'cancelled'", [c.proposal_id, clinic.id]);
@@ -706,7 +706,7 @@ export function createGestaoRouter(db) {
         await tx.run("UPDATE contracts SET status = ?, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?", [next, next === "ativo" ? now : null, now, c.id]);
         if (next === "ativo") created = await createInstallments(tx, req.clinic, { ...atual, status: next });
         if (next === "cancelado") {
-          cancelledInstallments = Number((await tx.run("UPDATE transactions SET status = 'cancelled' WHERE contract_id = ? AND status = 'pending'", [c.id])).changes || 0);
+          cancelledInstallments = Number((await tx.run("UPDATE transactions SET status = 'cancelled' WHERE contract_id = ? AND clinic_id = ? AND status = 'pending'", [c.id, req.clinic.id])).changes || 0);
         }
       });
       await audit(db, req, `contract.${next}`, { meta: { contractId: c.id, installments: created, cancelledInstallments } });

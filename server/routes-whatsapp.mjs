@@ -2,7 +2,7 @@ import express from "express";
 import { ordemMensagem } from "./db.mjs";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
 import { conversationScope } from "./atendimento.mjs";
-import { recordRecoveryAction } from "./routes-growth.mjs";
+import { recordRecoveryAction, vinculoForaDaClinica } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
 
@@ -615,6 +615,12 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     }
     const patient = await db.one("SELECT id, name, phone FROM patients WHERE id = ? AND clinic_id = ?", [String(body.patientId || ""), req.clinic.id]);
     if (!patient) return res.status(404).json({ error: "Paciente não encontrado.", code: "NOT_FOUND" });
+    // Consulta/proposta de outra clínica: recusa antes de mandar a mensagem.
+    const erroVinculo = await vinculoForaDaClinica(db, req.clinic.id, {
+      appointmentId: body.appointmentId ? String(body.appointmentId).trim() : null,
+      proposalId: body.proposalId ? String(body.proposalId).trim() : null,
+    });
+    if (erroVinculo) return res.status(404).json(erroVinculo);
     const digits = String(patient.phone || "").replace(/\D/g, "");
     if (digits.length < 10 || digits.length > 15) {
       return res.status(400).json({ error: "Esse paciente está sem telefone válido na ficha.", code: "INVALID_PHONE" });

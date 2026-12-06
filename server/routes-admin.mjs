@@ -2125,9 +2125,9 @@ export function createAdminRouter(db) {
 
       const existingTx = await tx.one(`
           SELECT id FROM transactions
-          WHERE appointment_id = ? AND category = 'sinal_pix'
+          WHERE appointment_id = ? AND clinic_id = ? AND category = 'sinal_pix'
           ORDER BY created_at DESC LIMIT 1
-        `, [current.id]);
+        `, [current.id, clinic.id]);
 
       if (existingTx) {
         await tx.run(`
@@ -3318,7 +3318,7 @@ export function createAdminRouter(db) {
           req.user?.name || "admin",
         );
 
-        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1", [current.id]);
+        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? AND clinic_id = ? LIMIT 1", [current.id, clinic.id]);
         if (!existingTx) {
           await tx.run(`
             INSERT INTO transactions (

@@ -1509,7 +1509,7 @@ ${noteLine}` : noteLine;
           `, [row.final_cents, row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
         }
 
-        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1", [row.id]);
+        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? AND clinic_id = ? LIMIT 1", [row.id, row.clinic_id]);
         if (!existingTx && pixAmount > 0) {
           await tx.run(`
             INSERT INTO transactions (
