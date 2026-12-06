@@ -9,13 +9,25 @@
 // - Somente leitura bloqueia todo metodo que nao seja GET/HEAD/OPTIONS, exceto /api/auth (outro
 //   router), /api/admin/billing/* (pagar destrava a conta) e a exportacao (GET).
 import { FEATURES, lerFeatures, lerLimites, planoPadrao } from "./catalogo.mjs";
-import { featuresDaRota, normalizarCaminho } from "./feature-map.mjs";
+import { featuresDaRota } from "./feature-map.mjs";
 
 export const STATUS_CONTA = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const STATUS_SO_LEITURA = new Set(["read_only", "suspended", "cancelled"]);
 const LEITURA = new Set(["GET", "HEAD", "OPTIONS"]);
 /** Rotas que funcionam mesmo em somente leitura (pagar a assinatura). */
 const LIVRES_EM_SO_LEITURA = [/^\/api\/admin\/billing(\/|$)/];
+
+/**
+ * Caminho para a isencao do somente leitura (revisao M7b, Minor 5): so caixa e barra final, sem
+ * colapsar `//`. Isencao e liberar a mais, entao normaliza a menos: `/api/admin//billing` nao e a
+ * rota de cobranca para o Express e nao pode ficar livre.
+ * @param {string} path
+ */
+function caminhoDaIsencao(path) {
+  let p = String(path || "").split("?")[0].split("#")[0].toLowerCase();
+  if (p.length > 1) p = p.replace(/\/+$/, "");
+  return p;
+}
 
 const saas = (env) => env.PULSO_SAAS === "1";
 
@@ -134,7 +146,7 @@ export function negacaoPorDireitos(ent, { method, path }) {
     };
   }
   const m = String(method || "GET").toUpperCase();
-  if (ent.readOnly && !LEITURA.has(m) && !LIVRES_EM_SO_LEITURA.some((re) => re.test(normalizarCaminho(path)))) {
+  if (ent.readOnly && !LEITURA.has(m) && !LIVRES_EM_SO_LEITURA.some((re) => re.test(caminhoDaIsencao(path)))) {
     return {
       status: 423,
       body: {

@@ -307,4 +307,8 @@ test("mapa rota -> recurso", () => {
   const ent = { features: new Set(["agenda"]), readOnly: true, readOnlyReason: "read_only", status: "read_only" };
   assert.equal(negacaoPorDireitos(ent, { method: "OPTIONS", path: "/api/admin/patients" }), null);
   assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "/api/admin/billing/checkout" }), null);
+  assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "/API/admin/Billing/checkout/" }), null);
+  // Revisao M7b (Minor 5): a isencao nao colapsa `//` (normalizar a mais liberaria a mais).
+  assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "/api/admin//billing/checkout" })?.status, 423);
+  assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "//api/admin/billing" })?.status, 423);
 });
