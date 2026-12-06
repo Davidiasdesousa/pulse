@@ -200,18 +200,20 @@ export async function createApp({
   // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde e a
   // fila está de pé. 503 se não. O /api/health acima segue leve (liveness).
   app.get("/api/ready", async (_req, res) => {
-    const checar = async (fn) => {
+    // Rota sem login: o corpo diz só ok/falhou; o detalhe do erro vai para o log (revisão do M3b, menor 3).
+    const checar = async (nome, fn) => {
       let timer;
       try {
         await Promise.race([fn(), new Promise((_, falha) => { timer = setTimeout(() => falha(new Error("sem resposta em 3 s")), 3000); })]);
         return "ok";
       } catch (e) {
-        return String(/** @type {any} */ (e)?.message || e).slice(0, 200);
+        log.error?.(`[ready] ${nome} falhou: ${String(/** @type {any} */ (e)?.message || e).slice(0, 300)}`);
+        return "falhou";
       } finally {
         clearTimeout(timer);
       }
     };
-    const [banco, fila] = await Promise.all([checar(() => db.one("SELECT 1 AS ok")), checar(() => jobs.ready())]);
+    const [banco, fila] = await Promise.all([checar("db", () => db.one("SELECT 1 AS ok")), checar("jobs", () => jobs.ready())]);
     const ok = banco === "ok" && fila === "ok";
     res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila }, time: new Date().toISOString() });
   });

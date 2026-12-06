@@ -36,6 +36,6 @@ test("/api/ready: 200 com banco e fila de pé; 503 com a fila parada; /api/healt
   await app.jobs.stop();
   const parado = await fetch(`${base}/api/ready`);
   assert.equal(parado.status, 503);
-  assert.deepEqual((await parado.json()).checks, { db: "ok", jobs: "fila parada" });
+  assert.deepEqual((await parado.json()).checks, { db: "ok", jobs: "falhou" }, "sem detalhe do erro no corpo (vai para o log)");
   assert.equal((await fetch(`${base}/api/health`)).status, 200);
 });
