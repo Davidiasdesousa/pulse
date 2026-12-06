@@ -209,3 +209,13 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     if (!PG_TEST_URL) fs.rmSync(path.join(A.tmpDir, "cli.sqlite"), { force: true });
   }
 });
+
+test("usuario.mjs com PULSO_SAAS=1 recusa rodar sem --clinica (antes de abrir o banco)", async () => {
+  const run = promisify(execFile);
+  await assert.rejects(
+    run(process.execPath, [path.resolve("scripts/usuario.mjs"), "--email", "x@pulso.app", "--senha", "senha-bem-forte-123"], {
+      env: { ...process.env, PULSO_SAAS: "1", DATABASE_URL: "postgres://ninguem@127.0.0.1:1/nada" },
+    }),
+    (e) => /PULSO_SAAS=1/.test(String(e.stderr)) && e.code === 1,
+  );
+});

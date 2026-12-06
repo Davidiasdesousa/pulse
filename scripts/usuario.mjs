@@ -7,6 +7,7 @@
  * Banco: DATABASE_URL (Postgres, ja migrado pelo app) ou PULSO_DB_PATH/arquivo padrao (SQLite).
  *
  * O usuario vira dono de TODAS as clinicas da instalacao (use --clinica <id> para uma so).
+ * Com PULSO_SAAS=1 o --clinica e obrigatorio.
  * Senhas com menos de 10 caracteres so sao aceitas fora de producao (conta de teste local).
  */
 import { backfillClinicMembers, getDb, hashPassword, makeId } from "../server/db.mjs";
@@ -29,6 +30,12 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
 }
 if (!email || !password) {
   console.error(USO);
+  process.exit(1);
+}
+// No SaaS cada conta e de um dono: virar dono de TODAS as clinicas da plataforma seria tomar
+// as contas dos clientes. Ali so com --clinica.
+if (process.env.PULSO_SAAS === "1" && !onlyClinic) {
+  console.error("Recusado: com PULSO_SAAS=1 informe --clinica <id ou slug> (o dono de todas as clinicas so existe na instalacao propria).");
   process.exit(1);
 }
 if (password.length < 10) {
