@@ -28,6 +28,14 @@ export const QUEUES = Object.freeze({
   WA_SEND: "wa.send",
   // Integração das trilhas: e-mail transacional da outbox (M6-T2) pelo worker, com retentativa.
   EMAIL_SEND: "email.send",
+  // M7-T7 (trilha B): cron diário da cobrança (avisos, somente leitura, reconciliação, purge).
+  BILLING_DAILY: "billing.daily",
+  // M7-T7/M10-T3/T4: exportação e purge da conta cancelada. O cron enfileira; os handlers são da
+  // M10 (até lá os jobs ficam na fila, em ensaio: o purge vai com dryRun).
+  TENANT_EXPORT: "tenant.export",
+  TENANT_PURGE: "tenant.purge",
+  // M8-T3 (trilha B): regrava o YAML do Traefik com os domínios próprios ativos.
+  DOMAINS_SYNC: "domains.sync",
 });
 
 /**
@@ -45,7 +53,7 @@ const MORTAS = new Set(Object.values(DEAD_LETTER));
  * Fora do `drain` sem lista explícita: `storage.del` tem a guarda de cada upload agendada para
  * daqui a 15 min (o drain esperaria por ela). Quem quer esperar pede a fila pelo nome.
  */
-const FORA_DO_DRAIN = new Set([QUEUES.STORAGE_DEL]);
+const FORA_DO_DRAIN = new Set([QUEUES.STORAGE_DEL, QUEUES.TENANT_EXPORT, QUEUES.TENANT_PURGE]);
 
 /**
  * Política por fila (spec §4.3). retryLimit conta as novas tentativas: 4 = 5 tentativas.
@@ -77,6 +85,15 @@ export const QUEUE_OPTIONS = Object.freeze({
   // SMTP fora do ar: 6 tentativas (30 s, 1 min ... até 30 min). O payload é só o id da outbox; a
   // linha fica 'failed' com o erro entre as tentativas e depois da última (o /system mostra).
   [QUEUES.EMAIL_SEND]: { retryLimit: 5, retryDelay: 30, retryBackoff: true, retryDelayMax: 1800, expireInSeconds: 180, deleteAfterSeconds: 86_400 },
+  // Cron diário: uma retentativa 10 min depois (cada etapa já é idempotente pelo ledger em
+  // billing_events). O resultado (contagens) fica 7 dias para o /system.
+  [QUEUES.BILLING_DAILY]: { retryLimit: 1, retryDelay: 600, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
+  // Sem handler até a M10: o job espera na fila (retenção de 180 dias, acima dos 14 do padrão do
+  // pg-boss, para o handler da M10 ainda achar o que o cron enfileirou).
+  [QUEUES.TENANT_EXPORT]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
+  [QUEUES.TENANT_PURGE]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
+  // Regravar o YAML é idempotente: 2 retentativas e o cron de 10 min cobre o resto.
+  [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
 });
 
 /**
@@ -86,6 +103,11 @@ export const QUEUE_OPTIONS = Object.freeze({
 const QUEUE_POLICY = Object.freeze({
   [QUEUES.SUS_SYNC]: "exclusive",
   [QUEUES.HOUSEKEEPING]: "exclusive",
+  // Um cron de cobrança por vez (na fila ou rodando).
+  [QUEUES.BILLING_DAILY]: "exclusive",
+  // Um sync rodando e no máximo um esperando (por chave): mudanças durante o sync não se perdem
+  // e dois workers nunca gravam o YAML ao mesmo tempo.
+  [QUEUES.DOMAINS_SYNC]: "stately",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
@@ -105,6 +127,8 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.STORAGE_DEL]: 2,
   [QUEUES.WA_SEND]: 4,
   [QUEUES.EMAIL_SEND]: 4,
+  [QUEUES.BILLING_DAILY]: 1,
+  [QUEUES.DOMAINS_SYNC]: 1,
 });
 
 /**

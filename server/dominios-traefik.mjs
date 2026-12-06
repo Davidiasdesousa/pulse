@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { dominioValido } from "./hosts.mjs";
+import { jobsDoDb } from "./jobs/boss.mjs";
 
 export const ARQUIVO_TRAEFIK = "bioleitura-dominios.yaml";
 export const FILA_DOMINIOS = "domains.sync";
@@ -142,16 +143,19 @@ export async function sincronizarDominios(db, { env = process.env, log = console
 }
 
 /**
- * Ponto unico de disparo do sync depois de ativar ou remover um dominio. Sem fila neste branch
- * (a integracao com o pg-boss da trilha A troca o corpo por `boss.send(FILA_DOMINIOS, ...)` com
- * singletonKey), roda em segundo plano no proprio processo; com a fila, so o worker grava.
+ * Ponto unico de disparo do sync depois de ativar ou remover um dominio. Com a fila do app
+ * (pg-boss da trilha A, vinculada ao db), enfileira `domains.sync` com singletonKey: so o worker
+ * (que tem o volume do Traefik) grava, e a fila `stately` segura no maximo um sync esperando.
+ * Sem fila (scripts), roda em segundo plano no proprio processo.
  * @param {import("./data/types.mjs").Db} db
  * @param {{env?: Record<string, string|undefined>, log?: any, enfileirar?: ((fila: string, dados: object, opts?: object) => Promise<any>) | null}} [opts]
  */
 export function criarDisparoSync(db, { env = process.env, log = console, enfileirar = null } = {}) {
   return (motivo = "") => {
-    if (enfileirar) {
-      enfileirar(FILA_DOMINIOS, { motivo }, { singletonKey: FILA_DOMINIOS }).catch((e) => log?.error?.(`[dominios] ${FILA_DOMINIOS} nao entrou na fila: ${e?.message || e}`));
+    const fila = jobsDoDb(db);
+    const mandar = enfileirar || (fila ? (f, d, o) => fila.enqueue(f, d, o) : null);
+    if (mandar) {
+      mandar(FILA_DOMINIOS, { motivo }, { singletonKey: FILA_DOMINIOS }).catch((e) => log?.error?.(`[dominios] ${FILA_DOMINIOS} nao entrou na fila: ${e?.message || e}`));
       return;
     }
     if (!configTraefik(env)) return;
@@ -162,13 +166,13 @@ export function criarDisparoSync(db, { env = process.env, log = console, enfilei
 }
 
 /**
- * Registro no pg-boss do worker (integracao com a trilha A): fila `domains.sync`, cron a cada
- * 10 minutos e o handler.
- * @param {any} boss instancia do pg-boss ja iniciada
+ * Registro na fila do app (pg-boss da trilha A, `Jobs` de server/jobs/boss.mjs): handler de
+ * `domains.sync` e cron a cada 10 minutos (mesma chave do disparo, para a fila `stately` valer
+ * para os dois). A fila e criada no boot da fila (QUEUE_OPTIONS). No papel `api` nao faz nada.
+ * @param {import("./jobs/boss.mjs").Jobs} jobs
  * @param {{db: import("./data/types.mjs").Db, env?: Record<string, string|undefined>, log?: any}} deps
  */
-export async function registerDomainJobs(boss, { db, env = process.env, log = console }) {
-  if (!(await boss.getQueue?.(FILA_DOMINIOS))) await boss.createQueue(FILA_DOMINIOS);
-  await boss.schedule(FILA_DOMINIOS, CRON_DOMINIOS, {});
-  await boss.work(FILA_DOMINIOS, async () => sincronizarDominios(db, { env, log }));
+export async function registerDomainJobs(jobs, { db, env = process.env, log = console }) {
+  jobs.handle(FILA_DOMINIOS, async () => sincronizarDominios(db, { env, log }));
+  await jobs.schedule(FILA_DOMINIOS, CRON_DOMINIOS, {}, { singletonKey: FILA_DOMINIOS });
 }

@@ -31,7 +31,9 @@ import { createSitePublicoGuard } from "./billing/site-publico.mjs"; // [trilha 
 import { validarConfigHosts } from "./hosts.mjs"; // [trilha B]
 import { createHostGate } from "./host-gate.mjs"; // [trilha B]
 import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
-import { criarDisparoSync } from "./dominios-traefik.mjs"; // [trilha B]
+import { criarDisparoSync, registerDomainJobs } from "./dominios-traefik.mjs"; // [trilha B]
+import { registerBillingCrons } from "./billing/crons.mjs"; // [trilha B] M7-T7
+import { asaasConfigurado, createAsaasClient } from "./billing/asaas.mjs"; // [trilha B] M7-T4
 import { htmlDaPlataforma } from "./site-plataforma.mjs"; // [trilha B]
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
@@ -181,7 +183,14 @@ export async function createApp({
     team = createAtendimentoService(db, wa, { ai });
     mailer = createMailer(db, { log }); // [trilha B] M6-T2; [integração] smtp pela fila email.send
     registrarHandlers(jobs, { db, wa, ai, storage, mailer, log, susDbPath, datasusDir }); // [trilha A] storage.del (revisão M4)
-    if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
+    if (role !== "api") {
+      await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
+      // [integração] crons da trilha B na mesma fila: cobrança diária 08:00 (M7-T7) e domínios a
+      // cada 10 min (M8-T3). Erro no registro não derruba o boot (como os crons da trilha A).
+      const asaasDoCron = billingAsaas || (asaasConfigurado(process.env) ? () => createAsaasClient({ env: process.env, log }) : null);
+      await registerBillingCrons(jobs, { db, mailer, asaas: asaasDoCron, log }).catch((e) => log.error?.(`[jobs] cron billing.daily nao agendado: ${e?.message || e}`));
+      await registerDomainJobs(jobs, { db, log }).catch((e) => log.error?.(`[jobs] cron domains.sync nao agendado: ${e?.message || e}`));
+    }
   } catch (e) {
     // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
     if (jobs && jobs !== providedJobs) await jobs.stop().catch(() => {});
@@ -242,7 +251,7 @@ export async function createApp({
   app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
   // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
   app.use("/api/platform", csrfGuard);
-  app.use("/api/platform", createPlatformRouter(db, { log, asaas: billingAsaas }));
+  app.use("/api/platform", createPlatformRouter(db, { log, asaas: billingAsaas, evolution: wa.evolution })); // [integração] /system le a fila e a Evolution
   // "Minha conta" do dono no painel (M6-T10).
   app.use("/api/admin/conta", createMinhaContaRouter(db));
   // Webhook do Asaas (M7-T6): token proprio no header, fora do CSRF (nao usa cookie).
@@ -253,7 +262,7 @@ export async function createApp({
   app.use("/api/public", createSitePublicoGuard(db));
   // Dominio proprio da clinica (M8-T2): cadastro, verificacao por TXT e remocao.
   // Ativar ou remover dispara o domains.sync (M8-T3: YAML do Traefik).
-  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log }) }));
+  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log, enfileirar: (f, d, o) => jobs.enqueue(f, d, o) }) })); // [integração] domains.sync pela fila
   // [/trilha B]
   // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde, a
   // fila está de pé e o storage alcança o bucket/pasta. 503 se não. O /api/health acima segue leve (liveness).

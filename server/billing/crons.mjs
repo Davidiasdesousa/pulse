@@ -258,26 +258,25 @@ export async function rodarCronsCobranca(db, { agora = new Date(), mailer = null
 }
 
 /**
- * Registro no pg-boss do worker (integracao com a trilha A, server/jobs/boss.mjs): agenda a
- * fila `billing.daily` as 08:00 de Brasilia e liga o handler.
- * @param {any} boss instancia do pg-boss ja iniciada
+ * Registro na fila do app (pg-boss da trilha A, `Jobs` de server/jobs/boss.mjs): liga o handler
+ * de `billing.daily` e agenda as 08:00 de Brasilia. As filas (`billing.daily`, `tenant.export`,
+ * `tenant.purge`) sao criadas no boot da fila (QUEUE_OPTIONS). Num processo que so enfileira
+ * (papel `api`), `handle` e `schedule` nao fazem nada.
+ * @param {import("../jobs/boss.mjs").Jobs} jobs
  * @param {{db: import("../data/types.mjs").Db, mailer?: any, asaas?: (() => any)|null, env?: Record<string, string|undefined>, log?: any}} deps
  */
-export async function registerBillingCrons(boss, { db, mailer = null, asaas = null, env = process.env, log = console }) {
-  for (const fila of [FILA_COBRANCA, "tenant.export", "tenant.purge"]) {
-    if (!(await boss.getQueue?.(fila))) await boss.createQueue(fila);
-  }
-  await boss.schedule(FILA_COBRANCA, CRON_COBRANCA, {}, { tz: FUSO_COBRANCA });
-  await boss.work(FILA_COBRANCA, async () => {
+export async function registerBillingCrons(jobs, { db, mailer = null, asaas = null, env = process.env, log = console }) {
+  jobs.handle(FILA_COBRANCA, async () => {
     const r = await rodarCronsCobranca(db, {
       agora: new Date(),
       mailer,
       asaas: asaas ? asaas() : null,
-      enfileirar: (fila, dados, opts) => boss.send(fila, dados, opts),
+      enfileirar: (fila, dados, opts) => jobs.enqueue(fila, dados, opts),
       env,
       log,
     });
     log?.info?.(`[cobranca] cron diario: ${JSON.stringify(r)}`);
     return r;
   });
+  await jobs.schedule(FILA_COBRANCA, CRON_COBRANCA, {}, { tz: FUSO_COBRANCA });
 }

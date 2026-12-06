@@ -13,6 +13,7 @@ import {
   rodarCronsCobranca,
 } from "../server/billing/crons.mjs";
 import { createMailer, createOutboxDriver } from "../server/email/index.mjs";
+import { QUEUES } from "../server/jobs/boss.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
 const DIA = 86_400_000;
@@ -214,21 +215,23 @@ test("rodarCronsCobranca roda todas as etapas; registerBillingCrons agenda as 08
   assert.deepEqual(r.erros, []);
   for (const k of ["avisosTeste", "testesVencidos", "carenciasVencidas", "purgesAgendados"]) assert.equal(typeof r[k], "number", k);
 
+  // Fila do app (Jobs da trilha A): handler e cron; as filas nascem no boot da fila (QUEUES).
+  assert.equal(QUEUES.BILLING_DAILY, "billing.daily");
+  assert.equal(QUEUES.TENANT_EXPORT, "tenant.export");
+  assert.equal(QUEUES.TENANT_PURGE, "tenant.purge");
   const chamadas = [];
   let handler = null;
-  const boss = {
-    getQueue: async () => null,
-    createQueue: async (nome) => chamadas.push(["createQueue", nome]),
-    schedule: async (...a) => chamadas.push(["schedule", ...a]),
-    work: async (nome, fn) => {
-      chamadas.push(["work", nome]);
+  const jobs = {
+    handle: (nome, fn) => {
+      chamadas.push(["handle", nome]);
       handler = fn;
     },
-    send: async (...a) => chamadas.push(["send", ...a]),
+    schedule: async (...a) => chamadas.push(["schedule", ...a]),
+    enqueue: async (...a) => chamadas.push(["enqueue", ...a]),
   };
-  await registerBillingCrons(boss, { db: A.db, mailer, log: {} });
-  assert.deepEqual(chamadas.filter((c) => c[0] === "createQueue").map((c) => c[1]), ["billing.daily", "tenant.export", "tenant.purge"]);
+  await registerBillingCrons(/** @type {any} */ (jobs), { db: A.db, mailer, log: {} });
+  assert.deepEqual(chamadas.find((c) => c[0] === "handle"), ["handle", "billing.daily"]);
   assert.deepEqual(chamadas.find((c) => c[0] === "schedule"), ["schedule", "billing.daily", "0 8 * * *", {}, { tz: "America/Sao_Paulo" }]);
-  const saida = await handler([{ id: "job1", data: {} }]);
+  const saida = await handler({}, { id: "job1" });
   assert.deepEqual(saida.erros, []);
 });

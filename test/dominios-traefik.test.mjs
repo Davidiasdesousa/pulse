@@ -115,17 +115,15 @@ test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a ca
   assert.deepEqual(r1, { gravado: true, dominios: 1 });
   assert.deepEqual(await sincronizarDominios(A.db, { log: {} }), { gravado: false, dominios: 1 }, "sem mudanca, nao regrava");
   assert.equal((await sincronizarDominios(A.db, { env: {}, log: {} })).gravado, false, "sem diretorio, nao grava");
+  // Fila do app (Jobs da trilha A): handler e cron com a mesma chave do disparo.
   const chamadas = [];
-  const boss = {
-    getQueue: async () => null,
-    createQueue: async (f) => chamadas.push(["createQueue", f]),
-    schedule: async (f, cron) => chamadas.push(["schedule", f, cron]),
-    work: async (f, h) => chamadas.push(["work", f, typeof h]),
+  const jobs = {
+    handle: (f, h) => chamadas.push(["handle", f, typeof h]),
+    schedule: async (f, cron, _dados, opts) => chamadas.push(["schedule", f, cron, opts]),
   };
-  await registerDomainJobs(boss, { db: A.db, log: {} });
+  await registerDomainJobs(/** @type {any} */ (jobs), { db: A.db, log: {} });
   assert.deepEqual(chamadas, [
-    ["createQueue", "domains.sync"],
-    ["schedule", "domains.sync", "*/10 * * * *"],
-    ["work", "domains.sync", "function"],
+    ["handle", "domains.sync", "function"],
+    ["schedule", "domains.sync", "*/10 * * * *", { singletonKey: "domains.sync" }],
   ]);
 });
