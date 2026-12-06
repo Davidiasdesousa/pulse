@@ -539,6 +539,7 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   ensureColumn(raw, "wa_contacts", "resolved_at", "TEXT DEFAULT NULL");
   // M3-T3 (migracao 20261206T1000 no Postgres): debounce da IA e aviso de ausencia no banco.
   ensureColumn(raw, "wa_contacts", "ai_ticket", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(raw, "wa_messages", "hooks_at", "TEXT"); // revisao M3b menor 1
   ensureColumn(raw, "wa_contacts", "last_away_at", "TEXT DEFAULT NULL");
   // Serviço ligado ao procedimento da tabela SUS (SIGTAP): código de 10 dígitos e o nome oficial.
   ensureColumn(raw, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");

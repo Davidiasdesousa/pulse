@@ -109,17 +109,43 @@ test("fora do horário: um aviso por hora, guardado no banco", async () => {
   assert.equal(await avisos(), 1, "o segundo aviso só depois de uma hora");
 });
 
-test("retentativa do wa.inbound refaz os ganchos da mensagem já gravada; reentrega comum não", async () => {
+test("retentativa do wa.inbound refaz os ganchos da mensagem já gravada só se não terminaram (hooks_at); reentrega comum não", async () => {
   await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 30, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
   const msg = { phone: "5511955550009", name: "Lia", text: "Oi", waId: "retry-1" };
   const r = await app.wa.processInbound(clinicId, [msg], ESPERA);
   assert.equal(r, 1);
   const contato = await app.db.one("SELECT id, ai_ticket FROM wa_contacts WHERE phone LIKE ?", ["%55550009"]);
   const ticket = Number(contato.ai_ticket);
+  assert.ok((await app.db.one("SELECT hooks_at FROM wa_messages WHERE wa_id = 'retry-1'")).hooks_at, "ganchos marcados no fim");
   assert.equal(await app.wa.processInbound(clinicId, [msg], ESPERA), 0, "reentrega do provedor: ignorada");
   assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [contato.id])).ai_ticket), ticket);
+  assert.equal(await app.wa.processInbound(clinicId, [msg], { ...ESPERA, refazerGanchos: true }), 0, "ganchos já feitos: a retentativa não repete");
+  assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [contato.id])).ai_ticket), ticket);
+  // O worker caiu antes de terminar os ganchos: sem a marca, a retentativa refaz.
+  await app.db.run("UPDATE wa_messages SET hooks_at = NULL WHERE wa_id = 'retry-1'");
   assert.equal(await app.wa.processInbound(clinicId, [msg], { ...ESPERA, refazerGanchos: true }), 0, "não grava de novo");
   assert.equal(Number((await app.db.one("SELECT ai_ticket FROM wa_contacts WHERE id = ?", [contato.id])).ai_ticket), ticket + 1, "a IA foi chamada de novo");
   assert.equal(Number((await app.db.one("SELECT COUNT(*) AS n FROM wa_messages WHERE contact_id = ? AND direction = 'in'", [contato.id])).n), 1);
   await app.ai.salvarSettings(clinicId, { autoReply: false });
+});
+
+test("retentativa do wa.inbound não reenvia a resposta de palavra-chave", async () => {
+  await app.ai.salvarSettings(clinicId, { autoReply: false, keywords: [{ words: "preço", reply: "Consulta: R$ 200." }], welcome: { enabled: false }, away: { enabled: false } });
+  // Conta as respostas de regra que vão para a fila (o envio ao provedor é do job ai.reply).
+  const regras = [];
+  const enqueue = app.jobs.enqueue;
+  app.jobs.enqueue = async (name, data, opts) => {
+    if (name === QUEUES.AI_REPLY && data?.kind === "rule") regras.push(data.text);
+    return enqueue.call(app.jobs, name, data, opts);
+  };
+  try {
+    const msg = { phone: "5511955550010", name: "Rui", text: "qual o preço?", waId: "kw-retry-1" };
+    assert.equal(await app.wa.processInbound(clinicId, [msg], ESPERA), 1);
+    assert.deepEqual(regras, ["Consulta: R$ 200."]);
+    assert.equal(await app.wa.processInbound(clinicId, [msg], { ...ESPERA, refazerGanchos: true }), 0);
+    assert.deepEqual(regras, ["Consulta: R$ 200."], "a palavra-chave não saiu de novo");
+  } finally {
+    app.jobs.enqueue = enqueue;
+    await app.ai.salvarSettings(clinicId, { keywords: [] });
+  }
 });

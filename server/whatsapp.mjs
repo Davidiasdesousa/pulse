@@ -411,6 +411,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     });
   }
 
+  /** Ganchos de uma mensagem recebida; no fim marca hooks_at (a retentativa nao repete). */
+  async function rodarGanchos(messageId, payload) {
+    await fireHook("onInbound", payload);
+    await db.run("UPDATE wa_messages SET hooks_at = ? WHERE id = ?", [new Date().toISOString(), messageId]).catch((err) => log.error?.(`[whatsapp] hooks_at: ${err?.message || err}`));
+  }
+
   /** Ja existe mensagem de entrada do contato com hora maior que a desta? */
   async function temEntradaMaisNova(contactId, message, q = db) {
     return Boolean(
@@ -442,13 +448,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     });
     if (!gravado) {
       // Retentativa do job `wa.inbound` (o worker caiu ou falhou depois de gravar): a mensagem ja
-      // esta no banco, mas a distribuicao e a IA podem nao ter rodado. Dispara de novo (a IA so
-      // agenda; o ticket descarta a resposta repetida). Reentrega do provedor continua ignorada.
+      // esta no banco, mas a distribuicao e a IA podem nao ter rodado. Dispara de novo so se os
+      // ganchos dela nao terminaram (hooks_at vazio): regra automatica nao sai duas vezes.
+      // Reentrega do provedor continua ignorada.
       if (refazerGanchos && waId) {
-        const ja = await db.one("SELECT id, contact_id, created_at FROM wa_messages WHERE clinic_id = ? AND wa_id = ? LIMIT 1", [clinicId, waId]);
+        const ja = await db.one("SELECT id, contact_id, created_at FROM wa_messages WHERE clinic_id = ? AND wa_id = ? AND hooks_at IS NULL LIMIT 1", [clinicId, waId]);
         if (ja) {
           const maisNova = !(await temEntradaMaisNova(ja.contact_id, ja));
-          const ganchos = fireHook("onInbound", { clinicId, contactId: ja.contact_id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew: false, maisNova });
+          const ganchos = rodarGanchos(ja.id, { clinicId, contactId: ja.contact_id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew: false, maisNova });
           if (esperarGanchos) await ganchos;
         }
       }
@@ -458,7 +465,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Fora da tx. Sem esperarGanchos, sem aguardar: regras automaticas mandam mensagem pelo WhatsApp.
     // `maisNova`: falso quando ja ha entrada mais nova (pela hora do provedor) do contato; a IA
     // so responde a mais nova (a resposta dela ja leva esta no historico).
-    const ganchos = fireHook("onInbound", { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew, maisNova });
+    const ganchos = rodarGanchos(message.id, { clinicId, contactId: contact.id, text: body, mediaOnly: Boolean(meta?.media && !meta.media.caption), isNew, maisNova });
     if (esperarGanchos) await ganchos;
     return { contactId: contact.id, messageId: message.id };
   }
