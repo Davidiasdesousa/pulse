@@ -26,6 +26,7 @@ import {
   type PublicSlot,
 } from "../lib/api";
 import { navigate } from "../lib/router";
+import { formataTelefone, telefoneValido } from "../lib/mascaras";
 import { BookingDrawer } from "../components/BookingDrawer";
 
 export type ClinicalPalette = "azul" | "verde" | "grafite";
@@ -72,6 +73,12 @@ function buildWhatsAppHref(whatsapp?: string | null, message?: string): string {
   return `https://wa.me/${normalized}?text=${encodeURIComponent(
     message || "Olá! Vim pelo site e quero confirmar um horário.",
   )}`;
+}
+
+/** Telefone da clínica é texto livre: formata quando é um número só, senão mostra como foi escrito. */
+function telefoneDaClinica(v?: string | null): string {
+  const t = String(v || "");
+  return telefoneValido(t) ? formataTelefone(t) : t;
 }
 
 function buildTelHref(phone?: string | null): string {
@@ -454,7 +461,7 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
                   {nextSlotLabel ? (
                     nextSlotLabel
                   ) : (
-                    <a href={buildTelHref(clinic.phone)}>{clinic.phone || "Agende online"}</a>
+                    <a href={buildTelHref(clinic.phone)}>{telefoneDaClinica(clinic.phone) || "Agende online"}</a>
                   )}
                 </strong>
               </div>
@@ -955,7 +962,7 @@ export const ClinicLandingPage: React.FC<ClinicLandingPageProps> = ({
                 <p>
                   <b>Telefone & WhatsApp</b>
                   <span>
-                    <a href={buildTelHref(clinic.phone)}>{clinic.phone || "Consulte online"}</a>
+                    <a href={buildTelHref(clinic.phone)}>{telefoneDaClinica(clinic.phone) || "Consulte online"}</a>
                   </span>
                 </p>
               </div>

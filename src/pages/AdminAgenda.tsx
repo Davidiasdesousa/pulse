@@ -46,6 +46,7 @@ import {
   type ProfessionalItem,
   type ServiceItem,
 } from "../lib/api";
+import { centavosDe, dinheiroDeCentavos, formataTelefone, mascaraDinheiro, mascaraTelefone, telefoneValido } from "../lib/mascaras";
 import { navigate } from "../lib/router";
 
 interface AdminAgendaProps {
@@ -615,11 +616,11 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
       setFormDepositReais("0");
       setFormDepositPaid(false);
     } else {
-      setFormTitle(defaultSvc?.name || "Encaixe de consulta");
+      setFormTitle(defaultSvc?.name || "Consulta");
       setFormServiceId(defaultSvc?.id || "");
       setFormDuration(defaultSvc?.durationMin || 45);
-      setFormPriceReais(defaultSvc ? String(Math.round(defaultSvc.priceCents / 100)) : "250");
-      setFormDepositReais(defaultSvc ? String(Math.round(defaultSvc.depositCents / 100)) : "80");
+      setFormPriceReais(defaultSvc ? dinheiroDeCentavos(defaultSvc.priceCents, { zeroVazio: false }) : "250,00");
+      setFormDepositReais(defaultSvc ? dinheiroDeCentavos(defaultSvc.depositCents, { zeroVazio: false }) : "80,00");
       setFormDepositPaid(false);
       setPatientMode("existing");
       void loadPatientsForPicker();
@@ -643,8 +644,8 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
     const svc = services.find((s) => s.id === serviceId);
     if (svc) {
       setFormDuration(svc.durationMin);
-      setFormPriceReais(String(Math.round(svc.priceCents / 100)));
-      setFormDepositReais(String(Math.round(svc.depositCents / 100)));
+      setFormPriceReais(dinheiroDeCentavos(svc.priceCents, { zeroVazio: false }));
+      setFormDepositReais(dinheiroDeCentavos(svc.depositCents, { zeroVazio: false }));
       setFormTitle(svc.name);
     }
   };
@@ -667,7 +668,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
       }
       if (
         patientMode === "new" &&
-        (formPatientName.trim().length < 2 || formPatientPhone.replace(/\D/g, "").length < 10)
+        (formPatientName.trim().length < 2 || !telefoneValido(formPatientPhone))
       ) {
         setFormError("Informe nome completo e WhatsApp com DDD do paciente.");
         return;
@@ -696,14 +697,8 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
           payload.patientPhone = formPatientPhone.trim();
           if (formPatientEmail.trim()) payload.patientEmail = formPatientEmail.trim();
         }
-        payload.priceCents = Math.max(
-          0,
-          Math.round(Number(formPriceReais.replace(",", ".")) * 100) || 0,
-        );
-        payload.depositCents = Math.max(
-          0,
-          Math.round(Number(formDepositReais.replace(",", ".")) * 100) || 0,
-        );
+        payload.priceCents = centavosDe(formPriceReais);
+        payload.depositCents = centavosDe(formDepositReais);
         payload.depositPaid = formDepositPaid;
         payload.chiefComplaint = formComplaint.trim();
         payload.channel = "admin";
@@ -762,11 +757,12 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
   const filteredPatientsPicker = useMemo(() => {
     const q = patientSearch.trim().toLowerCase();
     if (!q) return patientsCache.slice(0, 12);
+    const qDigitos = q.replace(/\D/g, "");
     return patientsCache
       .filter(
         (p) =>
           p.name.toLowerCase().includes(q) ||
-          p.phone.toLowerCase().includes(q) ||
+          (qDigitos.length >= 3 && String(p.phone || "").replace(/\D/g, "").includes(qDigitos)) ||
           (p.email || "").toLowerCase().includes(q),
       )
       .slice(0, 12);
@@ -925,7 +921,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
             onClick={() => openCreateDrawer("create")}
           >
             <Plus size={16} strokeWidth={2.1} />
-            <span>Novo encaixe</span>
+            <span>Novo agendamento</span>
           </button>
           )}
           {consultorio && (
@@ -1377,7 +1373,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                   time: slotTime,
                                 })
                               }
-                              aria-label={`Novo encaixe com ${prof.name} às ${slotTime}`}
+                              aria-label={`Agendar com ${prof.name} às ${slotTime}`}
                             >
                               <span className="ag-slot-hint">
                                 <Plus size={13} />
@@ -1485,7 +1481,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                       onClick={() => openCreateDrawer("create", { date: selectedDate })}
                     >
                       <Plus size={16} />
-                      <span>Novo encaixe neste dia</span>
+                      <span>Agendar neste dia</span>
                     </button>
 )}
                   </div>
@@ -1692,7 +1688,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
           aria-modal="true"
           aria-label={
             drawerMode === "create"
-              ? "Novo encaixe ou agendamento"
+              ? "Novo agendamento"
               : drawerMode === "block"
                 ? "Bloqueio de horário"
                 : "Detalhes do horário"
@@ -1723,7 +1719,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                       : activeAppointment?.patient?.name || activeAppointment?.title
                     : drawerMode === "block"
                       ? "Bloquear horário"
-                      : "Novo encaixe / consulta"}
+                      : "Novo agendamento"}
                 </h2>
               </div>
               <button
@@ -1834,7 +1830,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                     >
                                       <span>
                                         <strong>{p.name}</strong>
-                                        <small className="mono">{p.phone}</small>
+                                        <small className="mono">{formataTelefone(p.phone)}</small>
                                       </span>
                                       {formPatientId === p.id && <Check size={15} />}
                                     </button>
@@ -1858,10 +1854,11 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                 />
                                 <input
                                   type="tel"
+                                  inputMode="tel"
                                   className="input mono"
-                                  placeholder="WhatsApp com DDD (ex: 11999990000)"
+                                  placeholder="WhatsApp com DDD: (11) 99999-9999"
                                   value={formPatientPhone}
-                                  onChange={(e) => setFormPatientPhone(e.target.value)}
+                                  onChange={(e) => setFormPatientPhone(mascaraTelefone(e.target.value))}
                                   required
                                 />
                                 <input
@@ -2041,12 +2038,11 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                               </label>
                               <input
                                 id="ag-price"
-                                type="number"
-                                min="0"
-                                step="1"
+                                inputMode="decimal"
+                                placeholder="0,00"
                                 className="input mono"
                                 value={formPriceReais}
-                                onChange={(e) => setFormPriceReais(e.target.value)}
+                                onChange={(e) => setFormPriceReais(mascaraDinheiro(e.target.value))}
                               />
                             </div>
                             <div className="ag-field">
@@ -2055,12 +2051,11 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                               </label>
                               <input
                                 id="ag-deposit"
-                                type="number"
-                                min="0"
-                                step="1"
+                                inputMode="decimal"
+                                placeholder="0,00"
                                 className="input mono"
                                 value={formDepositReais}
-                                onChange={(e) => setFormDepositReais(e.target.value)}
+                                onChange={(e) => setFormDepositReais(mascaraDinheiro(e.target.value))}
                               />
                             </div>
                           </div>
@@ -2130,7 +2125,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                             ? "Salvando..."
                             : drawerMode === "block"
                               ? "Salvar bloqueio"
-                              : "Confirmar encaixe"}
+                              : "Confirmar agendamento"}
                         </button>
                       </div>
                     </form>
@@ -2265,7 +2260,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                             </div>
                             <div>
                               <dt>WhatsApp</dt>
-                              <dd className="mono">{appt.patient?.phone || "—"}</dd>
+                              <dd className="mono">{formataTelefone(appt.patient?.phone) || "—"}</dd>
                             </div>
                             {!consultorio && (
                             <div>

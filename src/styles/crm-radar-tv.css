@@ -842,6 +842,21 @@
   width: min(760px, 100vw);
 }
 
+/* Cabeçalho da ficha na largura toda: a linha de baixo não termina no meio da gaveta. */
+.drawer-360 .drawer-head {
+  padding: 0;
+}
+.drawer-360 .p360-head-stack {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+/* Nada encolhe dentro da área com rolagem: sem isso o bloco "Valor em jogo" era cortado ao meio
+   quando a aba tinha conteúdo alto (Cadastro & Triagem). */
+.drawer-360 .drawer-body > * {
+  flex-shrink: 0;
+}
+
 .p360-head-stack {
   display: flex;
   flex-direction: column;
@@ -925,7 +940,9 @@
   gap: var(--sp-1);
   padding: var(--sp-2) var(--sp-6) 0;
   border-bottom: 1px solid var(--linha);
-  overflow-x: auto;
+  /* Todas as abas à vista: quebram linha em vez de esconder as últimas atrás de uma rolagem. */
+  flex-wrap: wrap;
+  row-gap: 0;
 }
 
 .p360-tab {

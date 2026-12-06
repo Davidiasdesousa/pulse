@@ -21,6 +21,7 @@ import {
   type PublicTriageResponse,
 } from "../lib/api";
 import { navigate } from "../lib/router";
+import { mascaraCpf } from "../lib/mascaras";
 
 interface TriagePageProps {
   token: string;
@@ -52,14 +53,6 @@ function normalizePalette(raw?: string): string {
   if (v === "verde" || v === "botanico") return "verde";
   if (v === "grafite" || v === "editorial") return "grafite";
   return "azul";
-}
-
-function formatCpfMask(raw: string): string {
-  const digits = raw.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
-  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
 }
 
 function describePain(level: number | null): string {
@@ -115,7 +108,7 @@ export const TriagePage: React.FC<TriagePageProps> = ({ token }) => {
       setConditions(Array.isArray(saved.conditions) ? saved.conditions : []);
       setPregnant(Boolean(saved.pregnant));
       setSmoker(Boolean(saved.smoker));
-      setCpf(res.patient.cpf ? formatCpfMask(res.patient.cpf) : "");
+      setCpf(res.patient.cpf ? mascaraCpf(res.patient.cpf) : "");
       setBirthDate(res.patient.birthDate || "");
       setSurgeries(saved.surgeries || "");
       setConsentLgpd(saved.consentLgpd === true);
@@ -588,7 +581,7 @@ export const TriagePage: React.FC<TriagePageProps> = ({ token }) => {
                   inputMode="numeric"
                   className="cl-pt-input mono"
                   value={cpf}
-                  onChange={(e) => setCpf(formatCpfMask(e.target.value))}
+                  onChange={(e) => setCpf(mascaraCpf(e.target.value))}
                   placeholder="000.000.000-00"
                 />
               </div>

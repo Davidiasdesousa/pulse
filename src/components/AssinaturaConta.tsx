@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { CreditCard, ExternalLink } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { apiBilling, precoPlano, type Assinatura } from "../lib/api-billing";
+import { mascaraCpfCnpj, soDigitos } from "../lib/mascaras";
 import "../styles/cobranca.css";
 
 const SITUACAO: Record<string, string> = {
@@ -53,7 +54,7 @@ export const AssinaturaConta: React.FC = () => {
     setEnviando(true);
     setAviso("");
     try {
-      const r = await apiBilling.contratar(escolhido, precisaDocumento ? documento : undefined);
+      const r = await apiBilling.contratar(escolhido, precisaDocumento ? soDigitos(documento) : undefined);
       setAviso(
         r.mode === "change"
           ? r.pending
@@ -107,7 +108,7 @@ export const AssinaturaConta: React.FC = () => {
           {precisaDocumento && (
             <label className="mc-documento">
               <span>CPF ou CNPJ de quem paga</span>
-              <input className="input" inputMode="numeric" autoComplete="off" value={documento} onChange={(e) => setDocumento(e.target.value)} placeholder="000.000.000-00" required />
+              <input className="input" inputMode="numeric" autoComplete="off" value={documento} onChange={(e) => setDocumento(mascaraCpfCnpj(e.target.value))} placeholder="CPF ou CNPJ" required />
             </label>
           )}
           <button type="submit" className="btn btn-primary" data-leitura disabled={enviando || !escolhido || (sub?.planId === escolhido)}>

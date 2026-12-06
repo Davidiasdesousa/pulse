@@ -18,10 +18,14 @@ const ehContaDemo = (user) => {
   return email === DEMO_EMAIL || email.endsWith("@demo.pulso.clinic");
 };
 
-export async function statusPrimeiroAcesso(db, req) {
+/**
+ * @param {{ reabrir?: boolean }} [opts] reabrir: a pessoa pediu o assistente de novo (menu
+ *   "Configuração inicial"); numa clínica de verdade ele abre mesmo já concluído.
+ */
+export async function statusPrimeiroAcesso(db, req, { reabrir = false } = {}) {
   const user = req.user;
   const clinic = req.clinic;
-  const nada = { mostrar: false, modo: null };
+  const nada = { mostrar: false, modo: null, pendente: false };
   if (!user || !clinic || ehContaDemo(user) || !hasAccess(req, "gestao")) return nada;
   // Gestão de verdade (não só "tem acesso a tudo"): dono ou admin.
   if (!req.clinicAccesses?.has("gestao")) return nada;
@@ -34,11 +38,16 @@ export async function statusPrimeiroAcesso(db, req) {
 
   let modo = null;
   if (soExemplo) modo = "criar";
-  else if (!row.exemplo && !row.onboarding_done_at) modo = "completar";
+  else if (!row.exemplo && (!row.onboarding_done_at || reabrir)) modo = "completar";
+  const meuProf = membro?.professional_id
+    ? await db.one("SELECT id, role, registry FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [membro.professional_id, clinic.id])
+    : null;
 
   return {
     mostrar: Boolean(modo),
     modo,
+    // Ainda não concluído: o menu mostra o atalho "Continuar configuração".
+    pendente: Boolean(soExemplo || (!row.exemplo && !row.onboarding_done_at)),
     usuario: { nome: user.name || "" },
     clinica: modo === "completar"
       ? {
@@ -56,8 +65,10 @@ export async function statusPrimeiroAcesso(db, req) {
       profissionais: await conta("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ? AND active = 1"),
       servicos: await conta("SELECT COUNT(*) AS n FROM services WHERE clinic_id = ? AND active = 1"),
       pix: Boolean(String(row.pix_key || "").trim()),
-      euAtendo: Boolean(membro?.professional_id),
+      euAtendo: Boolean(meuProf),
     },
+    // O cadastro de profissional da própria pessoa (passo "Quem atende"): volta preenchido.
+    meuProfissional: meuProf ? { id: meuProf.id, funcao: meuProf.role || "", registro: meuProf.registry || "" } : null,
   };
 }
 
@@ -78,7 +89,7 @@ export function createPrimeiroAcessoRouter(db) {
     return false;
   };
 
-  router.get("/", async (req, res) => res.json(await statusPrimeiroAcesso(db, req)));
+  router.get("/", async (req, res) => res.json(await statusPrimeiroAcesso(db, req, { reabrir: req.query.reabrir === "1" })));
 
   /**
    * "Eu também atendo": cria o cadastro de profissional com o nome da pessoa e liga ao login dela,

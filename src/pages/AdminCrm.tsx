@@ -4,11 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   MessageCircle,
-  Plus,
   RefreshCw,
   Search,
   UserPlus,
-  X,
 } from "lucide-react";
 import {
   api,
@@ -17,6 +15,7 @@ import {
   type AdminContextResponse,
 } from "../lib/api";
 import { PatientDrawer360 } from "../components/PatientDrawer360";
+import { NovoPacienteDrawer } from "../components/NovoPacienteDrawer";
 
 interface CrmStage {
   key: string;
@@ -63,14 +62,6 @@ export const AdminCrm: React.FC<{
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropStage, setDropStage] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
-  const [newForm, setNewForm] = useState({
-    name: "",
-    phone: "",
-    email: "",
-    stage: "lead_site",
-    estimatedValueReais: "450",
-    chiefComplaint: "",
-  });
 
   const loadPatients = useCallback(async () => {
     setLoading(true);
@@ -109,12 +100,14 @@ export const AdminCrm: React.FC<{
 
   const filteredPatients = useMemo(() => {
     const q = search.trim().toLowerCase();
+    // Telefone salvo só com dígitos: "(27) 9987" acha "5527998759669".
+    const qDigitos = q.replace(/\D/g, "");
     return (data?.patients || []).filter((p) => {
       if (sourceFilter && p.source !== sourceFilter) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        (p.phone || "").toLowerCase().includes(q) ||
+        (qDigitos.length >= 3 && (p.phone || "").replace(/\D/g, "").includes(qDigitos)) ||
         (p.chiefComplaint || "").toLowerCase().includes(q) ||
         (p.email || "").toLowerCase().includes(q)
       );
@@ -145,32 +138,6 @@ export const AdminCrm: React.FC<{
     }
   };
 
-  const handleCreatePatient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newForm.name.trim()) return;
-    await api.admin.createPatient({
-      name: newForm.name.trim(),
-      phone: newForm.phone.trim(),
-      email: newForm.email.trim(),
-      stage: newForm.stage,
-      estimatedValueCents: Math.round(
-        (parseFloat(newForm.estimatedValueReais.replace(",", ".")) || 0) * 100,
-      ),
-      chiefComplaint: newForm.chiefComplaint.trim(),
-    });
-    setNewOpen(false);
-    setNewForm({
-      name: "",
-      phone: "",
-      email: "",
-      stage: "lead_site",
-      estimatedValueReais: "450",
-      chiefComplaint: "",
-    });
-    await loadPatients();
-    onRefreshContext?.();
-  };
-
   return (
     <div className="crm-page">
       <div className="page-head">
@@ -185,7 +152,11 @@ export const AdminCrm: React.FC<{
           <button type="button" className="btn btn-secondary" onClick={loadPatients}>
             <RefreshCw size={15} /> Atualizar
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setNewOpen(true)}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setNewOpen(true)}
+          >
             <UserPlus size={15} /> Novo paciente
           </button>
         </div>
@@ -371,83 +342,15 @@ export const AdminCrm: React.FC<{
       )}
 
       {newOpen && (
-        <div
-          className="drawer-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setNewOpen(false);
+        <NovoPacienteDrawer
+          stages={stages}
+          onClose={() => setNewOpen(false)}
+          onCreated={async () => {
+            setNewOpen(false);
+            await loadPatients();
+            onRefreshContext?.();
           }}
-        >
-          <div className="drawer" role="dialog" aria-modal="true" aria-label="Novo paciente">
-            <div className="drawer-head">
-              <h2>Novo paciente no CRM</h2>
-              <button type="button" className="pulso-icon-btn" onClick={() => setNewOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <form className="drawer-body" onSubmit={handleCreatePatient} style={{ display: "grid", gap: 12 }}>
-              <div>
-                <label className="field-label">Nome completo *</label>
-                <input
-                  className="input"
-                  required
-                  value={newForm.name}
-                  onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">WhatsApp</label>
-                <input
-                  className="input mono"
-                  placeholder="5511999990000"
-                  value={newForm.phone}
-                  onChange={(e) => setNewForm({ ...newForm, phone: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">E-mail</label>
-                <input
-                  className="input"
-                  value={newForm.email}
-                  onChange={(e) => setNewForm({ ...newForm, email: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">Etapa inicial</label>
-                <select
-                  className="select"
-                  value={newForm.stage}
-                  onChange={(e) => setNewForm({ ...newForm, stage: e.target.value })}
-                >
-                  {stages.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="field-label">Valor potencial (R$)</label>
-                <input
-                  className="input mono"
-                  value={newForm.estimatedValueReais}
-                  onChange={(e) => setNewForm({ ...newForm, estimatedValueReais: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">Queixa / Interesse</label>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  value={newForm.chiefComplaint}
-                  onChange={(e) => setNewForm({ ...newForm, chiefComplaint: e.target.value })}
-                />
-              </div>
-              <button type="submit" className="btn btn-primary">
-                <Plus size={15} /> Salvar paciente
-              </button>
-            </form>
-          </div>
-        </div>
+        />
       )}
 
       <PatientDrawer360

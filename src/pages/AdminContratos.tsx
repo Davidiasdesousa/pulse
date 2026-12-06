@@ -33,7 +33,7 @@ import {
   type ContractKind,
   type ContractStatus,
 } from "../lib/api";
-import { reaisToCents } from "../lib/money";
+import { centavosDe, dinheiroDeCentavos, formataTelefone, mascaraCnpj, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
 import { openContract } from "../lib/contrato-a4";
 import "../styles/equipes.css";
 import "../styles/servicos.css";
@@ -82,7 +82,7 @@ const METHODS = [
 ];
 
 const hoje = () => new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
-const reais = (c: number) => (c / 100).toFixed(2).replace(".", ",");
+const reais = (c: number) => dinheiroDeCentavos(c, { zeroVazio: false });
 const thisMonth = () => hoje().slice(0, 7);
 
 interface ItemRow {
@@ -173,7 +173,7 @@ function formFrom(c: ContractDetail): Form {
     clientDoc: c.clientDoc,
     clientContact: c.clientContact,
     clientEmail: c.clientEmail,
-    clientPhone: c.clientPhone,
+    clientPhone: mascaraTelefone(c.clientPhone || ""),
     items: c.items.length ? c.items.map((i) => newRow(i)) : [newRow()],
     total: reais(c.totalCents),
     totalTouched: true,
@@ -189,7 +189,7 @@ function formFrom(c: ContractDetail): Form {
   };
 }
 
-const itemsSum = (rows: ItemRow[]) => rows.reduce((n, r) => n + reaisToCents(r.price) * Math.max(1, Number(r.qty) || 1), 0);
+const itemsSum = (rows: ItemRow[]) => rows.reduce((n, r) => n + centavosDe(r.price) * Math.max(1, Number(r.qty) || 1), 0);
 
 /** Busca de paciente por nome. */
 const PatientPicker: React.FC<{ name: string; onPick: (id: string, name: string) => void; locked?: boolean }> = ({ name, onPick, locked }) => {
@@ -236,7 +236,7 @@ const PatientPicker: React.FC<{ name: string; onPick: (id: string, name: string)
             <li key={r.id}>
               <button type="button" onClick={() => onPick(r.id, r.name)}>
                 <span>{r.name}</span>
-                <span className="mono">{r.phone}</span>
+                <span className="mono">{formataTelefone(r.phone)}</span>
               </button>
             </li>
           ))}
@@ -277,7 +277,7 @@ const ContractForm: React.FC<{
   }, [isPatient, f.patientId]);
 
   const sum = itemsSum(f.items);
-  const total = f.totalTouched ? reaisToCents(f.total) : sum;
+  const total = f.totalTouched ? centavosDe(f.total) : sum;
   const n = Math.max(1, Number(f.installments) || 1);
 
   function setRow(key: string, patch: Partial<ItemRow>) {
@@ -313,7 +313,7 @@ const ContractForm: React.FC<{
     setErr("");
     const items = f.items
       .filter((r) => r.serviceId || r.name.trim())
-      .map((r) => ({ serviceId: r.serviceId || null, name: r.name.trim(), qty: Math.max(1, Number(r.qty) || 1), unitCents: reaisToCents(r.price) }));
+      .map((r) => ({ serviceId: r.serviceId || null, name: r.name.trim(), qty: Math.max(1, Number(r.qty) || 1), unitCents: centavosDe(r.price) }));
     const body: Record<string, unknown> = {
       kind: f.kind,
       title: f.title.trim(),
@@ -340,7 +340,7 @@ const ContractForm: React.FC<{
         clientContact: f.clientContact,
         clientEmail: f.clientEmail,
         clientPhone: f.clientPhone,
-        monthlyCapCents: reaisToCents(f.monthlyCap),
+        monthlyCapCents: centavosDe(f.monthlyCap),
         billingDay: Number(f.billingDay) || 10,
       });
     }
@@ -400,7 +400,7 @@ const ContractForm: React.FC<{
           <div className="at-two">
             <div>
               <label className="field-label" htmlFor="ct-cdoc">CNPJ</label>
-              <input id="ct-cdoc" className="input mono" value={f.clientDoc} onChange={(e) => set("clientDoc", e.target.value)} maxLength={30} />
+              <input id="ct-cdoc" className="input mono" inputMode="numeric" placeholder="00.000.000/0000-00" value={f.clientDoc} onChange={(e) => set("clientDoc", mascaraCnpj(e.target.value))} maxLength={30} />
             </div>
             <div>
               <label className="field-label" htmlFor="ct-ccontact">Responsável</label>
@@ -414,7 +414,7 @@ const ContractForm: React.FC<{
             </div>
             <div>
               <label className="field-label" htmlFor="ct-cphone">Telefone</label>
-              <input id="ct-cphone" className="input" value={f.clientPhone} onChange={(e) => set("clientPhone", e.target.value)} maxLength={40} />
+              <input id="ct-cphone" className="input" inputMode="tel" placeholder="(11) 99999-9999" value={f.clientPhone} onChange={(e) => set("clientPhone", mascaraTelefone(e.target.value))} maxLength={40} />
             </div>
           </div>
         </>
@@ -464,7 +464,7 @@ const ContractForm: React.FC<{
               inputMode="decimal"
               placeholder="0,00"
               value={r.price}
-              onChange={(e) => setRow(r.key, { price: e.target.value })}
+              onChange={(e) => setRow(r.key, { price: mascaraDinheiro(e.target.value) })}
               aria-label="Valor"
               disabled={moneyLocked}
             />
@@ -497,7 +497,7 @@ const ContractForm: React.FC<{
                 className="input mono"
                 inputMode="decimal"
                 value={f.totalTouched ? f.total : reais(sum)}
-                onChange={(e) => setF((x) => ({ ...x, total: e.target.value, totalTouched: true }))}
+                onChange={(e) => setF((x) => ({ ...x, total: mascaraDinheiro(e.target.value), totalTouched: true }))}
                 disabled={moneyLocked}
               />
               {f.totalTouched && total !== sum && sum > 0 && !moneyLocked && (
@@ -536,7 +536,7 @@ const ContractForm: React.FC<{
         <div className="at-two">
           <div>
             <label className="field-label" htmlFor="ct-cap">Teto por mês (R$, opcional)</label>
-            <input id="ct-cap" className="input mono" inputMode="decimal" placeholder="Sem teto" value={f.monthlyCap} onChange={(e) => set("monthlyCap", e.target.value)} />
+            <input id="ct-cap" className="input mono" inputMode="decimal" placeholder="Sem teto" value={f.monthlyCap} onChange={(e) => set("monthlyCap", mascaraDinheiro(e.target.value))} />
           </div>
           <div>
             <label className="field-label" htmlFor="ct-bday">Dia do pagamento (mês seguinte)</label>

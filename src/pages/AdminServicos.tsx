@@ -5,6 +5,7 @@ import "../styles/equipes.css";
 import "../styles/whatsapp.css";
 import "../styles/servicos.css";
 import { SigtapPicker, formatSigtap } from "../components/SigtapPicker";
+import { centavosDe, dinheiroDeCentavos, mascaraDinheiro } from "../lib/mascaras";
 
 export { formatSigtap };
 
@@ -41,8 +42,8 @@ interface Form {
 
 const CATEGORIES = ["Consulta", "Retorno", "Exame", "Procedimento", "Terapia", "Vacina", "Outro"];
 
-const reais = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
-const toCents = (v: string) => Math.max(0, Math.round((parseFloat(String(v).replace(/\./g, "").replace(",", ".")) || 0) * 100));
+const reais = (cents: number) => dinheiroDeCentavos(cents, { zeroVazio: false });
+const toCents = (v: string) => Math.max(0, centavosDe(v));
 
 
 const empty = (): Form => ({
@@ -153,11 +154,11 @@ const ServicoModal: React.FC<{
           <div className="at-two">
             <div>
               <label className="field-label" htmlFor="sv-price">Preço particular (R$)</label>
-              <input id="sv-price" className="input mono" inputMode="decimal" placeholder="0,00" value={f.price} onChange={(e) => set("price", e.target.value)} />
+              <input id="sv-price" className="input mono" inputMode="decimal" placeholder="0,00" value={f.price} onChange={(e) => set("price", mascaraDinheiro(e.target.value))} />
             </div>
             <div>
               <label className="field-label" htmlFor="sv-dep">Sinal no agendamento (R$)</label>
-              <input id="sv-dep" className="input mono" inputMode="decimal" placeholder="0,00" value={f.deposit} onChange={(e) => set("deposit", e.target.value)} />
+              <input id="sv-dep" className="input mono" inputMode="decimal" placeholder="0,00" value={f.deposit} onChange={(e) => set("deposit", mascaraDinheiro(e.target.value))} />
             </div>
           </div>
 

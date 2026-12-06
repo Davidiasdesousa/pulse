@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Banknote, CheckCircle2, KeyRound, QrCode, Smartphone } from "lucide-react";
 import { api, ApiError } from "../lib/api";
+import { mascaraCnpj, mascaraCpf, mascaraTelefone } from "../lib/mascaras";
 import "../styles/pix-clinica.css";
 
 const TIPOS: Array<[string, string]> = [
@@ -10,6 +11,14 @@ const TIPOS: Array<[string, string]> = [
   ["telefone", "Celular"],
   ["aleatoria", "Chave aleatória"],
 ];
+
+/** Chave de CPF, CNPJ ou celular com a máscara do tipo (o servidor tira a pontuação ao montar o Pix). */
+function mascaraChave(tipo: string, v: string): string {
+  if (tipo === "cpf") return mascaraCpf(v);
+  if (tipo === "cnpj") return mascaraCnpj(v);
+  if (tipo === "telefone") return mascaraTelefone(v);
+  return v;
+}
 
 /**
  * Pix da clínica: onde fica a chave e como o Pix funciona de verdade.
@@ -28,9 +37,10 @@ export const PixDaClinica: React.FC<{ onSalvo?: () => void }> = ({ onSalvo }) =>
       .then((r) => {
         const c = (r as { clinic?: Record<string, unknown> }).clinic || {};
         setRegras({ sinal: c.depositRequired !== false, naClinica: c.payAtClinic !== false });
+        const pixKeyType = String(c.pixKeyType || "aleatoria");
         setF({
-          pixKey: String(c.pixKey || ""),
-          pixKeyType: String(c.pixKeyType || "aleatoria"),
+          pixKey: mascaraChave(pixKeyType, String(c.pixKey || "")),
+          pixKeyType,
           pixMerchantName: String(c.pixMerchantName || c.name || ""),
           pixMerchantCity: String(c.pixMerchantCity || c.city || ""),
         });
@@ -103,7 +113,7 @@ export const PixDaClinica: React.FC<{ onSalvo?: () => void }> = ({ onSalvo }) =>
         <form className="pxc-form" onSubmit={(e) => void salvar(e)}>
           <label>
             <span>Tipo de chave</span>
-            <select className="select" value={f.pixKeyType} onChange={(e) => setF({ ...f, pixKeyType: e.target.value })}>
+            <select className="select" value={f.pixKeyType} onChange={(e) => setF({ ...f, pixKeyType: e.target.value, pixKey: /^[\d\s().\/+-]*$/.test(f.pixKey) ? mascaraChave(e.target.value, f.pixKey) : f.pixKey })}>
               {TIPOS.map(([v, l]) => (
                 <option key={v} value={v}>
                   {l}
@@ -113,7 +123,14 @@ export const PixDaClinica: React.FC<{ onSalvo?: () => void }> = ({ onSalvo }) =>
           </label>
           <label>
             <span>Chave</span>
-            <input className="input" value={f.pixKey} onChange={(e) => setF({ ...f, pixKey: e.target.value })} placeholder="A chave da conta da clínica" maxLength={140} />
+            <input
+              className="input"
+              value={f.pixKey}
+              inputMode={f.pixKeyType === "telefone" ? "tel" : f.pixKeyType === "cpf" || f.pixKeyType === "cnpj" ? "numeric" : undefined}
+              onChange={(e) => setF({ ...f, pixKey: mascaraChave(f.pixKeyType, e.target.value) })}
+              placeholder={f.pixKeyType === "telefone" ? "(11) 99999-9999" : f.pixKeyType === "cpf" ? "000.000.000-00" : f.pixKeyType === "cnpj" ? "00.000.000/0000-00" : "A chave da conta da clínica"}
+              maxLength={140}
+            />
           </label>
           <label>
             <span>Nome de quem recebe</span>
