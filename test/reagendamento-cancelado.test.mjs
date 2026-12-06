@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-resched-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -44,7 +44,7 @@ before(async () => {
       fim = s.endsAt;
     }
   }
-  assert.ok(slots.length >= 3);
+  assert.ok(slots.length >= 4);
   ctx = { service, prof, slots };
 });
 
@@ -72,7 +72,7 @@ async function reservar(startsAt, i) {
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", CORRIDA_PG, async () => {
+test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", async () => {
   const token = await reservar(ctx.slots[0].startsAt, 1);
   const alvo = ctx.slots[1];
   const reag = postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: alvo.startsAt, professionalId: ctx.prof.id });
@@ -80,23 +80,36 @@ test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é re
   const canc = postar(`/api/public/confirm/${token}`, { action: "cancel", reason: "imprevisto" });
   const [rReag, rCanc] = await Promise.all([reag, canc]);
   assert.equal(rCanc.status, 200);
-  assert.equal(rReag.status, 409, "o reagendamento nao pode reviver a consulta cancelada");
-  assert.equal((await rReag.json()).code, "ALREADY_CANCELLED");
   const row = await db.one("SELECT status, starts_at, notes FROM appointments WHERE confirm_token = ?", [token]);
-  assert.equal(row.status, "cancelled");
-  assert.equal(row.starts_at, ctx.slots[0].startsAt);
+  // O cancelamento sempre vale e nunca e desfeito, quem quer que chegue antes na tx.
+  assert.equal(row.status, "cancelled", "o reagendamento nao pode reviver a consulta cancelada");
   assert.ok(row.notes.includes("Cancelado pelo paciente"));
-  assert.ok(!row.notes.includes("Reagendado"));
+  // A ordem de disparo nao garante a ordem de chegada na tx (I/O de rede): vale qualquer um dos
+  // dois desfechos consistentes, conforme quem pegou a trava da consulta primeiro.
+  if (rReag.status === 409) {
+    // Cancelamento antes: o reagendamento e recusado e a consulta fica onde estava.
+    assert.equal((await rReag.json()).code, "ALREADY_CANCELLED");
+    assert.equal(row.starts_at, ctx.slots[0].startsAt);
+    assert.ok(!row.notes.includes("Reagendado"));
+  } else {
+    // Reagendamento antes: valeu, e o cancelamento veio depois (o horario novo fica livre).
+    assert.equal(rReag.status, 200);
+    assert.equal(row.starts_at, alvo.startsAt);
+    assert.ok(row.notes.includes("Reagendado"));
+    assert.ok(row.notes.indexOf("Reagendado") < row.notes.indexOf("Cancelado pelo paciente"));
+  }
 });
 
-test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", CORRIDA_PG, async () => {
+// Sem corrida (chamadas em sequência). Horário próprio (slots[3]): o slots[1] é disputado pelo
+// teste anterior e pode ter ficado ocupado pelo reagendamento que venceu.
+test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", async () => {
   const token = await reservar(ctx.slots[2].startsAt, 2);
   assert.equal((await postar(`/api/public/confirm/${token}`, { action: "cancel" })).status, 200);
-  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[1].startsAt, professionalId: ctx.prof.id });
+  const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[3].startsAt, professionalId: ctx.prof.id });
   assert.equal(res.status, 409);
   const n = await db.one(
     "SELECT COUNT(*) AS n FROM appointments WHERE professional_id = ? AND starts_at = ? AND status NOT IN ('cancelled','no_show')",
-    [ctx.prof.id, ctx.slots[1].startsAt],
+    [ctx.prof.id, ctx.slots[3].startsAt],
   );
   assert.equal(n.n, 0);
 });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
+import { forNoKeyUpdate } from "./data/locks.mjs";
 
 /*
  * Fotos públicas da clínica: logo, capa do site, galeria e foto dos profissionais,
@@ -115,7 +116,8 @@ export function createMidiaRouter(db, { midiaDir }) {
     if (!hasAccess(req)) return negar(res);
     // Leitura da clinica, limite da galeria e gravacao juntos (D20). A foto antiga so sai do disco depois do commit.
     const out = await db.tx(async (tx) => {
-      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      // Linha da clinica travada (D20); NO KEY: nao barra INSERT de quem referencia a clinica.
+      const clinic = await tx.one(`SELECT * FROM clinics WHERE id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id]);
       let prof = null;
       if (alvo === "profissional") {
         prof = await tx.one("SELECT id, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [String(req.body?.professionalId || ""), req.clinic.id]);
@@ -157,7 +159,8 @@ export function createMidiaRouter(db, { midiaDir }) {
     const alvo = String(req.body?.alvo || "");
     // Leitura da galeria e gravacao juntas: remocoes simultaneas nao perdem uma a outra (D20). O arquivo sai depois do commit.
     const out = await db.tx(async (tx) => {
-      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      // Linha da clinica travada (D20); NO KEY: nao barra INSERT de quem referencia a clinica.
+      const clinic = await tx.one(`SELECT * FROM clinics WHERE id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id]);
       if (alvo === "logo") {
         await tx.run("UPDATE clinics SET logo_url = '' WHERE id = ?", [clinic.id]);
         return { status: 200, antiga: clinic.logo_url };

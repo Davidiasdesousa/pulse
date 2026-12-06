@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-gestao-race-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -85,7 +85,7 @@ test("gestão: Pix de parcela não regrava a parcela recebida em paralelo (409 N
   assert.equal(row.pix_payload ?? "", "");
 });
 
-test("gestão: dois Pix paralelos da mesma parcela devolvem o QR do txid gravado", CORRIDA_PG, async () => {
+test("gestão: dois Pix paralelos da mesma parcela devolvem o QR do txid gravado", async () => {
   const now = new Date().toISOString();
   await bruto.run(
     `INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)

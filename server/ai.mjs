@@ -10,6 +10,7 @@
  */
 import crypto from "node:crypto";
 import { ordemMensagem } from "./db.mjs";
+import { forUpdate } from "./data/locks.mjs";
 import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
@@ -222,7 +223,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     const modelo = String(model || "").trim().slice(0, 120);
     if (id) {
       await db.tx(async (tx) => {
-        const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [id, clinicId]);
+        const cur = await tx.one(`SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [id, clinicId]);
         if (!cur) throw fail(404, "Agente não encontrado.", "NOT_FOUND");
         await tx.run("UPDATE wa_ai_agents SET name = ?, instructions = ?, department_id = ?, active = ?, model = ? WHERE id = ?", [cleanName, text, dep, on, modelo, id]);
         // Desligado ou mudou de setor: as conversas dele voltam para a fila do setor.
@@ -246,7 +247,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
 
   async function deleteAgent(clinicId, agentId) {
     await db.tx(async (tx) => {
-      const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [agentId, clinicId]);
+      const cur = await tx.one(`SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [agentId, clinicId]);
       if (!cur) throw Object.assign(new Error("Agente não encontrado."), { status: 404, code: "NOT_FOUND" });
       await tx.run("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?", [clinicId, agentId]);
       await tx.run("DELETE FROM wa_ai_agents WHERE id = ?", [agentId]);
@@ -259,6 +260,12 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   // ---------------------------------------------------------------------------
   // Configuracao
   // ---------------------------------------------------------------------------
+
+  /** Dentro de uma tx: garante a linha de clinic_ai e a trava (D20) antes de ler-mesclar-gravar. */
+  async function travarRow(tx, clinicId) {
+    await getRow(clinicId);
+    await tx.one(`SELECT clinic_id FROM clinic_ai WHERE clinic_id = ?${forUpdate(tx)}`, [clinicId]);
+  }
 
   async function getRow(clinicId) {
     let row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
@@ -358,8 +365,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   async function salvarSettings(clinicId, input = {}) {
     // Le-mescla-grava na mesma tx: gravacoes simultaneas nao perdem campos umas das outras.
     return await db.tx(async (tx) => {
+      await travarRow(tx, clinicId);
       const next = calcSettings(await lerSettings(clinicId), input);
-      await getRow(clinicId);
       await tx.run("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?", [
         JSON.stringify(next),
         new Date().toISOString(),
@@ -437,8 +444,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
 
   async function salvarProviderConfig(clinicId, input = {}) {
     return await db.tx(async (tx) => {
+      await travarRow(tx, clinicId);
       const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
-      await getRow(clinicId);
       await tx.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
         encryptJson(next),
         new Date().toISOString(),

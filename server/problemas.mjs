@@ -6,6 +6,7 @@
 import express from "express";
 import { makeId } from "./db.mjs";
 import { audit } from "./security.mjs";
+import { forUpdate, lockResource } from "./data/locks.mjs";
 
 export function ensureProblemSchema(raw) {
   raw.exec(`
@@ -58,6 +59,8 @@ export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, c
   if (!code) return;
   // Le o ultimo problema e grava a partir dele: atomico (D20). Chamado de dentro de outra db.tx, vira um savepoint.
   await db.tx(async (tx) => {
+    // Postgres (D20): a lista de problemas do paciente e lida e gravada um de cada vez.
+    await lockResource(tx, "problemas-paciente", `${clinicId}:${patientId}`);
     const row = await tx.one("SELECT * FROM patient_problems WHERE clinic_id = ? AND patient_id = ? AND cid_code = ? ORDER BY opened_at DESC LIMIT 1", [clinicId, patientId, code]);
     if (!row) {
       await tx.run(
@@ -81,6 +84,8 @@ export async function touchProblemFromNote(db, { clinicId, patientId, cidCode, c
 async function backfill(db, clinicId, patientId) {
   // Le o que ja existe e insere o que falta: junto, para dois GET simultaneos nao duplicarem (D20).
   await db.tx(async (tx) => {
+    // Mesma trava do touchProblemFromNote (D20, Postgres).
+    await lockResource(tx, "problemas-paciente", `${clinicId}:${patientId}`);
     const notes = await tx.all(
       `SELECT n.cid_code, n.cid_label, n.created_at, COALESCE(pr.name, n.author_name, '') AS who
        FROM clinical_notes n LEFT JOIN professionals pr ON pr.id = n.professional_id
@@ -140,7 +145,7 @@ export function createProblemasRouter(db) {
     const by = await whoIs(req);
     // Le o historico e grava a partir dele: atomico, senao duas anotacoes simultaneas perdem uma (D20).
     const out = await db.tx(async (tx) => {
-      const row = await tx.one("SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?", [req.params.problemId, req.clinic.id, req.params.id]);
+      const row = await tx.one(`SELECT * FROM patient_problems WHERE id = ? AND clinic_id = ? AND patient_id = ?${forUpdate(tx)}`, [req.params.problemId, req.clinic.id, req.params.id]);
       if (!row) return { status: 404, body: { error: "Problema não encontrado.", code: "NOT_FOUND" } };
       if (status !== undefined && status !== "resolvido" && status !== "pendente") return { status: 400, body: { error: "Situação inválida.", code: "INVALID_STATUS" } };
       if (status === undefined && !note) return { status: 400, body: { error: "Nada para registrar.", code: "EMPTY" } };

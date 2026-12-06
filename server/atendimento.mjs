@@ -14,6 +14,7 @@ import { parseAccesses } from "./auth.mjs";
 import crypto from "node:crypto";
 import { hashPassword } from "./db.mjs";
 import { addClinicMember } from "./auth.mjs";
+import { forUpdate, lockResource } from "./data/locks.mjs";
 
 export const TEAM_DEFAULTS = {
   autoAssign: "off", // off | balanced
@@ -107,6 +108,8 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
   async function saveSettings(clinicId, input = {}) {
     // Le-mescla-grava na mesma tx: dois salvamentos simultaneos nao perdem campos um do outro.
     return await db.tx(async (tx) => {
+      // A linha pode nem existir ainda (upsert): trava pela clinica (D20, Postgres).
+      await lockResource(tx, "wa-equipe-config", clinicId);
       const base = await getSettings(clinicId, tx);
       const next = {
         autoAssign: input.autoAssign === "balanced" ? "balanced" : input.autoAssign === "off" ? "off" : base.autoAssign,
@@ -211,7 +214,9 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     if (!MEMBER_ROLES.has(role) || role === "owner") throw fail(400, "Papel inválido.", "INVALID_ROLE");
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw fail(400, "E-mail inválido.", "INVALID_EMAIL");
     return await db.tx(async (tx) => {
-      let user = await tx.one("SELECT id, name FROM users WHERE email = ?", [cleanEmail]);
+      // Mesma trava do cadastro de funcionario (fila.mjs): o e-mail, depois a conta (D20).
+      await lockResource(tx, "usuario-email", cleanEmail);
+      let user = await tx.one(`SELECT id, name FROM users WHERE email = ?${forUpdate(tx)}`, [cleanEmail]);
       if (!user) {
         if (!cleanName) throw fail(400, "Informe o nome.", "INVALID_NAME");
         if (String(password || "").length < 10) {
@@ -261,11 +266,13 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     let depId = id;
     await db.tx(async (tx) => {
       if (depId) {
-        const cur = await tx.one("SELECT id, color FROM wa_departments WHERE id = ? AND clinic_id = ?", [depId, clinicId]);
+        const cur = await tx.one(`SELECT id, color FROM wa_departments WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [depId, clinicId]);
         if (!cur) throw fail(404, "Setor não encontrado.", "NOT_FOUND");
         await tx.run("UPDATE wa_departments SET name = ?, color = ? WHERE id = ?", [cleanName, validColor || cur.color, depId]);
       } else {
         depId = newId("dep");
+        // Cor e ordem do setor novo dependem dos que ja existem: trava pela clinica (D20).
+        await lockResource(tx, "wa-setor-ordem", clinicId);
         const count = (await tx.one("SELECT COUNT(*) AS n FROM wa_departments WHERE clinic_id = ?", [clinicId])).n;
         const color = validColor || DEPARTMENT_COLORS[count % DEPARTMENT_COLORS.length];
         const order = (await tx.one("SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM wa_departments WHERE clinic_id = ?", [clinicId])).n;
@@ -292,7 +299,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
 
   async function deleteDepartment(clinicId, depId) {
     await db.tx(async (tx) => {
-      const cur = await tx.one("SELECT id FROM wa_departments WHERE id = ? AND clinic_id = ?", [depId, clinicId]);
+      const cur = await tx.one(`SELECT id FROM wa_departments WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [depId, clinicId]);
       if (!cur) throw fail(404, "Setor não encontrado.", "NOT_FOUND");
       await tx.run("UPDATE wa_contacts SET department_id = NULL WHERE clinic_id = ? AND department_id = ?", [clinicId, depId]);
       await tx.run("DELETE FROM wa_departments WHERE id = ?", [depId]);
@@ -381,7 +388,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
     // Leitura da conversa + decisao + gravacao + evento na mesma tx (D20): duas atribuicoes
     // simultaneas (ex.: dois "Assumir") nao se misturam. As consultas da IA entram na tx pelo contexto.
     return await db.tx(async (tx) => {
-      const c = await tx.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
+      const c = await tx.one(`SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [contactId, clinicId]);
       if (!c) throw fail(404, "Conversa não encontrada.", "NOT_FOUND");
       // Transferir para um agente de IA (como se fosse um atendente).
       if (agentId) {
@@ -463,7 +470,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
 
   async function reopen(clinicId, contactId, { by = null, reason = "" } = {}, q = db) {
     return await q.tx(async (tx) => {
-      const c = await tx.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [contactId, clinicId]);
+      const c = await tx.one(`SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [contactId, clinicId]);
       if (!c) throw fail(404, "Conversa não encontrada.", "NOT_FOUND");
       if (c.conv_status !== "resolved") return c;
       const keep = (await getSettings(clinicId, tx)).reopenKeepsAttendant;
@@ -481,7 +488,9 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
   // ---------------------------------------------------------------------------
 
   async function onInbound({ clinicId, contactId }) {
-    const c = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
+    // Roda dentro da tx do gancho (abaixo): a linha da conversa fica travada ate o fim (D20),
+    // entao mensagens seguidas decidem uma de cada vez.
+    const c = await db.one(`SELECT * FROM wa_contacts WHERE id = ?${forUpdate(db)}`, [contactId]);
     if (!c) return;
     if (c.conv_status === "resolved") await reopen(clinicId, contactId, { reason: "Paciente voltou a escrever: conversa reaberta" });
     const cur = await db.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
@@ -500,7 +509,7 @@ export function createAtendimentoService(db, wa, { ai = null } = {}) {
   /** Atendente respondeu pelo Pulso: se estava na fila, a conversa fica com ele. */
   async function onHumanReply({ clinicId, contactId, userId }) {
     await db.tx(async (tx) => {
-      const c = await tx.one("SELECT * FROM wa_contacts WHERE id = ?", [contactId]);
+      const c = await tx.one(`SELECT * FROM wa_contacts WHERE id = ?${forUpdate(tx)}`, [contactId]);
       if (!c) return;
       if (c.conv_status === "resolved") {
         await tx.run("UPDATE wa_contacts SET conv_status = 'open', resolved_at = NULL WHERE id = ?", [contactId]);

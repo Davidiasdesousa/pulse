@@ -6,6 +6,7 @@
  * uma vez por dia (os atendimentos do dia demo têm id apt_demo_*).
  */
 import { makeId } from "./db.mjs";
+import { lockResource } from "./data/locks.mjs";
 import { getSaoPauloTodayDateStr, toSaoPauloIso } from "./routes-public.mjs";
 
 const DEMO_CLINIC_ID = "cli_helena";
@@ -45,7 +46,11 @@ const DEMO_PROBLEMS = [
 ];
 
 async function ensureDemoProblems(db, now) {
-  await db.tx((tx) => inserirDemoProblems(tx, now));
+  await db.tx(async (tx) => {
+    // Postgres (D20): duas chamadas simultaneas (logins da demo) montam uma vez so.
+    await lockResource(tx, "demo-dia", DEMO_CLINIC_ID);
+    return inserirDemoProblems(tx, now);
+  });
 }
 
 async function inserirDemoProblems(db, now) {
@@ -77,7 +82,10 @@ export async function ensureDemoDay(db, now = new Date()) {
     /* extra da demo */
   }
   // Checagem de "ja montado hoje" e insercoes na mesma transacao (D20): chamadas simultaneas nao duplicam o dia.
-  return db.tx((tx) => montarDiaDemo(tx, now));
+  return db.tx(async (tx) => {
+    await lockResource(tx, "demo-dia", DEMO_CLINIC_ID);
+    return montarDiaDemo(tx, now);
+  });
 }
 
 async function montarDiaDemo(db, now) {

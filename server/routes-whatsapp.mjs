@@ -487,8 +487,8 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     const rows = await db.all(
       `
         SELECT * FROM (
-          SELECT * FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 500
-        ) ORDER BY created_at ASC
+          SELECT *, ${ordemMensagem(db)} AS ordem_msg FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 500
+        ) ORDER BY created_at ASC, ordem_msg ASC
       `,
       [contact.id, req.clinic.id],
     );

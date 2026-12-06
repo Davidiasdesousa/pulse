@@ -43,8 +43,25 @@ export async function lockResources(tx, pares) {
 /**
  * Sufixo para "SELECT ... FOR UPDATE" portátil: ' FOR UPDATE' no Postgres,
  * '' no SQLite (que não tem a cláusula e já serializa a tx).
+ * Com `alias` vira ' FOR UPDATE OF <alias>': trava só a tabela principal de um SELECT com
+ * LEFT JOIN (o Postgres recusa FOR UPDATE no lado anulável de um outer join).
+ * Só faz efeito dentro de db.tx() (fora dela a trava some no fim do comando).
  * @param {import('./db.mjs').Db} db
+ * @param {string} [alias]
  */
-export function forUpdate(db) {
-  return db.dialect === "postgres" ? " FOR UPDATE" : "";
+export function forUpdate(db, alias) {
+  if (db.dialect !== "postgres") return "";
+  return alias ? ` FOR UPDATE OF ${alias}` : " FOR UPDATE";
+}
+
+/**
+ * Como forUpdate, mas ' FOR NO KEY UPDATE': serializa quem relê e grava a linha sem barrar
+ * INSERT de linhas filhas (a FK pega FOR KEY SHARE no pai). Use em linhas "pai" muito
+ * referenciadas (ex.: clinics), quando a tx não apaga a linha nem muda a chave.
+ * @param {import('./db.mjs').Db} db
+ * @param {string} [alias]
+ */
+export function forNoKeyUpdate(db, alias) {
+  if (db.dialect !== "postgres") return "";
+  return alias ? ` FOR NO KEY UPDATE OF ${alias}` : " FOR NO KEY UPDATE";
 }
