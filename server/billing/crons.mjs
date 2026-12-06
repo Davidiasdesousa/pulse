@@ -15,7 +15,7 @@ import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { makeId } from "../db.mjs";
 import { enviarAvisoCobranca } from "./avisos.mjs";
 import { dataSp } from "./checkout.mjs";
-import { carenciaDias, dataDoEvento, processarEvento } from "./estado.mjs";
+import { EVENTOS_PAGO, carenciaDias, dataDoEvento, lerAtrasos, processarEvento } from "./estado.mjs";
 
 export const FILA_COBRANCA = "billing.daily";
 export const CRON_COBRANCA = "0 8 * * *";
@@ -167,11 +167,15 @@ export async function reconciliar(db, { agora = new Date(), asaas = null, log = 
       log?.error?.(`[cobranca] reconciliacao da conta ${s.account_id} falhou: ${/** @type {any} */ (e)?.code || e}`);
       continue;
     }
+    // Revisao M7b (I2): o status listado e a verdade de agora. A data do pagamento so tem o dia
+    // (00:00), mais antiga que o OVERDUE do mesmo dia; o pagamento de uma cobranca que a conta
+    // tem em atraso entra com a data de agora.
+    const emAtraso = new Set(lerAtrasos((await db.one("SELECT overdue_payment_ids FROM accounts WHERE id = ?", [s.account_id]))?.overdue_payment_ids));
     const evs = [];
     for (const p of cobrancas) {
       const tipo = EVENTO_POR_STATUS[String(p?.status || "")];
       if (!tipo || !p?.id) continue;
-      const eventAt = dataDaCobranca(p, tipo);
+      const eventAt = EVENTOS_PAGO.has(tipo) && emAtraso.has(String(p.id)) ? agora.toISOString() : dataDaCobranca(p, tipo);
       if (!eventAt) continue;
       evs.push({
         eventId: `reconc:${String(p.id).slice(0, 120)}:${p.status}`,
@@ -189,7 +193,8 @@ export async function reconciliar(db, { agora = new Date(), asaas = null, log = 
     evs.sort((a, b) => (a.eventAt < b.eventAt ? -1 : a.eventAt > b.eventAt ? 1 : 0));
     for (const ev of evs) {
       try {
-        const r = await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload: { reconciliacao: true, status: ev.tipo }, provider: "asaas" });
+        // Descartado so pela ordem: o id sintetico nao e queimado (a proxima reconciliacao tenta de novo).
+        const r = await processarEvento(db, ev, { agora, carencia: carenciaDias(env), payload: { reconciliacao: true, status: ev.tipo }, provider: "asaas", descartarForaDeOrdem: true });
         if (!r.duplicado && r.aplicado) eventos += 1;
       } catch (e) {
         erros += 1;

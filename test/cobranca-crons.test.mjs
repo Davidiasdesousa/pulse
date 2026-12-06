@@ -142,6 +142,37 @@ test("reconciliacao: pagamento perdido pelo webhook ativa; atraso perdido abre c
   assert.deepEqual(await reconciliar(A.db, { agora: AGORA, asaas: null }), { contas: 0, eventos: 0, erros: 0 });
 });
 
+test("I2: pagamento do mesmo dia do OVERDUE (data so com o dia) reativa pela reconciliacao; evento descartado so pela ordem nao queima o id", async () => {
+  // OVERDUE pelo webhook ao meio-dia de 05/12; o pagamento da mesma cobranca no dia 05/12 so foi visto
+  // pela reconciliacao (paymentDate "2026-12-05" = 00:00, mais antigo que o OVERDUE).
+  const id = await conta("status = 'overdue', grace_until = ?, billing_state_at = '2026-12-05T15:00:00.000Z', overdue_payment_ids = '[\"pay_i2\"]'", [em(6)]);
+  const legado = await conta("status = 'overdue', grace_until = ?, billing_state_at = '2026-12-05T15:00:00.000Z'", [em(6)]);
+  const agora = new Date().toISOString();
+  for (const [acc, sub] of [[id, "sub_i2"], [legado, "sub_i2b"]]) {
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES (?, ?, 'essencial', 'overdue', ?, ?, ?)",
+      [`s_${sub}`, acc, sub, agora, agora],
+    );
+  }
+  const asaas = {
+    async listPayments({ subscription }) {
+      if (subscription === "sub_i2") return { data: [{ id: "pay_i2", status: "RECEIVED", paymentDate: "2026-12-05", dueDate: "2026-12-04" }], hasMore: false };
+      if (subscription === "sub_i2b") return { data: [{ id: "pay_i2b", status: "RECEIVED", paymentDate: "2026-12-05", dueDate: "2026-12-04" }], hasMore: false };
+      return { data: [], hasMore: false };
+    },
+  };
+  await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  const c = await A.db.one("SELECT status, overdue_payment_ids FROM accounts WHERE id = ?", [id]);
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
+  // Conta sem a lista (anterior a revisao): o pagamento mais antigo que o ultimo evento e
+  // descartado pela ordem, mas o id sintetico nao fica gravado (tenta de novo amanha).
+  assert.equal(await status(legado), "overdue");
+  assert.equal((await A.db.one("SELECT COUNT(*) AS n FROM billing_events WHERE event_id = 'reconc:pay_i2b:RECEIVED'")).n, 0);
+  await A.db.run("UPDATE accounts SET billing_state_at = NULL WHERE id = ?", [legado]);
+  await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  assert.equal(await status(legado), "active", "na proxima rodada o mesmo evento ainda vale");
+});
+
 test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma vez; antes disso nada", async () => {
   const velha = await conta("status = 'cancelled', cancelled_at = ?", [em(-91)]);
   const nova = await conta("status = 'cancelled', cancelled_at = ?", [em(-10)]);
