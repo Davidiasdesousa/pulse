@@ -999,6 +999,15 @@ export function createPublicRouter(db) {
   });
 
   // Portal de confirmacao self-service (POST: confirm | reschedule | cancel | declare_pix)
+  // Revisao M11 (publico menor 4): o paciente so remarca ou cancela pelo link enquanto a consulta
+  // esta marcada ou confirmada. Na recepcao (espera, chamada, em atendimento) ou encerrada
+  // (atendida, falta), quem mexe e a clinica.
+  const STATUS_MEXIVEL_PELO_PACIENTE = new Set(["scheduled", "confirmed"]);
+  const CONSULTA_ENCERRADA = Object.freeze({
+    error: "Esta consulta ja foi atendida ou esta em andamento na clinica. Fale com a clinica para mudar.",
+    code: "INVALID_STATE",
+  });
+
   router.post("/confirm/:token", limite.escrita, async (req, res) => {
     const row = await loadAppointmentByToken(db, req.params.token, "confirm_token", req);
     if (!row) {
@@ -1022,9 +1031,8 @@ export function createPublicRouter(db) {
       const nextStatus = await db.tx(async (tx) => {
         const atual = await tx.one(`SELECT status FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
         if (atual?.status === "cancelled") return null;
-        const proximo = ["completed", "called", "waiting"].includes(atual?.status)
-          ? atual.status
-          : "confirmed";
+        // Confirmar so muda consulta marcada; na recepcao ou encerrada fica como esta.
+        const proximo = atual && !STATUS_MEXIVEL_PELO_PACIENTE.has(atual.status) ? atual.status : "confirmed";
         await tx.run(`
           UPDATE appointments
           SET status = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
@@ -1106,6 +1114,7 @@ export function createPublicRouter(db) {
         if (!atual || atual.status === "cancelled") {
           return { ok: false, cancelled: true };
         }
+        if (!STATUS_MEXIVEL_PELO_PACIENTE.has(atual.status)) return { ok: false, encerrada: true };
         const c = await isProfessionalSlotFree(tx, clinic, prof, newStartsAt, row.duration_min, {
           excludeAppointmentId: row.id,
         });
@@ -1127,6 +1136,7 @@ ${noteLine}` : noteLine;
           code: "ALREADY_CANCELLED",
         });
       }
+      if (check.encerrada) return res.status(409).json(CONSULTA_ENCERRADA);
       if (!check.ok) {
         return res.status(409).json({ error: check.reason, code: "SLOT_CONFLICT" });
       }
@@ -1153,16 +1163,29 @@ ${noteLine}` : noteLine;
       const reason = String(req.body?.reason || "").trim();
       const noteLine = `[${nowIso.slice(0, 16)}] Cancelado pelo paciente${reason ? `: ${reason}` : "."}`;
 
-      // Notas relidas dentro da transacao (nao sobrescreve anotacao feita em paralelo).
-      await db.tx(async (tx) => {
+      // Notas relidas dentro da transacao (nao sobrescreve anotacao feita em paralelo). Revisao
+      // M11 (publico menor 4): o status tambem, com a linha ja travada; o link antigo nao cancela
+      // consulta ja cancelada, atendida, com falta ou em andamento na recepcao.
+      const recusa = await db.tx(async (tx) => {
         const atual = await tx.one(`SELECT notes FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [row.id]);
+        const st = (await tx.one("SELECT status FROM appointments WHERE id = ?", [row.id]))?.status;
+        if (st === "cancelled") return "cancelada";
+        if (!STATUS_MEXIVEL_PELO_PACIENTE.has(st)) return "encerrada";
         const nextNotes = atual?.notes ? `${atual.notes}\n${noteLine}` : noteLine;
         await tx.run(`
           UPDATE appointments
           SET status = 'cancelled', notes = ?, updated_at = ?
           WHERE id = ?
         `, [nextNotes, nowIso, row.id]);
+        return null;
       });
+      if (recusa === "cancelada") {
+        return res.status(409).json({
+          error: "Esta consulta ja foi cancelada. Agende um novo horario.",
+          code: "ALREADY_CANCELLED",
+        });
+      }
+      if (recusa) return res.status(409).json(CONSULTA_ENCERRADA);
 
       void dispatchWebhookEvent(db, row.clinic_id, "appointment.cancelled", {
         appointment_id: row.id,

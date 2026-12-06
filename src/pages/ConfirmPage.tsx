@@ -321,6 +321,12 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
           tone: "warn",
           text: "Esta consulta foi cancelada e não pode mais ser reagendada. Fale com a clínica se quiser marcar de novo.",
         });
+      } else if (err instanceof ApiError && err.status === 409 && err.code === "INVALID_STATE") {
+        // A consulta ja esta na recepcao ou foi encerrada: so a clinica muda.
+        setReschedOpen(false);
+        setSelectedSlot(null);
+        await loadAppointment();
+        setFeedback({ tone: "warn", text: err.message });
       } else if (err instanceof ApiError && err.status === 409) {
         setFeedback({
           tone: "warn",

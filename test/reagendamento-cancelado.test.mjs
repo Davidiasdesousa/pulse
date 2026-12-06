@@ -9,6 +9,7 @@ import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-resched-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
+process.env.PULSO_PUBLICO_ESCRITAS_POR_MIN = "100000";
 
 let server;
 let db;
@@ -145,4 +146,28 @@ test("reagendar depois do cancelamento também é recusado e o horário novo fic
     [ctx.prof.id, ctx.slots[3].startsAt],
   );
   assert.equal(n.n, 0);
+});
+
+// Revisao M11 (publico menor 4): o link antigo do paciente nao cancela nem remarca consulta que ja
+// andou na recepcao ou terminou (atendida, faltou, chamada, na espera, em atendimento), nem cancela
+// de novo a cancelada. A consulta fica como esta.
+test("link do paciente: consulta encerrada ou em atendimento nao e cancelada nem remarcada (409)", async () => {
+  const token = await reservar(ctx.slots.at(-1).startsAt, 9);
+  const id = await idDoToken(token);
+  for (const status of ["completed", "no_show", "called", "waiting", "in_progress"]) {
+    await db.run("UPDATE appointments SET status = ? WHERE id = ?", [status, id]);
+    const canc = await postar(`/api/public/confirm/${token}`, { action: "cancel" });
+    assert.equal(canc.status, 409, status);
+    assert.equal((await canc.json()).code, "INVALID_STATE");
+    const reag = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots.at(-2).startsAt, professionalId: ctx.prof.id });
+    assert.equal(reag.status, 409, status);
+    const conf = await postar(`/api/public/confirm/${token}`, { action: "confirm" });
+    assert.equal((await conf.json()).status, status, "confirmar nao tira a consulta da recepcao nem desfaz a falta");
+    const row = await db.one("SELECT status, starts_at FROM appointments WHERE id = ?", [id]);
+    assert.deepEqual([row.status, row.starts_at], [status, ctx.slots.at(-1).startsAt]);
+  }
+  await db.run("UPDATE appointments SET status = 'cancelled' WHERE id = ?", [id]);
+  const deNovo = await postar(`/api/public/confirm/${token}`, { action: "cancel" });
+  assert.equal(deNovo.status, 409);
+  assert.equal((await deNovo.json()).code, "ALREADY_CANCELLED");
 });
