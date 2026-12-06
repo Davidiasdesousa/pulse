@@ -1,6 +1,7 @@
 // M6-T6: TOTP (RFC 6238) e autenticacao da plataforma.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
+import { inserirClinica } from "./helpers/contas.mjs";
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -220,6 +221,12 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
       );
     }
     await assert.rejects(run(process.execPath, [script, "--email", "cli@pulso.app", "--codigo-ativacao"], { env }), "TOTP ativo: so com --reset-totp");
+    // Acesso de suporte aberto pelo admin: o reset encerra (revisao M7a).
+    await inserirClinica(db, { id: "cli_cli" });
+    await db.run(
+      "INSERT INTO impersonations (id, admin_user_id, clinic_id, reason, started_at, expires_at) VALUES ('imp_cli', ?, 'cli_cli', 'teste', ?, ?)",
+      [u.id, agoraIso, new Date(Date.now() + 1_800_000).toISOString()],
+    );
 
     const reset = await run(process.execPath, [script, "--email", "cli@pulso.app", "--reset-totp"], { env });
     assert.match(reset.stdout, /Codigo de ativacao/);
@@ -227,6 +234,7 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     const pa = await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [u.id]);
     assert.deepEqual([pa.totp_secret_enc, pa.totp_enabled_at], [null, null]);
     assert.equal((await db.one("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", [u.id])).n * 1, 0, "sessoes derrubadas");
+    assert.ok((await db.one("SELECT ended_at FROM impersonations WHERE id = 'imp_cli'")).ended_at, "acesso de suporte encerrado");
 
     await run(process.execPath, [script, "--email", "cli@pulso.app", "--remover"], { env });
     db = await abrir();

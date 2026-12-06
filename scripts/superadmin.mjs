@@ -64,6 +64,16 @@ async function mostrarCodigo(userId) {
   return true;
 }
 
+/** Acessos de suporte ainda abertos do admin terminam agora (os que ja venceram, no vencimento). */
+async function encerrarImpersonacoes(userId) {
+  const agoraIso = new Date().toISOString();
+  const r = await db.run(
+    "UPDATE impersonations SET ended_at = CASE WHEN expires_at < ? THEN expires_at ELSE ? END WHERE admin_user_id = ? AND ended_at IS NULL",
+    [agoraIso, agoraIso, userId],
+  );
+  if (r.changes) console.log(`${r.changes} acesso(s) de suporte aberto(s) encerrado(s).`);
+}
+
 try {
   const agora = new Date().toISOString();
   let user = await db.one("SELECT id, name FROM users WHERE lower(email) = ?", [email]);
@@ -73,6 +83,7 @@ try {
     await db.run("DELETE FROM platform_admins WHERE user_id = ?", [user.id]);
     await db.run("UPDATE sessions SET platform_mfa_at = NULL WHERE user_id = ?", [user.id]);
     await db.run("DELETE FROM sessions WHERE user_id = ? AND impersonation_id IS NOT NULL", [user.id]);
+    await encerrarImpersonacoes(user.id);
     await auditar("admin.remove", user.id);
     console.log(`${email} nao e mais superadmin.`);
   } else if (tem("reset-totp")) {
@@ -82,8 +93,10 @@ try {
       [user.id],
     );
     if (!r.changes) throw new Error(`${email} nao e superadmin.`);
-    // Celular perdido ou TOTP comprometido: derruba TODAS as sessoes do usuario.
+    // Celular perdido ou TOTP comprometido: derruba TODAS as sessoes do usuario e encerra os
+    // acessos de suporte abertos por ele (revisao M7a).
     await db.run("DELETE FROM sessions WHERE user_id = ?", [user.id]);
+    await encerrarImpersonacoes(user.id);
     await auditar("admin.reset_totp", user.id);
     console.log(`TOTP de ${email} reiniciado e sessoes encerradas: no proximo acesso a /superadmin ele cadastra de novo.`);
     await mostrarCodigo(user.id);
