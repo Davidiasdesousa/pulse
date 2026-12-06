@@ -232,7 +232,7 @@ export async function createApp({
   app.use("/api/admin", createAdminRouter(db));
   app.use("/api/admin", createGrowthAdminRouter(db));
   app.use("/api/admin", createGestaoRouter(db));
-  app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir }));
+  app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
   app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila
   app.use("/api/v1", createPublicApiV1Router(db));
 
@@ -242,7 +242,7 @@ export async function createApp({
   });
 
   // Fotos que a clínica sobe (logo, site, equipe): só imagem, servidas sem rodar nada.
-  app.use("/midia", createMidiaStatic(midiaDir));
+  app.use("/midia", createMidiaStatic({ storage, midiaDir, log })); // [trilha A] storage, prefixo site/ (M4)
 
   // Arquivos estaticos de /clinica e favicon
   if (fs.existsSync(CLINICA_ASSETS_DIR)) {
