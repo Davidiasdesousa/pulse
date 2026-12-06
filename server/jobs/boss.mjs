@@ -137,12 +137,35 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.SUS_SYNC]: 1,
   [QUEUES.HOUSEKEEPING]: 1,
   [QUEUES.STORAGE_DEL]: 2,
-  [QUEUES.WA_SEND]: 4,
+  // Revisao M11 (filas, menor 3): padrao 8, ou PULSO_WA_SEND_CONCURRENCY (ver concorrenciaDaFila).
+  // Cada envio segura o slot pela digitacao que a Evolution espera (ate 4 s); o grupo por
+  // instancia continua garantindo 1 envio por vez por clinica.
+  [QUEUES.WA_SEND]: 8,
   [QUEUES.EMAIL_SEND]: 4,
   [QUEUES.BILLING_DAILY]: 1,
   [QUEUES.DOMAINS_SYNC]: 1,
   [QUEUES.SECRETS_REENCRYPT]: 1,
 });
+
+/** Fila -> variavel de ambiente que troca a concorrencia por worker (inteiro de 1 a 64). */
+const CONCORRENCIA_ENV = Object.freeze({
+  [QUEUES.WA_SEND]: "PULSO_WA_SEND_CONCURRENCY",
+});
+
+/**
+ * Jobs em paralelo da fila neste worker: o padrao de QUEUE_CONCURRENCY (1 se nao tiver) ou a
+ * variavel de ambiente da fila, se valida.
+ * @param {string} name
+ * @param {Record<string, string|undefined>} [env]
+ */
+export function concorrenciaDaFila(name, env = process.env) {
+  const padrao = QUEUE_CONCURRENCY[name] || 1;
+  const nome = CONCORRENCIA_ENV[name];
+  const bruto = nome ? String(env[nome] ?? "").trim() : "";
+  if (!bruto) return padrao;
+  const n = Number(bruto);
+  return Number.isInteger(n) && n >= 1 && n <= 64 ? n : padrao;
+}
 
 /**
  * Filas em que um job por grupo (`opts.group.id`) roda por vez, na ordem de envio. `ai.reply`
@@ -304,7 +327,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       conferirFila(name);
       if (!consume) return;
       /** @type {Record<string, any>} */
-      const opcoes = { pollingIntervalSeconds, localConcurrency: QUEUE_CONCURRENCY[name] || 1 };
+      const opcoes = { pollingIntervalSeconds, localConcurrency: concorrenciaDaFila(name) };
       if (QUEUE_GROUP_CONCURRENCY[name]) opcoes.groupConcurrency = QUEUE_GROUP_CONCURRENCY[name];
       const p = boss
         .work(name, opcoes, async (jobs) => {

@@ -75,6 +75,7 @@ SELECT name, cron, timezone, sent_on FROM pgboss.schedule ORDER BY name;
 | Worker fora do ar | sem instância viva; tudo em `created` | reinicie o worker (seção 4) |
 | Postgres lento ou sem conexão | `/api/ready` 503; erros `timeout`/`too many clients` nos logs | veja conexões (`SELECT count(*), state FROM pg_stat_activity GROUP BY 2;`) e o [disco cheio](disco-cheio.md). Limite por processo: `PULSO_PG_POOL_MAX` (padrão 10) |
 | Evolution travada | `wa.send` acumulando ou falhando | [Evolution travado](evolution-travado.md) |
+| Muitas clínicas mandando ao mesmo tempo | `wa.send` com `created` crescendo, a Evolution respondendo normal e `active` sempre no teto | cada worker faz `PULSO_WA_SEND_CONCURRENCY` envios em paralelo (padrão 8; cada um segura o slot pela digitação, até ~4 s). Suba o valor (até 64) e reinicie o worker, ou suba mais um worker. Cada instância continua com um envio por vez |
 | SMTP fora | `email.send` em `retry`/`failed`; `/system` mostra os e-mails com falha | confira `PULSO_SMTP_*`; depois reenvie (seção 5) |
 | Provedor de IA fora ou chave da clínica errada | `ai.reply` com `failed` | não há retentativa (a resposta pode ter saído). A clínica confere a chave na tela de IA |
 | Receptor de webhook da clínica fora | `webhook.deliver` em `retry` e depois `webhook.deliver.dead` | a clínica corrige o endereço; depois reprocesse da fila de falhas (seção 5) |

@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { QUEUES, createJobs } from "../server/jobs/boss.mjs";
+import { QUEUES, concorrenciaDaFila, createJobs } from "../server/jobs/boss.mjs";
 import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 // Um banco para o arquivo todo (DROP DATABASE pede checkpoint: caro com o Postgres compartilhado).
@@ -150,4 +150,12 @@ test("pg-boss: send recusado pela singletonKey de um job que já acabou manda de
     boss.send = send;
     await jobs.stop();
   }
+});
+
+test("revisao M11 (filas, menor 3): concorrencia do wa.send pelo ambiente (padrao 8)", () => {
+  assert.equal(concorrenciaDaFila(QUEUES.WA_SEND, {}), 8);
+  assert.equal(concorrenciaDaFila(QUEUES.WA_SEND, { PULSO_WA_SEND_CONCURRENCY: "16" }), 16);
+  for (const ruim of ["0", "-1", "abc", "1.5", "1000"]) assert.equal(concorrenciaDaFila(QUEUES.WA_SEND, { PULSO_WA_SEND_CONCURRENCY: ruim }), 8, ruim);
+  assert.equal(concorrenciaDaFila(QUEUES.AI_REPLY, { PULSO_WA_SEND_CONCURRENCY: "16" }), 4);
+  assert.equal(concorrenciaDaFila("fila-sem-numero", {}), 1);
 });
