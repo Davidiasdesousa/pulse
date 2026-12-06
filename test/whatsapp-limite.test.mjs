@@ -31,6 +31,8 @@ async function limiteFalso(tx, accountId, key, opts = {}) {
   await lockResource(tx, "account-limit", `${accountId}:${key}`);
   const ids = CONTAS[accountId];
   const uso = Number((await tx.one(`SELECT COUNT(*) AS n FROM wa_connections w WHERE w.clinic_id IN (${ids.map(() => "?").join(", ")}) AND ${WA_CONFIGURADA}`, ids)).n);
+  // O real ainda le os direitos da conta: a espera abre a janela da corrida (sem a tx, as duas passam).
+  await new Promise((ok) => setTimeout(ok, 50));
   let adicionar = 1;
   if (opts.clinicId && (await tx.one(`SELECT 1 AS x FROM wa_connections w WHERE w.clinic_id = ? AND ${WA_CONFIGURADA}`, [opts.clinicId]))) adicionar = 0;
   if (adicionar > 0 && uso + adicionar > 1) throw Object.assign(new Error("O plano da conta permite até 1 números de WhatsApp."), { status: 403, code: "LIMIT_REACHED" });
