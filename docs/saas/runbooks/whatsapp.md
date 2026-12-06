@@ -27,7 +27,7 @@ Variáveis de ambiente:
 | `PULSO_WA_PROVIDERS` | lista explícita de provedores. No SaaS, `baileys` sai mesmo se estiver na lista. |
 | `PULSO_WA_SEND_INTERVAL_MS` | intervalo mínimo entre envios da mesma instância (padrão 1000 ms, contado do fim do envio anterior) |
 
-Segurança: a Evolution fica **só na rede privada**. Ela nunca deve ter porta pública. Na v2.3.8, as rotas `/instance/<nome>` respondem 404 para um nome que não existe **antes** de conferir a chave, então quem alcança a Evolution descobre quais instâncias existem.
+Segurança: a Evolution fica **só na rede privada**. Ela nunca deve ter porta pública: no compose de dev ela publica só em `127.0.0.1:8095`, e no Coolify ela não tem domínio nem porta publicada. Em produção, `AUTHENTICATION_API_KEY` (a `PULSO_EVOLUTION_API_KEY` do Pulso) é **obrigatoriamente** uma chave forte e aleatória, nunca o `pulso-evolution-dev` do compose. Gere com `openssl rand -hex 32` e guarde nos segredos do Coolify. Ela dá controle de todas as instâncias. Na v2.3.8, as rotas `/instance/<nome>` respondem 404 para um nome que não existe **antes** de conferir a chave, então quem alcança a Evolution descobre quais instâncias existem.
 
 ## 1. Subir
 
