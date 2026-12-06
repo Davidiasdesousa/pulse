@@ -821,6 +821,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     let out;
     try {
       out = await db.tx(async (tx) => {
+        // Linha do exame travada (FOR NO KEY UPDATE) ANTES de ler file_path: duas chamadas
+        // simultaneas veem o arquivo uma da outra e cada uma apaga o que trocou (revisao do M4, I2).
         const e = await getExam(req, tx);
         if (!e) return naoAchou;
         if (e.status === "entregue") return entregue;

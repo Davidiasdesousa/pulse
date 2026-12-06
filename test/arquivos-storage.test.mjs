@@ -170,3 +170,13 @@ test("arquivo gravado em disco antes do M4 continua legível (só leitura, dentr
   await db.run("UPDATE exames SET file_path = ? WHERE id = ?", [process.env.PULSO_SECRET_KEY_FILE, id]);
   assert.equal((await api(`/exames/${id}/arquivo`)).status, 404);
 });
+
+test("revisão do M4, I2: chamadas simultâneas de /chegou não deixam arquivo órfão (linha do exame travada)", async () => {
+  const id = await novoExame();
+  const rs = await Promise.all([1, 2, 3, 4].map((i) => api(`/exames/${id}/chegou`, "POST", { file: pdf(`versao ${i}`) })));
+  for (const r of rs) assert.equal(r.status, 200);
+  const e = await db.one("SELECT file_path FROM exames WHERE id = ?", [id]);
+  const pasta = path.join(tmpDir, "storage", "clinics", "cli_a", "exames");
+  const sobra = fs.readdirSync(pasta).filter((n) => n.startsWith(id));
+  assert.deepEqual(sobra, [path.basename(e.file_path)], "só o arquivo que o banco aponta fica no storage");
+});
