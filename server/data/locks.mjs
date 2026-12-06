@@ -1,0 +1,50 @@
+// Travas por recurso (spec D20). No SQLite a trava global do wrapSqlite já
+// serializa toda tx, então tudo aqui vira no-op. No Postgres (READ COMMITTED,
+// conexões paralelas) "reler dentro da tx e gravar" precisa de uma trava.
+//
+// Regras:
+// - Só dentro de db.tx(): a trava de transação é liberada no COMMIT/ROLLBACK.
+// - Mais de um recurso na mesma tx: adquira sempre na mesma ordem
+//   (lockResources ordena para você) para não haver deadlock.
+
+/**
+ * Trava exclusiva de transação para (namespace, id).
+ * @param {import('./db.mjs').Db} tx
+ * @param {string} namespace ex.: 'agenda', 'paciente-tel', 'setup'
+ * @param {string|number} id
+ */
+export async function lockResource(tx, namespace, id) {
+  if (tx.dialect !== "postgres") return;
+  await tx.one("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?)) AS ok", [
+    String(namespace),
+    String(id),
+  ]);
+}
+
+/**
+ * Várias travas na ordem canônica (namespace, id), sem repetir.
+ * @param {import('./db.mjs').Db} tx
+ * @param {Array<[string, string|number]>} pares
+ */
+export async function lockResources(tx, pares) {
+  const vistos = new Set();
+  const ordenados = pares
+    .map(([ns, id]) => [String(ns), String(id)])
+    .filter(([ns, id]) => {
+      const k = ns + "\u0000" + id;
+      if (vistos.has(k)) return false;
+      vistos.add(k);
+      return true;
+    })
+    .sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1));
+  for (const [ns, id] of ordenados) await lockResource(tx, ns, id);
+}
+
+/**
+ * Sufixo para "SELECT ... FOR UPDATE" portátil: ' FOR UPDATE' no Postgres,
+ * '' no SQLite (que não tem a cláusula e já serializa a tx).
+ * @param {import('./db.mjs').Db} db
+ */
+export function forUpdate(db) {
+  return db.dialect === "postgres" ? " FOR UPDATE" : "";
+}

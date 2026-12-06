@@ -5,6 +5,7 @@
 services:
   postgres:
     image: postgres:17
+    command: ["postgres", "-c", "max_connections=400"]
     container_name: pulso-pg-dev
     environment:
       POSTGRES_USER: pulso
