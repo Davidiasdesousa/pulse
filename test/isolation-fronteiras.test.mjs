@@ -226,6 +226,9 @@ async function retratoDeB() {
     // O uso legitimo de B nos controles (a chave de B lendo /api/v1) anda o last_used_at; o resto
     // tem que ficar igual.
     for (const r of rows) delete r.last_used_at;
+    // A reverificacao dos dominios ativos (cron do domains.sync, revisao M8) pode rodar no meio da
+    // suite e anota a checagem (o dominio de teste nao resolve): e o worker, nao uma tentativa.
+    if (t === "clinic_domains") for (const r of rows) for (const c of ["check_failures", "last_check_at", "last_error", "updated_at"]) delete r[c];
     const linhas = rows.map((r) => JSON.stringify(r, Object.keys(r).sort())).sort();
     if (linhas.length) out[t] = linhas;
   }
