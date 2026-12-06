@@ -178,6 +178,17 @@ test("revisao M7a I3: a ficha do suporte nao traz propostas nem lancamentos; a d
   assert.equal(daDona.json.transactions[0].description, "lancamento-secreto");
 });
 
+test("revisao M7a I4: a busca da agenda nao olha as notas para quem nao tem acesso clinico (suporte)", async () => {
+  const busca = (cookie, q) => A.http("GET", `/api/admin/appointments?search=${encodeURIComponent(q)}`, { cookie });
+  const sup = await busca(cookieSuporte, "nota-agenda");
+  assert.equal(sup.status, 200);
+  assert.equal((sup.json.appointments || []).length, 0, "nota nao vira oraculo");
+  assert.equal(((await busca(cookieSuporte, "titulo-secreto")).json.appointments || []).length, 0, "titulo tambem nao");
+  assert.equal(((await busca(cookieSuporte, "Paciente C")).json.appointments || []).length, 1, "nome continua buscavel");
+  const dona = await A.login("dona@leitura.com");
+  assert.equal(((await busca(dona, "nota-agenda")).json.appointments || []).length, 1, "a gestao busca nas notas");
+});
+
 test("toda requisicao do suporte vai para a trilha da clinica, leitura inclusive, com admin, motivo e acesso", async () => {
   await A.http("GET", "/api/admin/studio/services", { cookie: cookieSuporte });
   await new Promise((res) => setTimeout(res, 150)); // a trilha grava no "finish"

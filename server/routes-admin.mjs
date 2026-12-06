@@ -1226,14 +1226,19 @@ export function createAdminRouter(db) {
 
     let appointments = rows.map((r) => formatAppointmentRow(r, baseOrigin, clinic.name));
     if (search) {
+      // Revisao M7a (I4): sem acesso clinico (recepcao e suporte), a busca nao olha as notas da
+      // consulta, senao vira oraculo do texto que o redator esconde. O suporte tambem nao busca
+      // no titulo, que ele recebe vazio.
+      const clinico = hasClinicalAccess(req);
+      const suporte = Boolean(req.impersonation);
       appointments = appointments.filter((a) => {
         const hay = [
-          a.title,
+          suporte ? "" : a.title,
           a.patient?.name,
           a.patient?.phone,
           a.professional?.name,
           a.service?.name,
-          a.notes,
+          clinico ? a.notes : "",
         ]
           .filter(Boolean)
           .join(" ")
