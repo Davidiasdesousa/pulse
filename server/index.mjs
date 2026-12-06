@@ -22,7 +22,7 @@ import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
-import { registrarHandlers } from "./jobs/handlers/index.mjs";
+import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -142,7 +142,8 @@ export async function createApp({
   const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
   const ai = createAiService(db, wa, { log, jobs });
   const team = createAtendimentoService(db, wa, { ai });
-  registrarHandlers(jobs, { db, wa, ai, log }); // [trilha A]
+  registrarHandlers(jobs, { db, wa, ai, log, susDbPath, datasusDir }); // [trilha A]
+  if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
 
   const app = express();
   app.disable("x-powered-by");
@@ -203,7 +204,7 @@ export async function createApp({
   app.use("/api/admin", createGrowthAdminRouter(db));
   app.use("/api/admin", createGestaoRouter(db));
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir }));
-  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir }));
+  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila
   app.use("/api/v1", createPublicApiV1Router(db));
 
   // 404 explicito para qualquer rota /api nao encontrada

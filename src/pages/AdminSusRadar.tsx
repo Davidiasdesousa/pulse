@@ -41,6 +41,7 @@ import {
 import { SigtapPicker } from "../components/SigtapPicker";
 import { buildExecutiveReportHtml } from "../lib/relatorio-executivo";
 import { openHtmlPrintWindow } from "../lib/a4-print";
+import { sincronizarSus } from "../lib/sus-sync";
 import "../styles/sus-radar.css";
 
 type SusTab = "meus" | "diff" | "validator" | "simulator" | "municipios";
@@ -323,7 +324,8 @@ export const AdminSusRadar: React.FC<{
     setSyncing(true);
     setSyncMsg("");
     try {
-      const res = await api.sus.sync({ source: "auto" });
+      // O worker baixa e indexa (pode levar minutos); a tela acompanha o job.
+      const res = await sincronizarSus({ source: "auto" });
       setSyncMsg(
         String(
           res.message ||

@@ -10,6 +10,8 @@
 //   enqueue(name, data, opts?) -> Promise<string>   id do job
 //   handle(name, fn)                                  fn(data, job) -> Promise<any>; lançar = falha
 //   drain({ queues?, timeoutMs? })                    espera as filas esvaziarem (testes)
+//   getJob(name, id) -> Promise<JobInfo|null>         estado do job (rotas de acompanhamento)
+//   schedule(name, cron, data?, opts?)                cron (só no processo que consome)
 //   stop()                                            encerra (espera os jobs em andamento)
 import { PgBoss } from "pg-boss";
 
@@ -17,6 +19,8 @@ export const QUEUES = Object.freeze({
   WEBHOOK_DELIVER: "webhook.deliver",
   AI_REPLY: "ai.reply",
   WA_INBOUND: "wa.inbound",
+  SUS_SYNC: "sus.sync",
+  HOUSEKEEPING: "housekeeping",
 });
 
 /**
@@ -42,6 +46,20 @@ export const QUEUE_OPTIONS = Object.freeze({
   // handleInbound é idempotente pelo waId; só falha de banco chega aqui. Mensagem de paciente
   // não pode sumir: 9 novas tentativas (2 s, 4 s ... até 5 min) e depois a fila de falhas.
   [QUEUES.WA_INBOUND]: { retryLimit: 9, retryDelay: 2, retryBackoff: true, retryDelayMax: 300, expireInSeconds: 300, deleteAfterSeconds: 86_400, deadLetter: DEAD_LETTER[QUEUES.WA_INBOUND] },
+  // Importar um pacote BDSIA leva minutos. Sem retentativa: quem pediu vê a falha e pede de novo.
+  // O resultado fica 7 dias para a tela de acompanhamento (não tem dado pessoal).
+  [QUEUES.SUS_SYNC]: { retryLimit: 0, expireInSeconds: 3600, deleteAfterSeconds: 7 * 86_400 },
+  // Limpeza diária: se falhar, a de amanhã apaga o mesmo e mais um dia.
+  [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
+});
+
+/**
+ * Opções da fila (não do job): `exclusive` deixa um só job `sus.sync` na fila ou rodando; o
+ * segundo pedido recebe o id do primeiro (ver `enqueue` com singletonKey).
+ */
+const QUEUE_POLICY = Object.freeze({
+  [QUEUES.SUS_SYNC]: "exclusive",
+  [QUEUES.HOUSEKEEPING]: "exclusive",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
@@ -56,6 +74,8 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.WEBHOOK_DELIVER]: 4,
   [QUEUES.AI_REPLY]: 4,
   [QUEUES.WA_INBOUND]: 4,
+  [QUEUES.SUS_SYNC]: 1,
+  [QUEUES.HOUSEKEEPING]: 1,
 });
 
 /** Filas em que um job por grupo (`opts.group.id`) roda por vez. */
@@ -109,7 +129,9 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
   await boss.start();
   // A fila de falhas precisa existir antes da fila que aponta para ela.
   for (const name of MORTAS) await boss.createQueue(name, OPCOES_MORTAS);
-  for (const [name, opts] of Object.entries(QUEUE_OPTIONS)) await boss.createQueue(name, opts);
+  for (const [name, opts] of Object.entries(QUEUE_OPTIONS)) {
+    await boss.createQueue(name, QUEUE_POLICY[name] ? { ...opts, policy: QUEUE_POLICY[name] } : opts);
+  }
   return boss;
 }
 
@@ -119,8 +141,22 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
  * @property {(name: string, data: object, opts?: object) => Promise<string>} enqueue
  * @property {(name: string, fn: (data: any, job: any) => Promise<any>) => void} handle
  * @property {(opts?: { queues?: string[], timeoutMs?: number }) => Promise<void>} drain
+ * @property {(name: string, id: string) => Promise<JobInfo|null>} getJob
+ * @property {(name: string, cron: string, data?: object, opts?: { tz?: string }) => Promise<void>} schedule
  * @property {() => Promise<void>} stop
  */
+
+/**
+ * @typedef {Object} JobInfo
+ * @property {string} id
+ * @property {'created'|'retry'|'active'|'completed'|'failed'|'cancelled'} state
+ * @property {any} output   resultado do handler (completed) ou o erro (failed)
+ * @property {string|null} createdOn
+ * @property {string|null} startedOn
+ * @property {string|null} completedOn
+ */
+
+const isoOuNull = (d) => (d ? new Date(d).toISOString() : null);
 
 /**
  * Fila do app. Sem `databaseUrl`: driver `memory`.
@@ -151,6 +187,16 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
   const pendentes = new Set();
   let parado = false;
   let seq = 0;
+  /** id -> JobInfo dos últimos jobs (acompanhamento; limitado) */
+  const infos = new Map();
+  /** crons registrados (não disparam na fila em memória; servem de registro para testes) */
+  const crons = [];
+
+  function marcar(id, campos) {
+    const atual = infos.get(id);
+    if (!atual) return;
+    Object.assign(atual, campos);
+  }
 
   /** `${fila}|${grupo}` -> fim do último job do grupo (um por vez, na ordem de envio). */
   const grupos = new Map();
@@ -190,15 +236,19 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
       log.error?.(`[jobs] sem handler para ${job.name}; job ${job.id} descartado`);
       return;
     }
+    marcar(job.id, { state: "active", startedOn: new Date().toISOString() });
     try {
-      await fn(job.data, job);
+      const output = await fn(job.data, job);
+      marcar(job.id, { state: "completed", output: output ?? null, completedOn: new Date().toISOString() });
     } catch (err) {
       const pol = job.pol;
       log.error?.(`[jobs] ${job.name} ${job.id} tentativa ${job.retryCount + 1} falhou: ${err?.message || err}`);
       if (job.retryCount < (Number(pol.retryLimit) || 0) && !parado) {
+        marcar(job.id, { state: "retry", output: { message: String(err?.message || err) } });
         const s = atrasoRetentativa(pol, job.retryCount);
         agendar({ ...job, retryCount: job.retryCount + 1 }, s * 1000);
       } else {
+        marcar(job.id, { state: "failed", output: { message: String(err?.message || err) }, completedOn: new Date().toISOString() });
         log.error?.(`[jobs] ${job.name} ${job.id} desistiu depois de ${job.retryCount + 1} tentativa(s)`);
       }
     }
@@ -208,8 +258,16 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
     driver: /** @type {'memory'} */ ("memory"),
     async enqueue(name, data, opts = {}) {
       conferirFila(name);
+      // singletonKey: um job por chave na fila ou rodando (como a política `exclusive`).
+      if (opts.singletonKey) {
+        for (const info of infos.values()) {
+          if (info.name === name && info.singletonKey === opts.singletonKey && ["created", "retry", "active"].includes(info.state)) return info.id;
+        }
+      }
       const id = `mem_${Date.now().toString(36)}_${++seq}`;
       if (parado) return id;
+      infos.set(id, { id, name, singletonKey: opts.singletonKey || null, state: "created", output: null, createdOn: new Date().toISOString(), startedOn: null, completedOn: null });
+      if (infos.size > 500) infos.delete(infos.keys().next().value);
       agendar({ id, name, data, retryCount: 0, group: opts.group || null, pol: politica(name, opts) }, atrasoMs(opts.startAfter));
       return id;
     },
@@ -227,6 +285,19 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
         await Promise.race([Promise.all(vez.map((e) => e.feito)), espera(Math.min(resta, 1000))]);
       }
     },
+    async getJob(name, id) {
+      const info = infos.get(String(id));
+      if (!info || info.name !== name) return null;
+      const { name: _n, singletonKey: _k, ...resto } = info;
+      return { ...resto };
+    },
+    async schedule(name, cron, data = {}, opts = {}) {
+      conferirFila(name);
+      const i = crons.findIndex((c) => c.name === name);
+      if (i >= 0) crons.splice(i, 1);
+      crons.push({ name, cron, data, opts });
+    },
+    crons,
     async stop() {
       parado = true;
       for (const e of pendentes) clearTimeout(e.timer);
@@ -270,7 +341,18 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       // O pg-boss recusa teto de atraso sem backoff (ex.: override de teste com atraso fixo).
       if (!envio.retryBackoff) delete envio.retryDelayMax;
       for (const k of ["startAfter", "singletonKey", "singletonSeconds", "priority", "id", "group"]) if (opts[k] !== undefined) envio[k] = opts[k];
-      const id = await boss.send(name, data, envio);
+      let id = await boss.send(name, data, envio);
+      if (id == null && opts.singletonKey) {
+        // Fila `exclusive`: já há um job com a chave na fila ou rodando; devolve o id dele.
+        const r = await boss.getDb().executeSql(
+          "SELECT id FROM pgboss.job WHERE name = $1 AND singleton_key = $2 AND state IN ('created', 'retry', 'active') ORDER BY created_on DESC LIMIT 1",
+          [name, opts.singletonKey],
+        );
+        id = r.rows[0]?.id ?? null;
+        if (id == null) throw new Error(`${name}: job com singletonKey ${opts.singletonKey} recusado e não encontrado`);
+        return String(id);
+      }
+      if (id == null) throw new Error(`${name}: o pg-boss recusou o job`);
       // No mesmo processo dá para acordar o worker em vez de esperar o polling.
       const ms = atrasoMs(opts.startAfter);
       if (ms === 0) acordar(name);
@@ -311,6 +393,31 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
         for (const q of queues) acordar(q);
         await espera(50);
       }
+    },
+    async getJob(name, id) {
+      let rows;
+      try {
+        rows = await boss.findJobs(name, { id: String(id) });
+      } catch {
+        return null; // id que não é uuid
+      }
+      const j = rows?.[0];
+      if (!j) return null;
+      return {
+        id: String(j.id),
+        state: j.state,
+        output: j.output ?? null,
+        createdOn: isoOuNull(j.createdOn),
+        startedOn: isoOuNull(j.startedOn),
+        completedOn: isoOuNull(j.completedOn),
+      };
+    },
+    // Cron no banco (o pg-boss garante um disparo por horário entre os workers). Só o processo
+    // que consome agenda; a API não precisa.
+    async schedule(name, cron, data = {}, opts = {}) {
+      conferirFila(name);
+      if (!consume) return;
+      await boss.schedule(name, cron, data, opts);
     },
     // Idempotente: quem chama de novo espera o mesmo encerramento. 8 s de graça, abaixo dos
     // 10 s que o Docker espera entre o SIGTERM e o SIGKILL.

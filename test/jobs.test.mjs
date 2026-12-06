@@ -125,3 +125,27 @@ test("pg-boss: wa.inbound em ordem por contato (groupConcurrency), contatos em p
     await jobs.stop();
   }
 });
+
+test("fila em memória: singletonKey devolve o job que já está na fila ou rodando; getJob informa o estado", async () => {
+  const jobs = createMemoryJobs({ log: {} });
+  try {
+    let soltar;
+    const preso = new Promise((ok) => { soltar = ok; });
+    jobs.handle(QUEUES.SUS_SYNC, async (data) => { await preso; return { feito: data.n }; });
+    const a = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 1 }, { singletonKey: "sus.sync" });
+    const b = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 2 }, { singletonKey: "sus.sync" });
+    assert.equal(a, b);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await jobs.getJob(QUEUES.SUS_SYNC, a)).state, "active");
+    soltar();
+    await jobs.drain({ queues: [QUEUES.SUS_SYNC] });
+    const fim = await jobs.getJob(QUEUES.SUS_SYNC, a);
+    assert.equal(fim.state, "completed");
+    assert.deepEqual(fim.output, { feito: 1 });
+    const c = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 3 }, { singletonKey: "sus.sync" });
+    assert.notEqual(c, a, "terminado o primeiro, o próximo pedido é um job novo");
+    assert.equal(await jobs.getJob(QUEUES.WEBHOOK_DELIVER, a), null, "id de outra fila");
+  } finally {
+    await jobs.stop();
+  }
+});

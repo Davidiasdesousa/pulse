@@ -183,31 +183,54 @@ export function resolveDatasusDir(customDir) {
   return customDir || process.env.PULSO_DATASUS_DIR || DEFAULT_DATASUS_DIR;
 }
 
-export function openSusDatabase(susDbPath = resolveSusDbPath()) {
+/**
+ * Conexao com a base SUS (sus.sqlite). Padrao: leitura e escrita (quem importa: o worker na fila
+ * `sus.sync`, scripts). `readOnly`: a API (M3-T7) so le; a escrita fica com o worker. Se o
+ * arquivo ainda nao existe (ou o schema mudou), uma conexao de escrita curta cria o schema
+ * antes (DDL idempotente) e fecha.
+ */
+export function openSusDatabase(susDbPath = resolveSusDbPath(), { readOnly = false } = {}) {
   const resolved = path.resolve(susDbPath);
-  if (susDbCache.has(resolved)) {
-    return susDbCache.get(resolved);
+  const chave = readOnly ? `${resolved}|ro` : resolved;
+  if (susDbCache.has(chave)) {
+    return susDbCache.get(chave);
   }
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  if (readOnly) {
+    if (!susDbCache.has(resolved)) {
+      const boot = new DatabaseSync(resolved);
+      try {
+        boot.exec("PRAGMA journal_mode = WAL;");
+        ensureSusSchema(boot);
+      } finally {
+        boot.close();
+      }
+    }
+    const ro = new DatabaseSync(resolved, { readOnly: true });
+    ro.exec("PRAGMA temp_store = MEMORY;");
+    susDbCache.set(chave, ro);
+    return ro;
+  }
   const db = new DatabaseSync(resolved);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA temp_store = MEMORY;");
   ensureSusSchema(db);
-  susDbCache.set(resolved, db);
+  susDbCache.set(chave, db);
   return db;
 }
 
 export function closeSusDatabase(susDbPath = resolveSusDbPath()) {
   const resolved = path.resolve(susDbPath);
-  const db = susDbCache.get(resolved);
-  if (db) {
+  for (const chave of [resolved, `${resolved}|ro`]) {
+    const db = susDbCache.get(chave);
+    if (!db) continue;
     try {
       db.close();
     } catch {
       // ignora
     }
-    susDbCache.delete(resolved);
+    susDbCache.delete(chave);
   }
 }
 

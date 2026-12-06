@@ -2,15 +2,41 @@
 // fábrica `(deps) => async (data, job) => ...`; lançar erro = falha (retentativa pela política).
 import { QUEUES } from "../boss.mjs";
 import { createAiReplyHandler } from "./ai-reply.mjs";
+import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 
+/** Fuso dos crons: o horário da clínica, não o do servidor (UTC no container). */
+export const CRON_TZ = "America/Sao_Paulo";
+
 /**
  * @param {import("../boss.mjs").Jobs} jobs
- * @param {{ db: import("../../data/db.mjs").Db, wa: any, ai: any, log?: any }} deps
+ * @param {{ db: import("../../data/db.mjs").Db, wa: any, ai: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));
   jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
+  jobs.handle(QUEUES.SUS_SYNC, createSusSyncHandler(deps));
+}
+
+/**
+ * Crons (pg-boss `schedule`, guardado no banco: um disparo por horário mesmo com vários
+ * workers). Só agenda no processo que consome; na fila em memória fica só o registro.
+ *
+ * @param {import("../boss.mjs").Jobs} jobs
+ * @param {{ log?: any }} [opts]
+ */
+export async function registrarCrons(jobs, { log = console } = {}) {
+  const crons = [
+    // Tabela SUS nova sai no começo do mês: dia 5, 04:00, baixa e indexa a mais recente.
+    [QUEUES.SUS_SYNC, "0 4 5 * *", { source: "auto" }, { singletonKey: SUS_SYNC_KEY }],
+  ];
+  for (const [name, cron, data, opts] of crons) {
+    try {
+      await jobs.schedule(name, cron, data, { tz: CRON_TZ, ...opts });
+    } catch (err) {
+      log.error?.(`[jobs] cron ${name} nao agendado: ${err?.message || err}`);
+    }
+  }
 }
