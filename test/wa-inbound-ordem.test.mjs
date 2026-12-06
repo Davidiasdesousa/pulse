@@ -49,7 +49,8 @@ const postar = (body) =>
   fetch(`${base}/api/public/whatsapp/${clinicId}/webhook?token=${token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só responde à mais nova", async () => {
-  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 0, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
+  // Debounce longo: o ticket da IA conta dentro do wa.inbound, e nenhum ai.reply roda no teste.
+  await app.ai.salvarSettings(clinicId, { autoReply: true, debounceSec: 60, keywords: [], welcome: { enabled: false }, away: { enabled: false } });
   const fone = "5511955550001";
   const t0 = Math.floor(Date.now() / 1000) - 60;
   const evo = (id, texto, ts) => ({ data: { key: { remoteJid: `${fone}@s.whatsapp.net`, id }, message: { conversation: texto }, messageTimestamp: ts }, pushName: "Olga" });
@@ -76,7 +77,7 @@ test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só 
     for (const [id, texto, ts] of entregas) {
       assert.equal((await postar(evo(id, texto, ts))).status, 200);
     }
-    await app.jobs.drain({ queues: [QUEUES.WA_INBOUND, QUEUES.AI_REPLY], timeoutMs: 30_000 });
+    await app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 60_000 });
   } finally {
     app.wa.processInbound = original;
   }
