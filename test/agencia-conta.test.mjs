@@ -11,6 +11,7 @@ import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-agencia-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
 process.env.PULSO_SAAS = "1";
+process.env.PULSO_PUBLIC_URL = "https://app.pulso.test";
 process.env.PULSO_SIGNUP_MAX_POR_IP = "200";
 delete process.env.PULSO_TURNSTILE_SECRET;
 

@@ -7,7 +7,7 @@ import { assertLimit, criarConta, isSaasMode, trialDias } from "./contas.mjs";
 import { lockResource, forUpdate } from "./data/locks.mjs";
 import { hashPasswordAsync, hashSecret, makeId, makeToken } from "./db.mjs";
 import { inserirClinicaNova } from "./routes-growth.mjs";
-import { audit, getClientIp, origemDoPainel } from "./security.mjs";
+import { audit, getClientIp, origemPublica } from "./security.mjs";
 
 const MIN_PASSWORD_LENGTH = 10;
 const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -114,9 +114,11 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     }
   }
 
+  // Links e logo dos e-mails: so a origem configurada (PULSO_PUBLIC_URL, obrigatoria no SaaS),
+  // nunca o Host do pedido (um Host forjado mandaria o token para outro site).
   async function enviarVerificacao(req, user) {
     const raw = await emitirToken(db, user.id, "verify_email");
-    const origem = origemDoPainel(req);
+    const origem = await origemPublica(db);
     await enviar(user.email, "verificar-email", { nome: user.name, link: `${origem}/verificar-email#t=${raw}`, origem });
   }
 
@@ -251,7 +253,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       const user = await db.one("SELECT id, name, email FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [email]);
       if (user) {
         const raw = await emitirToken(db, user.id, "reset_password");
-        const origem = origemDoPainel(req);
+        const origem = await origemPublica(db);
         await enviar(user.email, "redefinir-senha", { nome: user.name, link: `${origem}/redefinir-senha#t=${raw}`, origem });
         await audit(db, req, "auth.password_reset_requested", { userId: user.id, status: 200 });
       }

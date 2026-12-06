@@ -23,6 +23,7 @@ import { seedDatabase } from "./seed.mjs";
 import { createContaAuthRouter } from "./auth-conta.mjs"; // [trilha B]
 import { createMailer } from "./email/index.mjs"; // [trilha B]
 import { createPlatformRouter } from "./platform/routes.mjs"; // [trilha B]
+import { validarConfigSaas } from "./contas.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -83,6 +84,7 @@ export async function createApp({
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
   const log = silent ? {} : console;
+  validarConfigSaas(); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
   const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
   let db;
   if (providedDb) {

@@ -7,6 +7,23 @@ export function isSaasMode() {
   return process.env.PULSO_SAAS === "1";
 }
 
+/**
+ * Configuracao obrigatoria do modo SaaS, conferida no boot. Sem PULSO_PUBLIC_URL os links dos
+ * e-mails e das rotas publicas dependeriam do Host do pedido (forjavel).
+ */
+export function validarConfigSaas(env = process.env) {
+  if (env.PULSO_SAAS !== "1") return;
+  let url = null;
+  try {
+    url = new URL(String(env.PULSO_PUBLIC_URL || ""));
+  } catch {
+    url = null;
+  }
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+    throw new Error("PULSO_SAAS=1 exige PULSO_PUBLIC_URL (ex.: https://app.pulso.com.br)");
+  }
+}
+
 /** Campos de /api/auth/me ligados ao modo SaaS (tela de login e cadastro). */
 export function metaConta() {
   return {

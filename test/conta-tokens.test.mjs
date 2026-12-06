@@ -2,6 +2,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
@@ -10,6 +11,7 @@ import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-tokens-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
 process.env.PULSO_SAAS = "1";
+process.env.PULSO_PUBLIC_URL = "https://app.pulso.test";
 process.env.PULSO_SIGNUP_MAX_POR_IP = "200";
 delete process.env.PULSO_TURNSTILE_SECRET;
 
@@ -52,8 +54,17 @@ async function cadastrar(email, password = "senha-bem-forte-123") {
   return { user, cookie: cookieDe(res) };
 }
 
+/** Espera o e-mail chegar na outbox (o forgot responde antes de fazer o trabalho). */
+async function esperarEmail(email, template) {
+  for (let i = 0; i < 100; i += 1) {
+    if (await db.one("SELECT 1 AS x FROM email_outbox WHERE to_email = ? AND template = ?", [email, template])) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 /** Ultimo link mandado para o e-mail (template) -> token cru do fragmento #t=. */
 async function tokenDoEmail(email, template) {
+  await esperarEmail(email, template);
   const row = await db.one(
     "SELECT payload_json FROM email_outbox WHERE to_email = ? AND template = ? ORDER BY created_at DESC, id DESC LIMIT 1",
     [email, template],
@@ -163,4 +174,51 @@ test("reset simultaneo com o mesmo token: so um passa", async () => {
   const status = rs.map((r) => r.status);
   assert.equal(status.filter((s) => s === 200).length, 1, `status: ${status}`);
   assert.equal(status.filter((s) => s === 400).length, 5, `status: ${status}`);
+});
+
+/** POST com Host forjado (o fetch nao deixa trocar o Host). */
+function postComHost(url, body, host) {
+  return new Promise((resolve, reject) => {
+    const dados = JSON.stringify(body);
+    const u = new URL(`${base}${url}`);
+    const req = http.request(
+      { hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { Host: host, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(dados) } },
+      (res) => {
+        let txt = "";
+        res.on("data", (c) => (txt += c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: txt }));
+      },
+    );
+    req.on("error", reject);
+    req.end(dados);
+  });
+}
+
+test("Host forjado nao entra nos links dos e-mails (cadastro e forgot): so a PULSO_PUBLIC_URL", async () => {
+  const email = "host-forjado@exemplo.com";
+  const cad = await postComHost("/api/auth/signup", { name: "Ana", email, password: "senha-bem-forte-123", clinicName: "Clinica Host" }, "evil.example");
+  assert.equal(cad.status, 201, cad.body);
+  const forgot = await postComHost("/api/auth/forgot", { email }, "evil.example");
+  assert.equal(forgot.status, 200);
+  await esperarEmail(email, "redefinir-senha");
+  const linhas = await db.all("SELECT template, payload_json FROM email_outbox WHERE to_email = ?", [email]);
+  assert.equal(linhas.length, 2);
+  for (const l of linhas) {
+    const p = JSON.parse(l.payload_json);
+    assert.ok(p.link.startsWith("https://app.pulso.test/"), `${l.template}: ${p.link}`);
+    assert.equal(p.origem, "https://app.pulso.test");
+    assert.ok(!l.payload_json.includes("evil.example"));
+  }
+});
+
+test("boot com PULSO_SAAS=1 sem PULSO_PUBLIC_URL falha", async () => {
+  const salvo = process.env.PULSO_PUBLIC_URL;
+  delete process.env.PULSO_PUBLIC_URL;
+  try {
+    await assert.rejects(createApp({ db, autoSeed: false, silent: true, whatsappDir: tmpDir }), /PULSO_PUBLIC_URL/);
+    process.env.PULSO_PUBLIC_URL = "javascript:alert(1)";
+    await assert.rejects(createApp({ db, autoSeed: false, silent: true, whatsappDir: tmpDir }), /PULSO_PUBLIC_URL/);
+  } finally {
+    process.env.PULSO_PUBLIC_URL = salvo;
+  }
 });
