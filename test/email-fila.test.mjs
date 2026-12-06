@@ -3,8 +3,8 @@
 // simultâneas da mesma linha mandam um e-mail só (concessão `sending_until`).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { createMailer, createSmtpDriver } from "../server/email/index.mjs";
-import { QUEUES, createJobs, vincularJobs } from "../server/jobs/boss.mjs";
+import { CONCESSAO_MS, createMailer, createSmtpDriver } from "../server/email/index.mjs";
+import { QUEUES, QUEUE_OPTIONS, createJobs, vincularJobs } from "../server/jobs/boss.mjs";
 import { createEmailSendHandler } from "../server/jobs/handlers/email-send.mjs";
 import { criarDbDeTeste } from "./helpers/pg.mjs";
 
@@ -80,6 +80,33 @@ test("concessão vencida (worker morreu no meio do envio): a próxima entrega en
   await banco.db.run(`UPDATE email_outbox SET sending_until = ${AGORA_MS} - 1000 WHERE id = ?`, [id]);
   assert.equal((await mailer.deliver(id)).enviado, true);
   assert.equal(transporte.enviados.length, 1);
+});
+
+test("revisao M11 (filas, menor 1): job email.send com a concessao de outra tentativa viva lanca (retentativa), nao conclui", async () => {
+  const transporte = transporteFalso();
+  const mailer = createMailer(banco.db, { driver: createSmtpDriver({ host: "smtp.exemplo.com", transport: transporte }), log: {} });
+  const handler = createEmailSendHandler(mailer);
+  const id = "eml_concessao_viva";
+  // Linha `failed` de uma tentativa anterior, com a concessao de outra entrega ainda valendo (o
+  // SIGTERM cortou o envio e a retentativa saiu antes de a concessao vencer).
+  await banco.db.run(
+    `INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, attempts, sending_until, created_at) VALUES (?, 'ana@exemplo.com', 'redefinir-senha', 'x', ?, 'failed', 2, ${AGORA_MS} + 60000, ?)`,
+    [id, JSON.stringify(DADOS), new Date().toISOString()],
+  );
+  await assert.rejects(handler({ id }), (e) => /** @type {any} */ (e).code === "EMAIL_EM_ANDAMENTO");
+  assert.equal(transporte.enviados.length, 0);
+  // Concessao vencida: a retentativa envia.
+  await banco.db.run(`UPDATE email_outbox SET sending_until = ${AGORA_MS} - 1000 WHERE id = ?`, [id]);
+  assert.deepEqual(await handler({ id }), { enviado: true });
+  // Ja enviado (ou a linha saiu no purge): conclui sem lancar e sem enviar de novo.
+  assert.equal((await handler({ id })).enviado, false);
+  assert.equal((await handler({ id: "eml_nao_existe" })).enviado, false);
+  assert.equal(transporte.enviados.length, 1);
+  // As retentativas da fila cobrem a concessao (2 min): somadas, passam dela.
+  const o = QUEUE_OPTIONS[QUEUES.EMAIL_SEND];
+  let total = 0;
+  for (let i = 0; i < o.retryLimit; i += 1) total += Math.min(o.retryDelay * 2 ** i, o.retryDelayMax);
+  assert.ok(o.retryBackoff && total * 1000 > CONCESSAO_MS, `retentativas somam ${total} s`);
 });
 
 test("com a fila vinculada ao db, o smtp sai pelo job email.send e a falha temporária é retentada", async () => {
