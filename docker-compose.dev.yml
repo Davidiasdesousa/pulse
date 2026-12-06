@@ -2,6 +2,32 @@
 #   docker compose -f docker-compose.dev.yml up -d
 # Porta do host 5434 por padrao (na maquina de dev a 5432/5433 ja estao em uso);
 # PULSO_PG_PORT sobrescreve. URLs em .env.example.
+#
+# Pilha completa sem estado (M3-T9), so com o profile `stack` (o `up -d` acima nao muda):
+#   docker compose -f docker-compose.dev.yml --profile stack up -d --build
+# migrate (roda e sai) -> api1 + api2 (PULSO_ROLE=api) + worker, atras de um Caddy com
+# round-robin em http://127.0.0.1:8080 (PULSO_STACK_PORT). As replicas precisam da MESMA
+# PULSO_SECRET_KEY (cifra dos segredos no banco) e do mesmo codigo de instalacao.
+x-pulso-app: &pulso-app
+  build: .
+  image: pulso:dev
+  profiles: ["stack"]
+  environment: &pulso-env
+    DATABASE_URL: postgres://pulso:pulso@postgres:5432/pulso
+    NODE_ENV: production
+    PULSO_DEMO: "1"
+    PULSO_SECRET_KEY: ${PULSO_SECRET_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+    PULSO_SETUP_TOKEN: ${PULSO_SETUP_TOKEN:-pulso-dev-stack}
+    # O Caddy fica na frente: confiar no X-Forwarded-For dele.
+    PULSO_TRUST_PROXY: "1"
+  # data/ compartilhado: sus.sqlite (o worker escreve, as APIs leem), midia e exames.
+  volumes:
+    - pulso-stack-data:/app/data
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:17
@@ -22,5 +48,46 @@ services:
       retries: 10
     restart: unless-stopped
 
+  migrate:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api1:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: api
+
+  api2:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: api
+
+  worker:
+    <<: *pulso-app
+    environment:
+      <<: *pulso-env
+      PULSO_ROLE: worker
+
+  caddy:
+    image: caddy:2
+    profiles: ["stack"]
+    ports:
+      - "${PULSO_STACK_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/dev/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api1
+      - api2
+    restart: unless-stopped
+
 volumes:
   pulso-pg-dev:
+  pulso-stack-data:

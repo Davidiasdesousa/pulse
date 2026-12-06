@@ -189,6 +189,25 @@ export async function createApp({
     res.json({ ok: true, service: "pulso", time: new Date().toISOString() });
   });
 
+  // [trilha A] Prontidão (spec D19, healthcheck do rollout no Coolify): o Postgres responde e a
+  // fila está de pé. 503 se não. O /api/health acima segue leve (liveness).
+  app.get("/api/ready", async (_req, res) => {
+    const checar = async (fn) => {
+      let timer;
+      try {
+        await Promise.race([fn(), new Promise((_, falha) => { timer = setTimeout(() => falha(new Error("sem resposta em 3 s")), 3000); })]);
+        return "ok";
+      } catch (e) {
+        return String(/** @type {any} */ (e)?.message || e).slice(0, 200);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const [banco, fila] = await Promise.all([checar(() => db.one("SELECT 1 AS ok")), checar(() => jobs.ready())]);
+    const ok = banco === "ok" && fila === "ok";
+    res.status(ok ? 200 : 503).json({ ok, role, checks: { db: banco, jobs: fila }, time: new Date().toISOString() });
+  });
+
   // Rotas de autenticacao e rotas publicas
   app.use("/api/auth", createAuthRouter(db, { rateLimiter: rateLimiter ?? createRateLimiter({ db, scope: "demo" }) })); // [trilha A]
   app.use("/api/public/whatsapp", createWhatsAppWebhookRouter(db, wa, { jobs })); // [trilha A] wa.inbound

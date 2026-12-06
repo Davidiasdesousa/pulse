@@ -12,6 +12,7 @@
 //   drain({ queues?, timeoutMs? })                    espera as filas esvaziarem (testes)
 //   getJob(name, id) -> Promise<JobInfo|null>         estado do job (rotas de acompanhamento)
 //   schedule(name, cron, data?, opts?)                cron (só no processo que consome)
+//   ready()                                           lança se a fila não está de pé (/api/ready)
 //   stop()                                            encerra (espera os jobs em andamento)
 import { PgBoss } from "pg-boss";
 
@@ -143,6 +144,7 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
  * @property {(opts?: { queues?: string[], timeoutMs?: number }) => Promise<void>} drain
  * @property {(name: string, id: string) => Promise<JobInfo|null>} getJob
  * @property {(name: string, cron: string, data?: object, opts?: { tz?: string }) => Promise<void>} schedule
+ * @property {() => Promise<void>} ready
  * @property {() => Promise<void>} stop
  */
 
@@ -298,6 +300,9 @@ export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_O
       crons.push({ name, cron, data, opts });
     },
     crons,
+    async ready() {
+      if (parado) throw new Error("fila parada");
+    },
     async stop() {
       parado = true;
       for (const e of pendentes) clearTimeout(e.timer);
@@ -414,6 +419,11 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
         startedOn: isoOuNull(j.startedOn),
         completedOn: isoOuNull(j.completedOn),
       };
+    },
+    // Fila de pé: não parada e o schema do pg-boss responde pelo pool dela.
+    async ready() {
+      if (parado) throw new Error("fila parada");
+      await boss.getDb().executeSql("SELECT 1 FROM pgboss.version LIMIT 1");
     },
     // Cron no banco (o pg-boss garante um disparo por horário entre os workers). Só o processo
     // que consome agenda; a API não precisa.
