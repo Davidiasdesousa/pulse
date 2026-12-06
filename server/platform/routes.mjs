@@ -5,7 +5,9 @@ import express from "express";
 import { forUpdate } from "../data/locks.mjs";
 import { safeJsonParse } from "../db.mjs";
 import { auditarPlataforma } from "./audit.mjs";
+import { parseCookies } from "../auth.mjs";
 import { createPlatformAuthRouter, requirePlatformAdmin } from "./auth.mjs";
+import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, setSuporteCookie } from "./impersonacao.mjs";
 import { LIMITES, estimarMrr, lerEvolution, lerFilas, planoExiste } from "./sistema.mjs";
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
@@ -60,6 +62,15 @@ const SELECT_CONTA = `
 export function createPlatformRouter(db, { mfaLimiter } = {}) {
   const router = express.Router();
   router.use("/auth", createPlatformAuthRouter(db, mfaLimiter ? { mfaLimiter } : {}));
+
+  // Encerrar o acesso de suporte (M6-T9): o proprio cookie de suporte e a prova de posse, entao
+  // funciona mesmo com o 2FA vencido ou a impersonacao ja expirada (so limpa o cookie).
+  router.post("/impersonate/end", async (req, res) => {
+    const raw = parseCookies(req)[SUPORTE_COOKIE];
+    const fim = raw ? await encerrarImpersonacao(db, req, raw) : null;
+    clearSuporteCookie(req, res);
+    return res.json({ ok: true, ended: fim ? fim.id : null });
+  });
 
   // Daqui para baixo: admin da plataforma com 2FA valido nesta sessao.
   router.use(requirePlatformAdmin(db));
@@ -294,6 +305,18 @@ export function createPlatformRouter(db, { mfaLimiter } = {}) {
       };
     }),
   );
+
+  // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
+  router.post("/impersonate", async (req, res) => {
+    const reason = motivoDe(req);
+    if (!reason) return erro(res, 400, "Informe o motivo do acesso (pelo menos 3 caracteres).", "REASON_REQUIRED");
+    const clinicId = String(req.body?.clinicId || "").trim().slice(0, 80);
+    if (!clinicId) return erro(res, 400, "Informe a clínica.", "INVALID_CLINIC");
+    const out = await iniciarImpersonacao(db, req, { adminUserId: req.platformAdmin.userId, clinicId, reason });
+    if (!out) return erro(res, 404, "Clínica não encontrada.", "NOT_FOUND");
+    setSuporteCookie(req, res, out.rawToken);
+    return res.status(201).json({ ok: true, impersonation: out.impersonation, redirect: "/admin" });
+  });
 
   router.get("/audit", async (req, res) => {
     const p = pagina(req.query.page);

@@ -114,7 +114,9 @@ export function createAuditMiddleware(db) {
     if (mutating || sensitiveRead) {
       res.on("finish", () => {
         if (!req.user) return;
-        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode }).catch((err) =>
+        // Acesso de suporte (M6-T9): a trilha da clinica marca a impersonacao.
+        const meta = req.impersonation ? { suporte: req.impersonation.id } : undefined;
+        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode, meta }).catch((err) =>
           console.error?.("[audit] falha:", err?.message || err),
         );
       });
