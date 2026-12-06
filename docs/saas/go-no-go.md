@@ -12,7 +12,7 @@ Legenda: **OK** pronto e conferido · **PARCIAL** parte feita, o que falta está
 
 | # | Item | Como verificar | Dono | Estado (06/12/2026) |
 |---|---|---|---|---|
-| 1.1 | Todas as branches integradas no que vai para produção | `git log --oneline saas/m10..saas/m10x` e `saas/m10..saas/m10y` vazios; branch de release com M10x, M10y e M11a | agente (merge) e Davi (aprova) | **PENDENTE.** `saas/m10x` (M10-T1 fronteiras, M10-T5, M10-T7) e as correções da revisão da M10y (`0ad1886`, `abd2671`, `c9cdb74`, `dae848f`) ainda não entraram na `saas/m10`. A M11a está em `saas/m11a` |
+| 1.1 | Todas as branches integradas no que vai para produção | `git log --oneline saas/m10..saas/m10x` e `saas/m10..saas/m10y` vazios; branch de release com M10x, M10y e M11a | agente (merge) e Davi (aprova) | **PENDENTE.** A `saas/m10y` já entrou na `saas/m10` e a `saas/m10` (`03dc444`) entrou na `saas/m11a`. Falta a `saas/m10x` (M10-T1 fronteiras, M10-T5, M10-T7: 19 commits fora da `saas/m10`) e a `saas/m11a` na branch de release |
 | 1.2 | Testes verdes duas vezes seguidas | `PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test`, duas vezes: 0 falhas, 0 todo | agente | **OK na `saas/m10`** (`96e5056`: unit 513, 508 passam, 5 pulados, 0 falham; e2e 43/4/0; duas rodadas). Refazer na branch de release |
 | 1.3 | Isolamento entre clínicas em 100% das rotas | `test/isolation.test.mjs` (`/api/admin`, `/api/v1`) e `test/isolation-fronteiras.test.mjs` (plataforma, tokens, host, chave de API, webhooks), allowlist vazia ou justificada | agente | **PARCIAL.** 193/193 de `/api/admin` e `/api/v1` na `saas/m10`. A suíte de fronteiras (41 exercitadas + 13 na allowlist) está só na `saas/m10x` |
 | 1.4 | `typecheck`, `build`, `schema:diff` (banco novo) e `stateless-smoke` | `npm run typecheck`, `npm run build`, `npm run schema:diff` (0 diferenças), `node scripts/stateless-smoke.mjs` e `--processos` (exit 0) | agente | **OK na `saas/m10`** (`96e5056`). Refazer na branch de release |
@@ -42,12 +42,12 @@ Legenda: **OK** pronto e conferido · **PARCIAL** parte feita, o que falta está
 
 | # | Item | Como verificar | Dono | Estado (06/12/2026) |
 |---|---|---|---|---|
-| 3.1 | Runbooks | `docs/saas/runbooks/`: WhatsApp, cobrança, restauração, incidente, rotação de chaves, Evolution travada, fila acumulada, disco cheio, rollback | agente | **PARCIAL.** Escritos (M5, M7 e M11a). Os trechos marcados **[a confirmar na M9]** precisam ser preenchidos com os nomes reais do Coolify |
+| 3.1 | Runbooks | `docs/saas/runbooks/`: WhatsApp, cobrança, restauração, incidente, rotação de chaves, Evolution travada, fila acumulada, disco cheio, rollback | agente | **PARCIAL.** Escritos (M5, M7 e M11a), com as ferramentas que faltavam: rotação da chave mestra com `PULSO_SECRET_KEY_ANTERIOR`, `node scripts/evolution-webhooks.mjs --regravar` e a limpeza dos pacotes de exportação vencidos. Restauração de uma clínica só segue manual (sem ferramenta, decisão da M11a). Os trechos marcados **[a confirmar na M9]** precisam ser preenchidos com os nomes reais do Coolify |
 | 3.2 | **Canal de suporte definido** | canal escolhido (e-mail, WhatsApp da plataforma ou outro), horário de atendimento e quem responde, publicado no site da plataforma e no painel | Davi | **PENDENTE** |
 | 3.3 | Primeiro superadmin com TOTP | `node scripts/superadmin.mjs --email <login> --role owner` em produção e TOTP cadastrado | Davi | **PENDENTE** (depende da 2.3) |
 | 3.4 | E-mail transacional em produção | `PULSO_SMTP_*` com o provedor da DUVIDAS Q4, SPF e DKIM do domínio, um e-mail de redefinição de senha recebido | Davi | **PENDENTE** |
 | 3.5 | Captcha do cadastro | `PULSO_TURNSTILE_SECRET` e `PULSO_TURNSTILE_SITE_KEY` em produção (DUVIDAS Q15); um cadastro de teste | Davi | **PENDENTE** |
-| 3.6 | Chave mestra no formato novo | `secrets.reencrypt` com 0 restantes e `PULSO_SECRETS_V1_RECUSAR=1` ([rotação de chaves, seção 3](runbooks/rotacao-de-chaves.md#3-formato-antigo-dos-segredos-de-clínica-enc1-para-v2)) | agente | **PENDENTE.** Não bloqueia num banco novo (nada nasce em `enc1:`); a variável chega com o merge da `saas/m10y` |
+| 3.6 | Chave mestra no formato novo | `secrets.reencrypt` com 0 restantes e `PULSO_SECRETS_V1_RECUSAR=1` ([rotação de chaves, seção 3](runbooks/rotacao-de-chaves.md#3-formato-antigo-dos-segredos-de-clínica-enc1-para-v2)) | agente | **PENDENTE.** Não bloqueia num banco novo (nada nasce em `enc1:`). A variável já está no código (`saas/m10y`, na `saas/m11a`) e no `.env.example` |
 
 ## 4. Comercial e legal
 
@@ -60,7 +60,7 @@ Legenda: **OK** pronto e conferido · **PARCIAL** parte feita, o que falta está
 | 4.5 | **Checklist do celular do WhatsApp** | [whatsapp.md, seção 8](runbooks/whatsapp.md#8-checklist-manual-com-celular-para-o-davi) completo com um chip de teste, e as fixtures reais em `test/fixtures/evolution/` | Davi | **PENDENTE.** Sem número de teste até agora |
 | 4.6 | Domínio raiz e DNS | `PULSO_ROOT_DOMAIN` definido (DUVIDAS Q1) e o DNS na Cloudflare (Q13) | Davi | **PENDENTE** |
 | 4.7 | Clínicas piloto | lista das primeiras clínicas e prazo (DUVIDAS Q26), contato de cada uma | Davi | **PENDENTE** |
-| 4.8 | Itens do autor original fora da UI | sem Pedágio nem links pessoais do autor original na UI; `LICENSE` e crédito ao Pulso no README (DUVIDAS Q20) | agente | **PARCIAL.** Feito na M11a (`saas/m11a`). Falta o link de dúvidas para o perfil do autor em `public/termos-de-uso.html`, que a M10-T7 (`saas/m10x`) troca por um redirecionamento para os termos do SaaS |
+| 4.8 | Itens do autor original fora da UI | sem Pedágio nem links pessoais do autor original na UI; `LICENSE` e crédito ao Pulso no README (DUVIDAS Q20) | agente | **OK na `saas/m11a`.** Sem Pedágio nem links pessoais na UI; o perfil do autor no X saiu de `public/termos-de-uso.html` e `TERMOS-DE-USO.md`, que mantêm o crédito ao Pulso e a licença MIT. Reconferir depois do merge da `saas/m10x` (a M10-T7 mexe nos termos) |
 
 ## 5. Decisão
 
