@@ -296,12 +296,14 @@ test("forgot: o limite e por e-mail + IP (outro IP ainda consegue pedir)", async
       body: JSON.stringify({ email }),
     });
   for (let i = 0; i < 7; i += 1) assert.equal((await deIp("203.0.113.8")).status, 200);
-  await new Promise((r) => setTimeout(r, 300));
   const n = async () => Number((await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n);
+  // O trabalho roda depois da resposta: espera os 5 chegarem (o Postgres sob carga demora) e um respiro para um 6o indevido.
+  for (let i = 0; i < 250 && (await n()) < 5; i += 1) await new Promise((res) => setTimeout(res, 20));
+  await new Promise((r) => setTimeout(r, 300));
   assert.equal(await n(), 5, "5 por hora do mesmo IP");
   // Outro IP (o servidor confia no loopback como proxy: X-Forwarded-For vira o IP do cliente).
   assert.equal((await deIp("203.0.113.9")).status, 200);
-  for (let i = 0; i < 50 && (await n()) < 6; i += 1) await new Promise((res) => setTimeout(res, 20));
+  for (let i = 0; i < 250 && (await n()) < 6; i += 1) await new Promise((res) => setTimeout(res, 20));
   assert.equal(await n(), 6, "o limite de um IP nao bloqueia o dono da conta em outro");
 });
 
