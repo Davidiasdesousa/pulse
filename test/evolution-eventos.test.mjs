@@ -45,6 +45,18 @@ test("MESSAGES_UPSERT: enviada pelo celular vira saída; grupo fica de fora; @li
   assert.equal(lid.jid, "123456789012345@lid");
 });
 
+test("revisão do M5a, menor 2: fromMe em conversa @lid usa o remoteJidAlt (o senderPn seria o número da clínica)", () => {
+  const base = fx("messages-upsert-lid");
+  const eco = (key) => parseEvolutionEvent({ ...base, data: { ...base.data, key: { remoteJid: "123456789012345@lid", fromMe: true, id: "3EB0LIDME", ...key }, message: { conversation: "do celular" } } }).messages[0];
+  const comAlt = eco({ senderPn: "5511977776666@s.whatsapp.net", remoteJidAlt: "5511955554444@s.whatsapp.net" });
+  assert.equal(comAlt.phone, "5511955554444");
+  assert.equal(comAlt.doCelular, true);
+  // Sem o remoteJidAlt: segue só com o jid (o contato é achado pelo jid ao gravar), nunca pelo senderPn.
+  const semAlt = eco({ senderPn: "5511977776666@s.whatsapp.net" });
+  assert.equal(semAlt.phone, "");
+  assert.equal(semAlt.jid, "123456789012345@lid");
+});
+
 test("CONNECTION_UPDATE (capturas reais) e QRCODE_UPDATED", () => {
   assert.deepEqual(parseEvolutionEvent(fx("connection-update-connecting")), { tipo: "conexao", state: "connecting", statusReason: 200, user: null });
   assert.deepEqual(parseEvolutionEvent(fx("connection-update-close")), { tipo: "conexao", state: "close", statusReason: 401, user: null });

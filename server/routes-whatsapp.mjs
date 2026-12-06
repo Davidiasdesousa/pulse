@@ -810,7 +810,8 @@ export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
   async function enfileirarPorContato(clinicId, messages) {
     const porContato = new Map();
     for (const m of messages) {
-      const fone = String(m.phone || "").replace(/\D/g, "").slice(-8);
+      // fromMe @lid sem numero (revisao do M5a, menor 2): o grupo e o jid.
+      const fone = String(m.phone || "").replace(/\D/g, "").slice(-8) || String(m.jid || "");
       if (!porContato.has(fone)) porContato.set(fone, []);
       porContato.get(fone).push(m);
     }

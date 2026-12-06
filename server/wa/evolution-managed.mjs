@@ -75,10 +75,13 @@ export function normalizarMensagemEvolution(d) {
   const key = d.key || {};
   const jid = String(key.remoteJid || "");
   if (!jid || NAO_CONVERSA.test(jid) || jid === "status@broadcast") return null;
-  // Contas novas chegam como @lid: o numero vem em senderPn / remoteJidAlt.
-  const pnJid = jid.endsWith("@lid") ? String(key.senderPn || key.remoteJidAlt || d.senderPn || "") : jid;
+  // Contas novas chegam como @lid: o numero vem em senderPn / remoteJidAlt. Revisao do M5a (menor
+  // 2): no `fromMe` quem mandou somos nos (senderPn seria o numero da clinica); o do paciente e o
+  // remoteJidAlt. Sem ele, a mensagem segue so com o jid e quem grava acha o contato pelo jid.
+  const lid = jid.endsWith("@lid");
+  const pnJid = !lid ? jid : key.fromMe ? String(key.remoteJidAlt || "") : String(key.senderPn || key.remoteJidAlt || d.senderPn || "");
   const phone = digitos(pnJid.replace(/[:@].*$/, ""));
-  if (!phone) return null;
+  if (!phone && !(lid && key.fromMe)) return null;
   const msg = d.message || {};
   const doc = msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage || null;
   const texto =

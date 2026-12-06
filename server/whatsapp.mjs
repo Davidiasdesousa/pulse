@@ -1344,7 +1344,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     for (const m of messages) {
       // Resposta que a equipe mandou pelo celular (Evolution, fromMe): entra como saida.
       if (m?.doCelular) {
-        await recordOutgoingFromPhone(clinicId, { phone: m.phone, text: m.text, waId: m.waId });
+        // fromMe em conversa @lid sem remoteJidAlt: o contato pelo jid (gravado na entrada).
+        const phone = m.phone || (m.jid ? (await db.one("SELECT phone FROM wa_contacts WHERE clinic_id = ? AND jid = ?", [clinicId, m.jid]))?.phone : "");
+        if (phone) await recordOutgoingFromPhone(clinicId, { phone, text: m.text, waId: m.waId });
         continue;
       }
       const r = await handleInbound(clinicId, m, { esperarGanchos, refazerGanchos });
