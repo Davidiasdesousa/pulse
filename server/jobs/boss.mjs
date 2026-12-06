@@ -367,9 +367,11 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
       if (QUEUE_GROUP_CONCURRENCY[name]) opcoes.groupConcurrency = QUEUE_GROUP_CONCURRENCY[name];
       const p = boss
         .work(name, opcoes, async (jobs) => {
+          // Lote de 1 (padrão): o retorno do handler vira o `output` do job (getJob/acompanhamento).
+          let saida;
           for (const job of jobs) {
             try {
-              await fn(job.data, job);
+              saida = await fn(job.data, job);
             } catch (err) {
               // O pg-boss guarda o erro no job, mas sem log ninguém vê a falha acontecer.
               const tentativa = (Number(job.retryCount) || 0) + 1;
@@ -377,6 +379,7 @@ async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSec
               throw err;
             }
           }
+          return jobs.length === 1 ? saida : undefined;
         })
         .then((id) => {
           workers.set(name, id);

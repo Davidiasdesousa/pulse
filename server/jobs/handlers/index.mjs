@@ -2,6 +2,7 @@
 // fábrica `(deps) => async (data, job) => ...`; lançar erro = falha (retentativa pela política).
 import { QUEUES } from "../boss.mjs";
 import { createAiReplyHandler } from "./ai-reply.mjs";
+import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs";
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
@@ -18,6 +19,7 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.AI_REPLY, createAiReplyHandler(deps));
   jobs.handle(QUEUES.WA_INBOUND, createWaInboundHandler(deps));
   jobs.handle(QUEUES.SUS_SYNC, createSusSyncHandler(deps));
+  jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
 }
 
 /**
@@ -31,6 +33,8 @@ export async function registrarCrons(jobs, { log = console } = {}) {
   const crons = [
     // Tabela SUS nova sai no começo do mês: dia 5, 04:00, baixa e indexa a mais recente.
     [QUEUES.SUS_SYNC, "0 4 5 * *", { source: "auto" }, { singletonKey: SUS_SYNC_KEY }],
+    // Limpeza diária de madrugada: sessões, rate_limits, presença e webhook_logs vencidos.
+    [QUEUES.HOUSEKEEPING, "30 3 * * *", {}, { singletonKey: HOUSEKEEPING_KEY }],
   ];
   for (const [name, cron, data, opts] of crons) {
     try {

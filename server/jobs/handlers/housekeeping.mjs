@@ -1,0 +1,29 @@
+import { VIEWER_TTL_MS } from "../../atendimento.mjs";
+
+/** Uma limpeza por vez (fila `exclusive` + esta chave). */
+export const HOUSEKEEPING_KEY = "housekeeping";
+/** Histórico de entregas de webhook guardado por 90 dias (corpo do evento tem dado pessoal). */
+export const WEBHOOK_LOGS_DIAS = 90;
+
+/**
+ * `housekeeping`: limpeza diária (spec §4.3, M3-T8; cron 03:30 America/Sao_Paulo). Apaga só o
+ * que venceu: sessões expiradas, contadores de `rate_limits` com a janela fechada, presença
+ * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Devolve
+ * quantas linhas saíram de cada tabela (fica no job).
+ *
+ * @param {{ db: import("../../data/db.mjs").Db, log?: any }} deps
+ * @param {{ agora?: () => number }} [opts]
+ */
+export function createHousekeepingHandler({ db, log = console }, { agora = Date.now } = {}) {
+  return async () => {
+    const t = agora();
+    const apagadas = {
+      sessions: (await db.run("DELETE FROM sessions WHERE expires_at <= ?", [new Date(t).toISOString()])).changes,
+      rate_limits: (await db.run("DELETE FROM rate_limits WHERE expires_at <= ?", [t])).changes,
+      conversation_viewers: (await db.run("DELETE FROM conversation_viewers WHERE seen_at < ?", [t - VIEWER_TTL_MS])).changes,
+      webhook_logs: (await db.run("DELETE FROM webhook_logs WHERE created_at < ?", [new Date(t - WEBHOOK_LOGS_DIAS * 86_400_000).toISOString()])).changes,
+    };
+    log.log?.(`[housekeeping] ${Object.entries(apagadas).map(([k, n]) => `${k}=${n}`).join(" ")}`);
+    return apagadas;
+  };
+}
