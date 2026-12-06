@@ -27,8 +27,9 @@ before(async () => {
   app = await createApp({
     databaseUrl: banco.url,
     silent: true, whatsappDir: tmpDir, storageDir: path.join(tmpDir, "storage"),
-    // Retentativa em 1 s (a política real começa em 2 s com backoff).
-    jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WA_INBOUND]: { retryDelay: 1, retryBackoff: false } } },
+    // Retentativa longe (30 s): o teste solta a retentativa na hora certa (start_after), sem
+    // depender do tempo que o Postgres compartilhado leva para gravar as outras duas.
+    jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WA_INBOUND]: { retryDelay: 30, retryBackoff: false } } },
   });
   clinicId = (await app.db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
   token = (await app.wa.getConnection(clinicId)).webhook_token;
@@ -67,11 +68,26 @@ test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só 
   const ganchos = [];
   app.wa.setHooks({ onInbound: (p) => void ganchos.push({ text: p.text, maisNova: p.maisNova }) });
 
+  /** Espera a condição (consulta ao banco) ficar verdadeira. */
+  const esperar = async (fn, rotulo) => {
+    const limite = Date.now() + 30_000;
+    while (!(await fn())) {
+      if (Date.now() > limite) throw new Error(`tempo esgotado: ${rotulo}`);
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  };
+  const gravadas = async () => (await app.db.all("SELECT wa_id FROM wa_messages WHERE clinic_id = ? AND wa_id IN ('ORD-1', 'ORD-2', 'ORD-3')", [clinicId])).map((m) => m.wa_id);
   try {
-    const entregas = [["ORD-1", "primeira", t0], ["ORD-2", "segunda", t0 + 1], ["ORD-3", "terceira", t0 + 2]];
-    for (const [id, texto, ts] of entregas) {
+    // Determinístico (antes dependia de a retentativa de 1 s sair depois das outras duas, o que
+    // falhava com o Postgres carregado): ORD-1 falha e fica em retentativa; ORD-2 e ORD-3 entram e
+    // são gravadas (a retentativa não segura o grupo); só então a retentativa é liberada.
+    assert.equal((await postar(evo("ORD-1", "primeira", t0))).status, 200);
+    await esperar(async () => falhas === 1 && Boolean(await app.db.one("SELECT 1 AS x FROM pgboss.job WHERE name = ? AND state = 'retry'", [QUEUES.WA_INBOUND])), "ORD-1 em retentativa");
+    for (const [id, texto, ts] of [["ORD-2", "segunda", t0 + 1], ["ORD-3", "terceira", t0 + 2]]) {
       assert.equal((await postar(evo(id, texto, ts))).status, 200);
     }
+    await esperar(async () => (await gravadas()).length === 2, "ORD-2 e ORD-3 gravadas");
+    await app.db.run("UPDATE pgboss.job SET start_after = now() WHERE name = ? AND state = 'retry'", [QUEUES.WA_INBOUND]);
     await app.jobs.drain({ queues: [QUEUES.WA_INBOUND], timeoutMs: 60_000 });
   } finally {
     app.wa.processInbound = original;
