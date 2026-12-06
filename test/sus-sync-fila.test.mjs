@@ -10,7 +10,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
 import { CRON_TZ } from "../server/jobs/handlers/index.mjs";
-import { closeSusDatabase, getSusStatus, listLocalPackages, openSusDatabase } from "../server/datasus.mjs";
+import { closeSusDatabase, getSusStatus, listLocalPackages, openSusDatabase, susDbCacheKeys } from "../server/datasus.mjs";
 import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-sus-fila-"));
@@ -85,6 +85,9 @@ test("a API lê sus.sqlite em somente leitura (o worker é quem escreve)", async
   const st = await fetch(`${base}/api/admin/sus/status`, { headers: H() });
   assert.equal(st.status, 200);
   assert.equal((await st.json()).indexed, false);
+  // O cache de conexões da API tem só a de leitura (a importação roda na thread do worker).
+  const resolved = path.resolve(susDbPath);
+  assert.deepEqual(susDbCacheKeys().filter((k) => k.startsWith(resolved)), [`${resolved}|ro`]);
   const ro = openSusDatabase(susDbPath, { readOnly: true });
   assert.throws(() => ro.exec("DELETE FROM sus_packages"), /readonly/i);
 });

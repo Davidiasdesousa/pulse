@@ -197,9 +197,13 @@ export function openSusDatabase(susDbPath = resolveSusDbPath(), { readOnly = fal
   }
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   if (readOnly) {
-    if (!susDbCache.has(resolved)) {
+    // Revisao do M3b (menor 4): a API so abre conexao de escrita se o arquivo nao existe ou falta
+    // tabela/indice do schema (1o acesso antes do 1o sync). Ai a conexao e curta e espera a trava
+    // do worker (busy_timeout) em vez de falhar com SQLITE_BUSY.
+    if (!susDbCache.has(resolved) && !susSchemaCompleto(resolved)) {
       const boot = new DatabaseSync(resolved);
       try {
+        boot.exec("PRAGMA busy_timeout = 10000;");
         boot.exec("PRAGMA journal_mode = WAL;");
         ensureSusSchema(boot);
       } finally {
@@ -207,6 +211,7 @@ export function openSusDatabase(susDbPath = resolveSusDbPath(), { readOnly = fal
       }
     }
     const ro = new DatabaseSync(resolved, { readOnly: true });
+    ro.exec("PRAGMA busy_timeout = 5000;");
     ro.exec("PRAGMA temp_store = MEMORY;");
     susDbCache.set(chave, ro);
     return ro;
@@ -218,6 +223,40 @@ export function openSusDatabase(susDbPath = resolveSusDbPath(), { readOnly = fal
   ensureSusSchema(db);
   susDbCache.set(chave, db);
   return db;
+}
+
+/** Nomes de tabelas e indices que ensureSusSchema cria (calculado uma vez, num banco em memoria). */
+let susSchemaEsperado = null;
+const nomesDoSchema = (db) => db.prepare("SELECT type || ':' || name AS n FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'").all().map((r) => String(r.n));
+
+/** O arquivo ja existe com todo o schema? (so leitura: nao cria nem trava nada) */
+function susSchemaCompleto(resolved) {
+  if (!fs.existsSync(resolved)) return false;
+  if (!susSchemaEsperado) {
+    const mem = new DatabaseSync(":memory:");
+    try {
+      ensureSusSchema(mem);
+      susSchemaEsperado = nomesDoSchema(mem);
+    } finally {
+      mem.close();
+    }
+  }
+  let ro;
+  try {
+    ro = new DatabaseSync(resolved, { readOnly: true });
+    ro.exec("PRAGMA busy_timeout = 5000;");
+    const tem = new Set(nomesDoSchema(ro));
+    return susSchemaEsperado.every((n) => tem.has(n));
+  } catch {
+    return false;
+  } finally {
+    ro?.close();
+  }
+}
+
+/** Chaves abertas no cache de conexoes (testes: a API so tem a de leitura `|ro`). */
+export function susDbCacheKeys() {
+  return [...susDbCache.keys()];
 }
 
 export function closeSusDatabase(susDbPath = resolveSusDbPath()) {
