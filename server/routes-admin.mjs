@@ -10,6 +10,7 @@ import {
   makeId,
   makeToken,
   normalizePhoneDigits,
+  ordemMensagem,
   safeJsonParse,
 } from "./db.mjs";
 import { generatePixQr } from "./pix.mjs";
@@ -2853,7 +2854,7 @@ export function createAdminRouter(db) {
     for (const c of contatos) {
       dados.whatsapp.push({
         contato: c,
-        mensagens: await todos("SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at", c.id, clinic.id),
+        mensagens: await todos(`SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at, ${ordemMensagem(db)}`, c.id, clinic.id),
       });
     }
     await audit(db, req, "patient.export", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: patient.id } });
