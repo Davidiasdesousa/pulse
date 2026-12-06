@@ -99,7 +99,7 @@ afterEach(async () => {
 
 async function semTxAbertaPg(db) {
   const r = await admin.query(
-    "SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE application_name = $1 AND state <> 'idle'",
+    "SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE application_name = $1 AND datname = current_database() AND state <> 'idle'",
     [abertos.get(db)],
   );
   assert.equal(r.rows[0].n, 0, "nenhuma conexao do caso pode ficar em transacao");
