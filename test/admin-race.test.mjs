@@ -16,7 +16,24 @@ let base;
 let headers;
 let prof;
 let bruto;
+let profs = [];
 const gatilhos = [];
+// Gatilho dentro da tx: roda antes (ou, com `depois: true`, logo depois) de uma leitura que case
+// com `re` e com o 1o parametro `id`. Uma vez cada.
+const antesNaTx = [];
+const comAntes = (h) => ({
+  ...h,
+  one: async (s, p) => {
+    const acha = (depois) => antesNaTx.findIndex((g) => Boolean(g.depois) === depois && g.re.test(s) && p && p[0] === g.id);
+    let i = acha(false);
+    if (i >= 0) await antesNaTx.splice(i, 1)[0].fn();
+    const r = await h.one(s, p);
+    i = acha(true);
+    if (i >= 0) await antesNaTx.splice(i, 1)[0].fn();
+    return r;
+  },
+  tx: (fn) => h.tx((t) => fn(comAntes(t))),
+});
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a rechecagem dentro de db.tx, todas as escritas passariam.
@@ -31,6 +48,7 @@ before(async () => {
       if (i >= 0) await gatilhos.splice(i, 1)[0].fn();
       return r;
     },
+    tx: (fn) => lentoBase.tx((t) => fn(comAntes(t))),
   };
   const created = await createApp({
     db: lento,
@@ -49,6 +67,7 @@ before(async () => {
   headers = { "Content-Type": "application/json", Cookie: login.headers.get("set-cookie").split(";")[0] };
   const ctx = await (await fetch(`${base}/api/admin/context`, { headers })).json();
   prof = ctx.professionals[0];
+  profs = ctx.professionals;
 });
 
 after(async () => {
@@ -279,4 +298,77 @@ test("admin: PATCH que devolve a etapa atual fora do funil (active_patient) cont
   const row = await db.one("SELECT name, stage FROM patients WHERE id = ?", [id]);
   assert.equal(row.name, "Etapa Aceite 2");
   assert.equal(row.stage, "active_patient");
+});
+
+// Deadlock da FK (revisao M2-T5): INSERT de uma consulta de P pega FOR KEY SHARE em P. Se a
+// releitura do paciente fosse FOR UPDATE, o PATCH (que ja gravou em P) e o POST (que ja inseriu a
+// consulta e espera P) esperariam um pelo outro: 40P01 no Postgres. Com FOR NO KEY UPDATE, os dois passam.
+test("admin: concluir a consulta de P e criar outra consulta de P ao mesmo tempo não dá deadlock", async () => {
+  const outro = profs.find((p) => p.id !== prof.id);
+  assert.ok(outro, "a clinica demo tem mais de um profissional");
+  const rp = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: "Deadlock FK", phone: "11977123441" }) });
+  assert.equal(rp.status, 201);
+  const pid = (await rp.json()).patient.id;
+  const ra = await fetch(`${base}/api/admin/appointments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ professionalId: prof.id, startsAt: "2031-03-15T09:00:00-03:00", durationMin: 30, patientId: pid }),
+  });
+  assert.equal(ra.status, 201);
+  const a1 = (await ra.json()).appointment.id;
+  let nova;
+  // Antes da releitura de P no PATCH (que ja fez UPDATE em P): dispara a criacao e espera ela
+  // inserir a consulta (KEY SHARE em P) e parar na releitura de P.
+  antesNaTx.push({
+    re: /SELECT id, stage, stage_history_json FROM patients/,
+    id: pid,
+    fn: async () => {
+      nova = fetch(`${base}/api/admin/appointments`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ professionalId: outro.id, startsAt: "2031-03-15T14:00:00-03:00", durationMin: 30, patientId: pid }),
+      });
+      await new Promise((ok) => setTimeout(ok, 300));
+    },
+  });
+  const patch = await fetch(`${base}/api/admin/appointments/${a1}`, { method: "PATCH", headers, body: JSON.stringify({ status: "completed" }) });
+  const criada = await nova;
+  assert.equal(antesNaTx.length, 0, "o gatilho rodou");
+  assert.equal(patch.status, 200, JSON.stringify(await patch.clone().json()));
+  assert.equal(criada.status, 201, JSON.stringify(await criada.clone().json()));
+  const n = await db.one("SELECT COUNT(*) AS n FROM appointments WHERE patient_id = ?", [pid]);
+  assert.equal(Number(n.n), 2);
+});
+
+// Trava da proposta (FOR NO KEY UPDATE na releitura do PATCH): o aceite publico entra logo depois
+// da releitura e espera; sem a trava ele grava no meio e o PATCH sobrescreve o status com o lido.
+test("admin: aceite público no meio do PATCH da proposta espera a vez e não se perde", async () => {
+  const rp = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: "Proposta Trava", phone: "11977123451" }) });
+  const pid = (await rp.json()).patient.id;
+  const rc = await fetch(`${base}/api/admin/patients/${pid}/proposals`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "Plano trava", totalCents: 100000, depositCents: 0, items: [{ name: "Item", qty: 1, unitCents: 100000 }] }),
+  });
+  assert.equal(rc.status, 201);
+  const prop = (await rc.json()).proposal;
+  let aceite;
+  antesNaTx.push({
+    re: /SELECT \* FROM proposals WHERE id = \?/,
+    id: prop.id,
+    depois: true,
+    fn: async () => {
+      aceite = fetch(`${base}/api/public/proposal/${prop.token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
+      await new Promise((ok) => setTimeout(ok, 300));
+    },
+  });
+  const patch = await fetch(`${base}/api/admin/proposals/${prop.id}`, { method: "PATCH", headers, body: JSON.stringify({ title: "Plano trava 2" }) });
+  const ra = await aceite;
+  assert.equal(antesNaTx.length, 0, "o gatilho rodou");
+  assert.equal(patch.status, 200);
+  assert.equal(ra.status, 200, JSON.stringify(await ra.clone().json()));
+  const row = await db.one("SELECT title, status, accepted_at FROM proposals WHERE id = ?", [prop.id]);
+  assert.equal(row.title, "Plano trava 2");
+  assert.equal(row.status, "accepted", "o aceite sobrevive ao PATCH do título");
+  assert.ok(row.accepted_at);
 });
