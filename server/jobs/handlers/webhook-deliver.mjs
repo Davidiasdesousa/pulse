@@ -4,7 +4,8 @@ import { conferirUrlDeWebhook, deliverWebhook } from "../../webhooks.mjs";
  * `webhook.deliver`: uma entrega de um evento a um webhook (spec §4.3). Cada tentativa grava a
  * sua linha em webhook_logs; resposta não-2xx ou erro de rede lança, e a fila tenta de novo
  * (5 tentativas, backoff exponencial). Webhook apagado ou desligado depois do evento: nada a
- * fazer. Endereço que o porteiro de SSRF recusa é erro de cadastro, não de rede: não retenta.
+ * fazer. Endereço que o porteiro de SSRF recusa (`PULSO_SSRF_BLOCKED`) é erro de cadastro, não de
+ * rede: não retenta. Qualquer outro erro (inclusive de DNS) retenta.
  *
  * @param {{ db: import("../../data/db.mjs").Db }} deps
  */
@@ -16,8 +17,10 @@ export function createWebhookDeliverHandler({ db }) {
     if (r.ok) return { statusCode: r.statusCode };
     try {
       await conferirUrlDeWebhook(hook.url);
-    } catch {
-      return { blocked: true };
+    } catch (err) {
+      // Só o porteiro de SSRF é definitivo. DNS fora do ar (EAI_AGAIN, ENOTFOUND, SERVFAIL...) é
+      // temporário: cai no throw abaixo e a fila tenta de novo.
+      if (/** @type {any} */ (err)?.code === "PULSO_SSRF_BLOCKED") return { blocked: true };
     }
     throw new Error(`webhook ${hook.id}: ${r.errorMessage || `HTTP ${r.statusCode}`}`);
   };

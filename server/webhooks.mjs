@@ -159,7 +159,10 @@ async function dispatchWebhookEventInterno(db, clinicId, event, payload) {
       matching.map((hook) =>
         jobs
           .enqueue(QUEUES.WEBHOOK_DELIVER, { webhookId: hook.id, clinicId: hook.clinic_id, event, payload, eventId })
-          .catch(() => null),
+          .catch((err) => {
+            console.error(`[webhooks] evento ${event} (${eventId}) não entrou na fila do webhook ${hook.id}: ${err?.message || err}`);
+            return null;
+          }),
       ),
     );
   }

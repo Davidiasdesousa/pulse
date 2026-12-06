@@ -6,7 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { dispatchWebhookEvent } from "../server/webhooks.mjs";
-import { QUEUES } from "../server/jobs/boss.mjs";
+import { DEAD_LETTER, QUEUES } from "../server/jobs/boss.mjs";
+import { createWebhookDeliverHandler } from "../server/jobs/handlers/webhook-deliver.mjs";
+import { __netGuardTest } from "../server/net-guard.mjs";
 import { PG_TEST_URL, apagarDbsDeTeste, criarBancoDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wh-fila-"));
@@ -99,4 +101,46 @@ test("webhook sempre fora do ar: 5 tentativas e desiste; webhook desligado não 
   await jobs.enqueue(QUEUES.WEBHOOK_DELIVER, { webhookId: id, clinicId, event: "appointment.created", payload: { n: 2 } });
   await jobs.drain({ timeoutMs: 10_000 });
   assert.equal(r.recebidos.length, 5);
+});
+
+test("pg-boss: 5 tentativas, desiste e o job vai para a fila de falhas", { skip: PG_TEST_URL ? false : "sem PULSO_TEST_DATABASE_URL" }, async () => {
+  const banco = await criarBancoDeTeste();
+  bancos.push(banco);
+  const { db, jobs } = await createApp({
+    ...base("c"),
+    databaseUrl: banco.url,
+    jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WEBHOOK_DELIVER]: { retryDelay: 1, retryBackoff: false } } },
+  });
+  fechar.push(() => db.close());
+  assert.equal(jobs.driver, "pgboss");
+  const r = await receptor([500, 500, 500, 500, 500, 500, 500]);
+  fechar.push(r.close);
+  const { clinicId } = await criarWebhook(db, r.url);
+  await dispatchWebhookEvent(db, clinicId, "appointment.created", { n: 1 });
+  await jobs.drain({ queues: [QUEUES.WEBHOOK_DELIVER], timeoutMs: 40_000 });
+  assert.equal(r.recebidos.length, 5);
+  const boss = /** @type {any} */ (jobs).boss;
+  const estados = await boss.getDb().executeSql("SELECT name, state FROM pgboss.job WHERE name = ANY($1)", [[QUEUES.WEBHOOK_DELIVER, DEAD_LETTER[QUEUES.WEBHOOK_DELIVER]]]);
+  assert.deepEqual(estados.rows.map((x) => `${x.name}:${x.state}`).sort(), [`${DEAD_LETTER[QUEUES.WEBHOOK_DELIVER]}:created`, `${QUEUES.WEBHOOK_DELIVER}:failed`]);
+});
+
+test("DNS temporário retenta; só o porteiro de SSRF desiste na hora", async () => {
+  const antes = process.env.PULSO_ALLOW_PRIVATE_GATEWAYS;
+  process.env.PULSO_ALLOW_PRIVATE_GATEWAYS = "0";
+  const hook = { id: "wh_dns", clinic_id: "cl_x", url: "https://hooks.exemplo.com.br/x", secret: "", active: 1 };
+  const db = /** @type {any} */ ({ one: async () => hook, run: async () => ({ changes: 1 }) });
+  const handler = createWebhookDeliverHandler({ db });
+  const data = { webhookId: hook.id, clinicId: hook.clinic_id, event: "appointment.created", payload: {}, eventId: "evt_1" };
+  try {
+    for (const code of ["EAI_AGAIN", "ENOTFOUND"]) {
+      __netGuardTest.lookup = (_h, _o, cb) => cb(Object.assign(new Error(`getaddrinfo ${code}`), { code }));
+      await assert.rejects(handler(data), /webhook wh_dns/, `${code} deve retentar`);
+    }
+    __netGuardTest.lookup = (_h, _o, cb) => cb(null, [{ address: "10.0.0.7", family: 4 }]);
+    assert.deepEqual(await handler(data), { blocked: true });
+  } finally {
+    __netGuardTest.lookup = null;
+    if (antes === undefined) delete process.env.PULSO_ALLOW_PRIVATE_GATEWAYS;
+    else process.env.PULSO_ALLOW_PRIVATE_GATEWAYS = antes;
+  }
 });
