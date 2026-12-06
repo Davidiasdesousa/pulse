@@ -1,0 +1,114 @@
+/* Cobrança (M7-T5/T8): assinatura em "Minha conta", faixas do painel e somente leitura. */
+
+/* ---------- Assinatura (Minha conta) ---------- */
+.mc-assinatura-detalhe {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.mc-assinatura-atual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.mc-planos {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.mc-planos-lista {
+  display: grid;
+  gap: var(--sp-2);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.mc-plano {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--info-borda);
+  border-radius: var(--raio-controle);
+  cursor: pointer;
+}
+
+.mc-plano.is-escolhido {
+  background-color: var(--info-suave);
+  border-color: var(--info);
+}
+
+.mc-plano.is-indisponivel {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.mc-documento {
+  display: grid;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+}
+
+/* ---------- Faixas do painel (M7-T8) ---------- */
+.faixa-cobranca {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+  border-radius: var(--raio-controle);
+  border: 1px solid var(--info-borda);
+  background-color: var(--info-suave);
+  color: var(--tinta-1);
+  font-size: var(--fs-sm);
+}
+
+.faixa-cobranca > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.faixa-cobranca svg {
+  flex: none;
+}
+
+.faixa-cobranca.is-alerta {
+  border-color: var(--alerta-borda);
+  background-color: var(--alerta-suave);
+}
+
+.faixa-cobranca.is-erro {
+  border-color: var(--erro-borda);
+  background-color: var(--erro-suave);
+}
+
+.faixa-cobranca.is-pulso {
+  animation: faixa-cobranca-pulso 0.6s ease-in-out 2;
+}
+
+@keyframes faixa-cobranca-pulso {
+  50% {
+    transform: scale(1.01);
+  }
+}
+
+/* ---------- Somente leitura: ações de gravar desligadas no painel ----------
+   O servidor é quem barra (423 ACCOUNT_READ_ONLY); aqui é só para a pessoa não clicar em vão.
+   Vale para os botões principais e qualquer elemento marcado com data-escrita, dentro da área
+   das páginas; data-leitura libera (pagar a fatura, filtros). */
+[data-somente-leitura="1"] .pulso-main-inner .btn-primary:not([data-leitura]),
+[data-somente-leitura="1"] .pulso-main-inner button[type="submit"]:not([data-leitura]),
+[data-somente-leitura="1"] .pulso-main-inner [data-escrita] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .faixa-cobranca.is-pulso {
+    animation: none;
+  }
+}

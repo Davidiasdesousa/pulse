@@ -11,8 +11,8 @@ import { apagarDbsDeTeste, dbDeTeste } from "./pg.mjs";
 export const SENHA = "senha-bem-forte-123";
 const fetchReal = globalThis.fetch;
 
-/** Sobe o app num banco de teste. Chame `fechar()` no `after`. */
-export async function subirApp(prefixo) {
+/** Sobe o app num banco de teste. Chame `fechar()` no `after`. `extra` vai para o createApp. */
+export async function subirApp(prefixo, extra = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `pulso-${prefixo}-`));
   process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
   const { createApp } = await import("../../server/index.mjs");
@@ -23,6 +23,7 @@ export async function subirApp(prefixo) {
     whatsappDir: tmpDir,
     examesDir: path.join(tmpDir, "exames"),
     midiaDir: path.join(tmpDir, "midia"),
+    ...extra,
   });
   const server = created.app.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));

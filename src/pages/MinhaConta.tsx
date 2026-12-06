@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Headset, ShieldCheck } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { carregarMinhaConta, type MinhaConta as Dados } from "../lib/api-conta";
+import { AssinaturaConta } from "../components/AssinaturaConta";
 import "../styles/superadmin.css";
 
 const STATUS: Record<Dados["account"]["status"], string> = {
@@ -91,10 +92,7 @@ export const MinhaConta: React.FC = () => {
                 ? `Plano ${dados.account.planId}.`
                 : "Sem plano escolhido."}
           </span>
-          <span className="sa-heroi-sub">
-            {/* M7-T5: escolher o plano e pagar pelo Asaas entram aqui. */}
-            A escolha do plano e o pagamento chegam em breve nesta tela. Até lá, fale com o suporte para assinar.
-          </span>
+          <AssinaturaConta />
         </section>
 
         <section className="panel" aria-labelledby="mc-dados">

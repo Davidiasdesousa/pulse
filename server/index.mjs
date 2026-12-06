@@ -26,6 +26,7 @@ import { validarConfigSaas } from "./contas.mjs"; // [trilha B]
 import { createMinhaContaRouter } from "./minha-conta.mjs"; // [trilha B]
 import { validarPlanoPadrao } from "./billing/planos.mjs"; // [trilha B]
 import { createBillingWebhookRouter } from "./billing/webhook.mjs"; // [trilha B]
+import { createBillingRouter } from "./billing/checkout.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -85,6 +86,7 @@ export async function createApp({
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
+  billingAsaas = null, // [trilha B] M7-T5: fabrica do cliente Asaas (os testes injetam um servidor falso)
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
@@ -186,6 +188,8 @@ export async function createApp({
   app.use("/api/admin/conta", createMinhaContaRouter(db));
   // Webhook do Asaas (M7-T6): token proprio no header, fora do CSRF (nao usa cookie).
   app.use("/api/public/billing", createBillingWebhookRouter(db, { mailer, log }));
+  // Assinatura no painel e status para as faixas (M7-T5/T8): livre em somente leitura.
+  app.use("/api/admin/billing", createBillingRouter(db, { asaas: billingAsaas, log }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas

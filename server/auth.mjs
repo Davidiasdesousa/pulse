@@ -316,6 +316,8 @@ export function isAllowedByAccess(req) {
   const clinical = a.has("profissional") || a.has("enfermagem");
 
   if (path === "/context") return m === "GET";
+  // Status da cobranca (faixas e botoes em somente leitura, M7-T8): todo mundo da clinica le.
+  if (path === "/billing/status") return m === "GET";
   // Fila, tarefas, exames e anexos: o roteador de atendimento confere acesso por acao.
   if (/^\/(fila|tarefas|exames|anexos)(\/|$)/.test(path)) return true;
   if (path === "/patients") return m === "GET" || m === "POST";
