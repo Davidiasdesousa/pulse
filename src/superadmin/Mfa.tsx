@@ -1,6 +1,6 @@
 /* Segundo fator do superadmin: cadastro do autenticador no primeiro acesso e código a cada login. */
-import React, { useEffect, useState } from "react";
-import { ArrowRight, Copy, KeyRound } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowRight, Copy, KeyRound, RefreshCw } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { apiPlatform, type TotpSetup } from "../lib/api-platform";
 import { ContaMoldura } from "../components/ContaMoldura";
@@ -20,14 +20,27 @@ export const Mfa: React.FC<Props> = ({ totpEnabled, email, theme, onToggleTheme,
   const [erro, setErro] = useState("");
   const [busy, setBusy] = useState(false);
   const [copiado, setCopiado] = useState(false);
+  const [ativacao, setAtivacao] = useState("");
 
-  useEffect(() => {
-    if (totpEnabled) return;
-    apiPlatform
-      .totpSetup()
-      .then(setSetup)
-      .catch((e) => setErro(e instanceof Error ? e.message : "Não deu para gerar o código do autenticador."));
-  }, [totpEnabled]);
+  /*
+   * Primeiro acesso: o código de ativação (impresso pela CLI de quem administra a plataforma)
+   * libera o cadastro. O servidor devolve o segredo pendente, o mesmo a cada vez, então
+   * recarregar a tela não troca o QR; "Gerar outra chave" pede um novo.
+   */
+  async function pedirSegredo(e: React.FormEvent | null, novo = false) {
+    e?.preventDefault();
+    setErro("");
+    if (ativacao.replace(/[^A-Za-z0-9]/g, "").length < 12) return setErro("Digite o código de ativação que você recebeu (12 letras e números).");
+    setBusy(true);
+    try {
+      setSetup(await apiPlatform.totpSetup(ativacao, novo));
+      setCopiado(false);
+    } catch (err) {
+      setErro(err instanceof ApiError ? err.message : "Não deu para gerar o código do autenticador.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
@@ -54,7 +67,9 @@ export const Mfa: React.FC<Props> = ({ totpEnabled, email, theme, onToggleTheme,
       subtitulo={
         totpEnabled
           ? `Entrou como ${email}. Abra o aplicativo autenticador e digite o código de 6 números.`
-          : "O painel da plataforma exige um segundo fator. Escaneie o QR (ou digite a chave) no Google Authenticator, 1Password ou similar."
+          : setup
+            ? "Escaneie o QR (ou digite a chave) no Google Authenticator, 1Password ou similar e confirme com o código de 6 números."
+            : "O painel da plataforma exige um segundo fator. Para começar, digite o código de ativação que você recebeu de quem administra a plataforma."
       }
       theme={theme}
       onToggleTheme={onToggleTheme}
@@ -80,9 +95,39 @@ export const Mfa: React.FC<Props> = ({ totpEnabled, email, theme, onToggleTheme,
               <Copy size={14} strokeWidth={2} />
               <span>{copiado ? "Copiada" : "Copiar chave"}</span>
             </button>
+            <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void pedirSegredo(null, true)}>
+              <RefreshCw size={14} strokeWidth={2} />
+              <span>Gerar outra chave</span>
+            </button>
           </div>
         </div>
       )}
+      {!totpEnabled && !setup && (
+        <form className="auth-form" onSubmit={(e) => void pedirSegredo(e)} noValidate>
+          <div className="field">
+            <label className="field-label" htmlFor="sa-ativacao">
+              Código de ativação
+            </label>
+            <input
+              id="sa-ativacao"
+              className="input sa-mono"
+              autoComplete="off"
+              maxLength={20}
+              placeholder="XXXX-XXXX-XXXX"
+              value={ativacao}
+              onChange={(e) => setAtivacao(e.target.value.toUpperCase())}
+              autoFocus
+              required
+            />
+          </div>
+          <button type="submit" className="btn btn-primary btn-lg" disabled={busy}>
+            <KeyRound size={18} strokeWidth={2} />
+            <span>{busy ? "Conferindo..." : "Continuar"}</span>
+            <ArrowRight size={18} strokeWidth={2} />
+          </button>
+        </form>
+      )}
+      {(totpEnabled || setup) && (
       <form className="auth-form" onSubmit={enviar} noValidate>
         <div className="field">
           <label className="field-label" htmlFor="sa-codigo">
@@ -107,6 +152,7 @@ export const Mfa: React.FC<Props> = ({ totpEnabled, email, theme, onToggleTheme,
           <ArrowRight size={18} strokeWidth={2} />
         </button>
       </form>
+      )}
       <div className="auth-links-row">
         <button type="button" className="auth-text-link sa-link-btn" onClick={onSair}>
           Sair

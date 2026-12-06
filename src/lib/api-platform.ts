@@ -171,7 +171,9 @@ type AcaoConta = "suspend" | "reactivate" | "extend-trial" | "change-plan";
 
 export const apiPlatform = {
   status: () => chamar<PlatformStatus>("/api/platform/auth/status"),
-  totpSetup: () => chamar<TotpSetup>("/api/platform/auth/totp/setup", { method: "POST", body: {} }),
+  /** Exige o código de ativação da CLI. Devolve o segredo pendente; `novo` gera outro. */
+  totpSetup: (activationCode: string, novo = false) =>
+    chamar<TotpSetup>("/api/platform/auth/totp/setup", { method: "POST", body: { activationCode, novo } }),
   totpConfirm: (code: string) => chamar<{ ok: boolean; mfaExpiresAt: string }>("/api/platform/auth/totp/confirm", { method: "POST", body: { code } }),
   mfa: (code: string) => chamar<{ ok: boolean; mfaExpiresAt: string }>("/api/platform/auth/mfa", { method: "POST", body: { code } }),
   overview: () => chamar<Overview>("/api/platform/overview"),
@@ -215,6 +217,8 @@ export const ACAO_LABEL: Record<string, string> = {
   "impersonate.start": "Acesso de suporte aberto",
   "impersonate.end": "Acesso de suporte encerrado",
   "mfa.setup": "Autenticador gerado",
+  "mfa.activation_failed": "Código de ativação recusado",
+  "admin.activation_code": "Código de ativação gerado (CLI)",
   "mfa.enroll": "Autenticador ativado",
   "mfa.enroll_failed": "Código errado no cadastro",
   "mfa.ok": "Entrou com o código",
