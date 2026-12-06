@@ -25,6 +25,7 @@ import {
   formatDateBr,
   type AdminContextResponse,
 } from "../lib/api";
+import { centavosDe, dinheiroDeCentavos, formataTelefone, mascaraCpf, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
 import { BodyMap, bodyMarkSummary, type BodyMark, type BodyMarkHistory } from "./BodyMap";
 import { ExamesPanel } from "./ExamesPanel";
 import { AnexosPanel } from "./AnexosPanel";
@@ -248,15 +249,15 @@ export const PatientDrawer360: React.FC<{
       const p = res.patient;
       setForm({
         name: p.name || "",
-        phone: p.phone || "",
+        phone: mascaraTelefone(p.phone || ""),
         email: p.email || "",
-        cpf: p.cpf || "",
+        cpf: mascaraCpf(p.cpf || ""),
         birthDate: p.birthDate || "",
         bloodType: p.bloodType || "",
         allergies: p.allergies || "",
         medications: p.medications || "",
         chiefComplaint: p.chiefComplaint || "",
-        estimatedValueReais: p.estimatedValueCents ? (p.estimatedValueCents / 100).toFixed(2) : "",
+        estimatedValueReais: dinheiroDeCentavos(p.estimatedValueCents),
         notes: p.notes || "",
       });
       if (!soap.professionalId && (myProfessionalId || context?.professionals?.[0]?.id)) {
@@ -406,9 +407,7 @@ export const PatientDrawer360: React.FC<{
     e.preventDefault();
     if (!patient) return;
     try {
-      const valCents = Math.round(
-        (parseFloat(form.estimatedValueReais.replace(",", ".")) || 0) * 100,
-      );
+      const valCents = centavosDe(form.estimatedValueReais);
       const cadastro: Record<string, unknown> = {
         name: form.name,
         phone: form.phone,
@@ -483,7 +482,7 @@ export const PatientDrawer360: React.FC<{
       .map((it) => ({
         title: it.title.trim(),
         qty: Math.max(1, Number(it.qty) || 1),
-        unitCents: Math.round((parseFloat(it.unitReais.replace(",", ".")) || 0) * 100),
+        unitCents: centavosDe(it.unitReais),
       }));
     if (!propTitle.trim() || validItems.length === 0) {
       setFeedback({ kind: "err", msg: "Informe o título e ao menos um item do plano." });
@@ -566,9 +565,9 @@ export const PatientDrawer360: React.FC<{
                 <div className="p360-title-wrap">
                   <h2 className="p360-name">{patient?.name || "Carregando ficha..."}</h2>
                   <div className="p360-contact-line">
-                    <span className="mono">{patient?.phone || "—"}</span>
+                    <span className="mono">{formataTelefone(patient?.phone) || "—"}</span>
                     {patient?.email && <span>· {patient.email}</span>}
-                    {patient?.cpf && <span className="mono">· CPF {patient.cpf}</span>}
+                    {patient?.cpf && <span className="mono">· CPF {mascaraCpf(patient.cpf)}</span>}
                   </div>
                 </div>
                 {asPage ? (
@@ -789,8 +788,11 @@ export const PatientDrawer360: React.FC<{
                         <label className="field-label">Telefone / WhatsApp</label>
                         <input
                           className="input mono"
+                          type="tel"
+                          inputMode="tel"
+                          placeholder="(11) 99999-9999"
                           value={form.phone}
-                          onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                          onChange={(e) => setForm({ ...form, phone: mascaraTelefone(e.target.value) })}
                         />
                       </div>
                       <div>
@@ -805,8 +807,10 @@ export const PatientDrawer360: React.FC<{
                         <label className="field-label">CPF</label>
                         <input
                           className="input mono"
+                          inputMode="numeric"
+                          placeholder="000.000.000-00"
                           value={form.cpf}
-                          onChange={(e) => setForm({ ...form, cpf: e.target.value })}
+                          onChange={(e) => setForm({ ...form, cpf: mascaraCpf(e.target.value) })}
                         />
                       </div>
                       <div>
@@ -823,8 +827,10 @@ export const PatientDrawer360: React.FC<{
                         <label className="field-label">Valor estimado (R$)</label>
                         <input
                           className="input mono"
+                          inputMode="decimal"
+                          placeholder="0,00"
                           value={form.estimatedValueReais}
-                          onChange={(e) => setForm({ ...form, estimatedValueReais: e.target.value })}
+                          onChange={(e) => setForm({ ...form, estimatedValueReais: mascaraDinheiro(e.target.value) })}
                         />
                       </div>
                       )}
@@ -1258,10 +1264,11 @@ export const PatientDrawer360: React.FC<{
                           <input
                             className="input mono"
                             placeholder="Valor R$"
+                            inputMode="decimal"
                             value={it.unitReais}
                             onChange={(e) => {
                               const next = [...propItems];
-                              next[idx] = { ...it, unitReais: e.target.value };
+                              next[idx] = { ...it, unitReais: mascaraDinheiro(e.target.value) };
                               setPropItems(next);
                             }}
                           />

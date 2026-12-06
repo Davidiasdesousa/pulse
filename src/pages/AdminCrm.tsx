@@ -12,11 +12,13 @@ import {
 } from "lucide-react";
 import {
   api,
+  ApiError,
   formatCurrency,
   formatDateBr,
   type AdminContextResponse,
 } from "../lib/api";
 import { PatientDrawer360 } from "../components/PatientDrawer360";
+import { centavosDe, mascaraDinheiro, mascaraTelefone, telefoneValido } from "../lib/mascaras";
 
 interface CrmStage {
   key: string;
@@ -68,9 +70,11 @@ export const AdminCrm: React.FC<{
     phone: "",
     email: "",
     stage: "lead_site",
-    estimatedValueReais: "450",
+    estimatedValueReais: "450,00",
     chiefComplaint: "",
   });
+  const [newError, setNewError] = useState("");
+  const [newBusy, setNewBusy] = useState(false);
 
   const loadPatients = useCallback(async () => {
     setLoading(true);
@@ -109,12 +113,14 @@ export const AdminCrm: React.FC<{
 
   const filteredPatients = useMemo(() => {
     const q = search.trim().toLowerCase();
+    // Telefone salvo só com dígitos: "(27) 9987" acha "5527998759669".
+    const qDigitos = q.replace(/\D/g, "");
     return (data?.patients || []).filter((p) => {
       if (sourceFilter && p.source !== sourceFilter) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        (p.phone || "").toLowerCase().includes(q) ||
+        (qDigitos.length >= 3 && (p.phone || "").replace(/\D/g, "").includes(qDigitos)) ||
         (p.chiefComplaint || "").toLowerCase().includes(q) ||
         (p.email || "").toLowerCase().includes(q)
       );
@@ -147,24 +153,40 @@ export const AdminCrm: React.FC<{
 
   const handleCreatePatient = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newForm.name.trim()) return;
-    await api.admin.createPatient({
-      name: newForm.name.trim(),
-      phone: newForm.phone.trim(),
-      email: newForm.email.trim(),
-      stage: newForm.stage,
-      estimatedValueCents: Math.round(
-        (parseFloat(newForm.estimatedValueReais.replace(",", ".")) || 0) * 100,
-      ),
-      chiefComplaint: newForm.chiefComplaint.trim(),
-    });
+    if (newBusy) return;
+    if (!newForm.name.trim()) {
+      setNewError("Informe o nome do paciente.");
+      return;
+    }
+    // O WhatsApp é a chave do paciente na clínica: sem ele o servidor recusa (INVALID_PHONE).
+    if (!telefoneValido(newForm.phone)) {
+      setNewError("Informe o WhatsApp/telefone com DDD, ex.: (11) 99999-9999.");
+      return;
+    }
+    setNewBusy(true);
+    setNewError("");
+    try {
+      await api.admin.createPatient({
+        name: newForm.name.trim(),
+        phone: newForm.phone.trim(),
+        email: newForm.email.trim(),
+        stage: newForm.stage,
+        estimatedValueCents: centavosDe(newForm.estimatedValueReais),
+        chiefComplaint: newForm.chiefComplaint.trim(),
+      });
+    } catch (err) {
+      setNewError(err instanceof ApiError ? err.message : "Não foi possível salvar o paciente. Tente de novo.");
+      return;
+    } finally {
+      setNewBusy(false);
+    }
     setNewOpen(false);
     setNewForm({
       name: "",
       phone: "",
       email: "",
       stage: "lead_site",
-      estimatedValueReais: "450",
+      estimatedValueReais: "450,00",
       chiefComplaint: "",
     });
     await loadPatients();
@@ -185,7 +207,14 @@ export const AdminCrm: React.FC<{
           <button type="button" className="btn btn-secondary" onClick={loadPatients}>
             <RefreshCw size={15} /> Atualizar
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setNewOpen(true)}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setNewError("");
+              setNewOpen(true);
+            }}
+          >
             <UserPlus size={15} /> Novo paciente
           </button>
         </div>
@@ -395,12 +424,15 @@ export const AdminCrm: React.FC<{
                 />
               </div>
               <div>
-                <label className="field-label">WhatsApp</label>
+                <label className="field-label">WhatsApp *</label>
                 <input
                   className="input mono"
-                  placeholder="5511999990000"
+                  type="tel"
+                  inputMode="tel"
+                  required
+                  placeholder="(11) 99999-9999"
                   value={newForm.phone}
-                  onChange={(e) => setNewForm({ ...newForm, phone: e.target.value })}
+                  onChange={(e) => setNewForm({ ...newForm, phone: mascaraTelefone(e.target.value) })}
                 />
               </div>
               <div>
@@ -429,8 +461,10 @@ export const AdminCrm: React.FC<{
                 <label className="field-label">Valor potencial (R$)</label>
                 <input
                   className="input mono"
+                  inputMode="decimal"
+                  placeholder="0,00"
                   value={newForm.estimatedValueReais}
-                  onChange={(e) => setNewForm({ ...newForm, estimatedValueReais: e.target.value })}
+                  onChange={(e) => setNewForm({ ...newForm, estimatedValueReais: mascaraDinheiro(e.target.value) })}
                 />
               </div>
               <div>
@@ -442,8 +476,13 @@ export const AdminCrm: React.FC<{
                   onChange={(e) => setNewForm({ ...newForm, chiefComplaint: e.target.value })}
                 />
               </div>
-              <button type="submit" className="btn btn-primary">
-                <Plus size={15} /> Salvar paciente
+              {newError && (
+                <p className="p360-feedback-err" role="alert" style={{ margin: 0 }}>
+                  {newError}
+                </p>
+              )}
+              <button type="submit" className="btn btn-primary" disabled={newBusy}>
+                <Plus size={15} /> {newBusy ? "Salvando…" : "Salvar paciente"}
               </button>
             </form>
           </div>

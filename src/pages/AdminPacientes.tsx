@@ -113,6 +113,20 @@ export const AdminPacientes: React.FC<{ context: AdminContextResponse; onRefresh
     void load();
   }, [load, context?.clinic?.id]);
 
+  // Paciente criado em outra aba ou tela (Kanban, agenda, WhatsApp): a lista se atualiza quando a
+  // janela volta ao foco, sem precisar recarregar a página.
+  useEffect(() => {
+    const aoVoltar = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    window.addEventListener("focus", aoVoltar);
+    document.addEventListener("visibilitychange", aoVoltar);
+    return () => {
+      window.removeEventListener("focus", aoVoltar);
+      document.removeEventListener("visibilitychange", aoVoltar);
+    };
+  }, [load]);
+
   const withSegments = useMemo(
     () => (patients || []).map((p) => ({ p, seg: segmentsOf(p) })),
     [patients],
