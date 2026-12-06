@@ -28,6 +28,8 @@ export function isDemoEnabled() {
 
 export const DEMO_EMAIL = "admin@pulso.clinic";
 export const DEMO_PASSWORD = "pulso2026";
+/** Chave de API da clinica de exemplo (valor publico no repositorio): so vale com o demo ligado. */
+export const DEMO_API_KEY = "pls_live_demo_helena_2026_pulso";
 
 export function getTrustProxySetting() {
   const raw = String(process.env.PULSO_TRUST_PROXY || "").trim();

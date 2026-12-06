@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import { hashPassword, hashSecret } from "./db.mjs";
 import { generatePixPayload } from "./pix.mjs";
 import { lockResource } from "./data/locks.mjs";
+import { isSaasMode } from "./contas.mjs";
+import { DEMO_API_KEY } from "./security.mjs";
 
 const DEFAULT_HOURS = {
   0: { enabled: false, start: "08:00", end: "12:00", lunchStart: "", lunchEnd: "" },
@@ -164,6 +166,13 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
     const existing = await tx.one("SELECT COUNT(*) AS total FROM clinics");
     if (!force && existing && existing.total > 0) {
       return { seeded: false, reason: "already_populated" };
+    }
+    // Revisao M11 (dados I-1 e menor 5): no SaaS os exemplos (conta sem dono, site e agendamento
+    // publicos) so entram com PULSO_DEMO=1 e so num banco novo. Conta existente (mesmo purgada)
+    // quer dizer que o banco ja e de producao: clinicas zeradas nao trazem os exemplos de volta.
+    if (!force && isSaasMode()) {
+      if (process.env.PULSO_DEMO !== "1") return { seeded: false, reason: "saas_sem_demo" };
+      if (Number((await tx.one("SELECT COUNT(*) AS n FROM accounts"))?.n || 0) > 0) return { seeded: false, reason: "already_populated" };
     }
 
     if (force) {
@@ -1754,8 +1763,8 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       makeInstant(-1, 15, 1, now)
 ]);
 
-    const demoKeyRaw = "pls_live_demo_helena_2026_pulso";
-    await tx.run(`
+    // Revisao M11 (dados I-1): a chave demo (valor publico, leitura e escrita) so com o demo ligado.
+    if (withDemoUser) await tx.run(`
       INSERT INTO api_keys (id, clinic_id, name, key_prefix, key_hash, scopes_json, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
     `, [
@@ -1763,7 +1772,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       "cli_helena",
       "Integração n8n / ZapFlow (Demo)",
       "pls_live_demo",
-      hashSecret(demoKeyRaw),
+      hashSecret(DEMO_API_KEY),
       JSON.stringify(["read", "write"]),
       nowIso
 ]);

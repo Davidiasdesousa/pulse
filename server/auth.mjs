@@ -16,6 +16,7 @@ import {
   verifyPasswordAsync,
 } from "./db.mjs";
 import {
+  DEMO_API_KEY,
   DEMO_EMAIL,
   DEMO_PASSWORD,
   audit,
@@ -885,6 +886,9 @@ export async function hardenInstallation(db, { log = console } = {}) {
         `[pulso] Conta demo ${DEMO_EMAIL} (senha publica) foi DESATIVADA porque o modo demo esta desligado.`,
       );
     }
+    // Revisao M11 (dados I-1): a chave de API demo tem valor publico (seed.mjs); sem o demo, fora.
+    const chaves = await db.run("UPDATE api_keys SET active = 0 WHERE active = 1 AND (id = 'key_demo_01' OR key_hash = ?)", [hashSecret(DEMO_API_KEY)]);
+    if (chaves?.changes) log.warn?.("[pulso] Chave de API demo (valor publico) DESATIVADA porque o modo demo esta desligado.");
   }
   const activeUsers = (await db.one("SELECT COUNT(*) AS n FROM users WHERE active = 1"))?.n || 0;
   const totalUsers = (await db.one("SELECT COUNT(*) AS n FROM users"))?.n || 0;

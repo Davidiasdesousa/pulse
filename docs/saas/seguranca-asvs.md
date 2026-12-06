@@ -90,7 +90,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 2.4.1, 2.4.2, 2.4.4 | Hash de senha resistente, com sal | Atende | scrypt N=2^17, r=8, p=1, sal aleatório, formato versionado com rehash (`server/db.mjs:15-33`, `:64-75`); comparação em tempo constante |
 | 2.5.1, 2.5.6 | Recuperação por token de uso único, com prazo | Atende | `server/auth-conta.mjs:74-115` (hash do token, `used_at`, `expires_at`, consumo na tx); o reset derruba as sessões (`server/auth-conta.mjs:344`) |
 | 2.5.2, 2.5.3 | Sem dica de senha e sem revelar a senha atual | Atende | — |
-| 2.5.4 | Sem conta padrão | Atende | Setup exige `PULSO_SETUP_TOKEN`; demo desligado em produção (`server/security.mjs:22`) |
+| 2.5.4 | Sem conta padrão | Atende (corrigido na M11-REV) | Setup exige `PULSO_SETUP_TOKEN`; demo desligado em produção (`server/security.mjs:22`). A revisão M11 achou a chave de API demo (`key_demo_01`, valor público no repositório, leitura e escrita) ativa no SaaS com o demo desligado: o seed só cria a chave com o demo ligado, no SaaS não cria as clínicas de exemplo sem `PULSO_DEMO=1` (nem repopula banco com conta), e o `hardenInstallation` desativa a chave demo com o demo desligado (`test/demo-saas.test.mjs`) |
 | 2.5.5 | Aviso ao mudar o fator | **Não atende** (A8) | — |
 | 2.5.7 | Perda do TOTP: recuperação com o mesmo nível | Atende | Código de ativação emitido pelo dono da plataforma (`server/platform/auth.mjs`, `emitirCodigoAtivacao`) |
 | 2.7.x | Fator fora de banda (SMS e afins) | n.a. | — |
