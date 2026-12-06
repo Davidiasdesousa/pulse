@@ -1,6 +1,6 @@
 import { MARCA, moldura } from "../layout.mjs";
 
-/** @param {{nome?: string, link: string, origem?: string}} d */
+/** @param {{link: string, origem?: string}} d */
 export default function render(d) {
   const subject = `Confirme seu e-mail no ${MARCA}`;
   return {
@@ -8,7 +8,7 @@ export default function render(d) {
     ...moldura({
       titulo: "Confirme seu e-mail.",
       paragrafos: [
-        `Olá${d.nome ? `, ${d.nome}` : ""}! Sua conta no ${MARCA} foi criada.`,
+        `Olá! Sua conta no ${MARCA} foi criada.`,
         "Confirme que este e-mail é seu para receber avisos da conta e poder recuperar a senha. O link vale por 24 horas.",
       ],
       botao: { texto: "Confirmar e-mail", link: d.link },

@@ -8,6 +8,22 @@ export function esc(v) {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
+/**
+ * Texto livre de usuario (nome, clinica) num e-mail: sem link clicavel. Tira URLs com esquema
+ * e quebra o que o cliente de e-mail transformaria em link (dominio, e-mail) trocando o ponto
+ * e a arroba por caracteres parecidos. Evita "Ana, acesse www.golpe.com" num e-mail nosso.
+ */
+export function textoSemLink(v, max = 80) {
+  return String(v ?? "")
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
+    .replace(/(\S)\.(?=[a-z0-9])/gi, "$1\u2024")
+    .replace(/@/g, "\uFF20")
+    .replace(/[<>]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
 /** Link so http(s); qualquer outra coisa vira "#" (nunca javascript: num e-mail). */
 export function linkSeguro(v) {
   try {

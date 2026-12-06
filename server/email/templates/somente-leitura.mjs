@@ -1,7 +1,9 @@
-import { MARCA, moldura } from "../layout.mjs";
+import { MARCA, moldura, textoSemLink } from "../layout.mjs";
 
-/** @param {{nome?: string, link: string, origem?: string}} d */
-export default function render(d) {
+/** @param {{nome?: string, link: string, origem?: string}} dados */
+export default function render(dados) {
+  // Nome, clinica e quem convidou sao texto livre de usuario: sem link clicavel.
+  const d = { ...dados, nome: textoSemLink(dados.nome), clinica: textoSemLink(dados.clinica), quemConvidou: textoSemLink(dados.quemConvidou) };
   return {
     subject: `Sua conta do ${MARCA} está em modo somente leitura`,
     ...moldura({
