@@ -1,0 +1,131 @@
+// M8-T3: configuracao dinamica do Traefik. Snapshot do YAML, escrita atomica, handler do
+// domains.sync, registro no pg-boss e o disparo ao ativar e remover um dominio.
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ARQUIVO_TRAEFIK, gravarAtomico, nomeDoRouter, registerDomainJobs, renderTraefikDomains, sincronizarDominios } from "../server/dominios-traefik.mjs";
+import { subirApp } from "./helpers/plataforma.mjs";
+
+const dirTraefik = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-traefik-"));
+process.env.PULSO_ROOT_DOMAIN = "localhost";
+process.env.PULSO_PUBLIC_URL = "http://app.localhost:4320";
+process.env.PULSO_TRAEFIK_DYNAMIC_DIR = dirTraefik;
+process.env.PULSO_TRAEFIK_SERVICE_URL = "http://pulso-app:4320";
+
+const txt = new Map();
+let A, dona;
+before(async () => {
+  A = await subirApp("dominios-traefik", {
+    hostPadrao: "app.localhost:4320",
+    resolverTxt: async (nome) => {
+      if (!txt.has(nome)) throw Object.assign(new Error("x"), { code: "ENOTFOUND" });
+      return [[txt.get(nome)]];
+    },
+  });
+  const u = await A.criarUsuario("dona@traefik.com");
+  await A.criarClinicaComDono("cli_tr", u);
+  await A.db.run("UPDATE clinics SET slug = 'clinica-tr' WHERE id = 'cli_tr'");
+  dona = await A.login("dona@traefik.com");
+});
+after(async () => {
+  await A?.fechar();
+  fs.rmSync(dirTraefik, { recursive: true, force: true });
+});
+
+const SNAPSHOT = `# Gerado pelo Bio Leitura (M8-T3, job domains.sync). Nao edite: o arquivo e regravado a cada mudanca.
+# Dominios ativos: 2
+http:
+  routers:
+    bioleitura-dominio-clinica-com-br:
+      rule: "Host(\`clinica.com.br\`)"
+      entryPoints:
+        - https
+      service: bioleitura-dominios
+      tls:
+        certResolver: letsencrypt
+    bioleitura-dominio-www-dra--ana-com:
+      rule: "Host(\`www.dra-ana.com\`)"
+      entryPoints:
+        - https
+      service: bioleitura-dominios
+      tls:
+        certResolver: letsencrypt
+  services:
+    bioleitura-dominios:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://pulso-app:4320"
+`;
+
+test("renderTraefikDomains: snapshot com um router por dominio (ordem alfabetica, sem repetidos nem invalidos)", () => {
+  const yaml = renderTraefikDomains(
+    [{ domain: "www.dra-ana.com" }, { domain: "clinica.com.br" }, { domain: "CLINICA.com.br" }, { domain: "nao valido`) || Host(`x" }, { domain: "" }],
+    "http://pulso-app:4320/qualquer",
+  );
+  assert.equal(yaml, SNAPSHOT);
+  assert.notEqual(nomeDoRouter("a.b.com"), nomeDoRouter("a-b.com"));
+  const vazio = renderTraefikDomains([], "http://pulso-app:4320");
+  assert.match(vazio, /^ {2}routers: \{\}$/m);
+  assert.match(vazio, /bioleitura-dominios:/);
+  assert.throws(() => renderTraefikDomains([], "ftp://x"), /http/);
+  assert.throws(() => renderTraefikDomains([], "http://x", { entrypoint: "a b" }), /entrypoint/);
+});
+
+test("gravarAtomico: grava, nao regrava igual, nao deixa temporario e escritas simultaneas deixam um arquivo inteiro", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-atomico-"));
+  try {
+    assert.equal(await gravarAtomico(dir, "x.yaml", "a: 1\n"), true);
+    assert.equal(await gravarAtomico(dir, "x.yaml", "a: 1\n"), false);
+    const conteudos = Array.from({ length: 12 }, (_, i) => `v: ${i}\n${"x".repeat(50_000)}\n`);
+    await Promise.all(conteudos.map((c) => gravarAtomico(dir, "x.yaml", c).catch(() => null)));
+    assert.ok(conteudos.includes(fs.readFileSync(path.join(dir, "x.yaml"), "utf8")), "um dos conteudos inteiro");
+    assert.deepEqual(fs.readdirSync(dir), ["x.yaml"], "sem temporario sobrando");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("disparo: ativar escreve o YAML com o dominio; remover tira; dominio pendente nunca entra", async () => {
+  const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
+  const r = await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: "clinicatr.com.br" } });
+  assert.equal(r.status, 201);
+  await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: "pendente-tr.com.br" } });
+  txt.set("_pulso.clinicatr.com.br", r.json.domain.dns.txt.value);
+  assert.equal((await A.http("POST", "/api/admin/domains/clinicatr.com.br/verify", { cookie: dona })).json.verified, true);
+  const esperar = async (cond) => {
+    for (let i = 0; i < 100; i++) {
+      if (fs.existsSync(arquivo) && cond(fs.readFileSync(arquivo, "utf8"))) return fs.readFileSync(arquivo, "utf8");
+      await new Promise((res) => setTimeout(res, 50));
+    }
+    assert.fail("o YAML nao chegou ao estado esperado");
+  };
+  const yaml = await esperar((t) => t.includes("Host(`clinicatr.com.br`)"));
+  assert.ok(!yaml.includes("pendente-tr"));
+  assert.equal((await A.http("DELETE", "/api/admin/domains/clinicatr.com.br", { cookie: dona })).status, 200);
+  await esperar((t) => !t.includes("clinicatr") && t.includes("Dominios ativos: 0"));
+});
+
+test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a cada 10 min e handler)", async () => {
+  const agora = new Date().toISOString();
+  await A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, verified_at, created_at, updated_at) VALUES ('job.com.br', 'cli_tr', 'active', 't', ?, ?, ?)", [agora, agora, agora]);
+  const r1 = await sincronizarDominios(A.db, { log: {} });
+  assert.deepEqual(r1, { gravado: true, dominios: 1 });
+  assert.deepEqual(await sincronizarDominios(A.db, { log: {} }), { gravado: false, dominios: 1 }, "sem mudanca, nao regrava");
+  assert.equal((await sincronizarDominios(A.db, { env: {}, log: {} })).gravado, false, "sem diretorio, nao grava");
+  const chamadas = [];
+  const boss = {
+    getQueue: async () => null,
+    createQueue: async (f) => chamadas.push(["createQueue", f]),
+    schedule: async (f, cron) => chamadas.push(["schedule", f, cron]),
+    work: async (f, h) => chamadas.push(["work", f, typeof h]),
+  };
+  await registerDomainJobs(boss, { db: A.db, log: {} });
+  assert.deepEqual(chamadas, [
+    ["createQueue", "domains.sync"],
+    ["schedule", "domains.sync", "*/10 * * * *"],
+    ["work", "domains.sync", "function"],
+  ]);
+});

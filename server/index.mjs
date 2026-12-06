@@ -31,6 +31,7 @@ import { createSitePublicoGuard } from "./billing/site-publico.mjs"; // [trilha 
 import { validarConfigHosts } from "./hosts.mjs"; // [trilha B]
 import { createHostGate } from "./host-gate.mjs"; // [trilha B]
 import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
+import { criarDisparoSync } from "./dominios-traefik.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -201,7 +202,8 @@ export async function createApp({
   // Site publico e agendamento fora do ar com a conta em somente leitura (M7-T8).
   app.use("/api/public", createSitePublicoGuard(db));
   // Dominio proprio da clinica (M8-T2): cadastro, verificacao por TXT e remocao.
-  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt }));
+  // Ativar ou remover dispara o domains.sync (M8-T3: YAML do Traefik).
+  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log }) }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas
