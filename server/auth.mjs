@@ -440,9 +440,14 @@ export function createActiveClinicMiddleware(db) {
 // Sessoes
 // ---------------------------------------------------------------------------
 
-export async function createSession(db, userId, req) {
+/**
+ * @param {{lembrar?: boolean}} [opts] `lembrar: false` para sessao aberta sem login previo
+ * (cadastro, redefinicao de senha): quem chega por ali nao prova ser da equipe e nao pode
+ * regravar a origem publica dos links.
+ */
+export async function createSession(db, userId, req, { lembrar = true } = {}) {
   // Quem entra é da equipe: o endereço por onde entrou vira o dos links que vão para o paciente.
-  if (req) await lembrarOrigem(db, req);
+  if (req && lembrar) await lembrarOrigem(db, req);
   const rawToken = makeToken(32);
   const tokenHash = hashSecret(rawToken);
   const now = new Date();

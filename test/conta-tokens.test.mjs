@@ -222,3 +222,35 @@ test("boot com PULSO_SAAS=1 sem PULSO_PUBLIC_URL falha", async () => {
     process.env.PULSO_PUBLIC_URL = salvo;
   }
 });
+
+test("cadastro e redefinicao nao regravam a origem publica (nem no SaaS, nem fora dele)", async () => {
+  const origem = async () => (await db.one("SELECT value FROM pulso_config WHERE key = 'origem_publica'"))?.value ?? null;
+  await db.run("DELETE FROM pulso_config WHERE key = 'origem_publica'");
+  const email = "origem@exemplo.com";
+  assert.equal((await postComHost("/api/auth/signup", { name: "Ana", email, password: "senha-bem-forte-123", clinicName: "Clinica Origem" }, "evil.example")).status, 201);
+  assert.equal(await origem(), null, "signup no SaaS");
+
+  // Fora do SaaS (instalacao propria, sem PULSO_PUBLIC_URL): o reset tambem nao grava.
+  const salvo = process.env.PULSO_PUBLIC_URL;
+  delete process.env.PULSO_SAAS;
+  delete process.env.PULSO_PUBLIC_URL;
+  try {
+    const user = await db.one("SELECT id FROM users WHERE email = ?", [email]);
+    const { emitirToken } = await import("../server/auth-conta.mjs");
+    const token = await emitirToken(db, user.id, "reset_password");
+    const r = await postComHost("/api/auth/reset", { token, password: "senha-nova-123456" }, "evil.example");
+    assert.equal(r.status, 200, r.body);
+    assert.equal(await origem(), null, "reset fora do SaaS");
+    // O login da equipe continua lembrando a origem fora do SaaS (comportamento antigo).
+    const login = await postComHost("/api/auth/login", { email, password: "senha-nova-123456" }, "painel.clinica.local");
+    assert.equal(login.status, 200);
+    assert.equal(await origem(), "http://painel.clinica.local");
+  } finally {
+    process.env.PULSO_SAAS = "1";
+    process.env.PULSO_PUBLIC_URL = salvo;
+  }
+  // No SaaS nem o login grava.
+  await db.run("DELETE FROM pulso_config WHERE key = 'origem_publica'");
+  assert.equal((await postComHost("/api/auth/login", { email, password: "senha-nova-123456" }, "evil.example")).status, 200);
+  assert.equal(await origem(), null, "login no SaaS");
+});

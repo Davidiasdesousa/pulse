@@ -254,7 +254,8 @@ export function origemDoPainel(req) {
 
 /** Chamado quando alguém da equipe entra: guarda o endereço por onde a clínica usa o Pulso. */
 export async function lembrarOrigem(db, req) {
-  if (normalizarOrigem(process.env.PULSO_PUBLIC_URL)) return;
+  // No SaaS a origem e sempre a PULSO_PUBLIC_URL (obrigatoria): nada vem do Host de um pedido.
+  if (process.env.PULSO_SAAS === "1" || normalizarOrigem(process.env.PULSO_PUBLIC_URL)) return;
   const origem = normalizarOrigem(origemDoPainel(req));
   if (!origem) return;
   try {

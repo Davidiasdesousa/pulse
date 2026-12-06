@@ -202,7 +202,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       return res.status(409).json({ error: "Já existe uma conta com este e-mail. Entre ou redefina a senha.", code: "EMAIL_IN_USE" });
     }
 
-    const { rawToken } = await createSession(db, userId, req);
+    const { rawToken } = await createSession(db, userId, req, { lembrar: false });
     setSessionCookie(req, res, rawToken);
     await audit(db, req, "auth.signup", { userId, clinicId, status: 201 });
     await enviarVerificacao(req, { id: userId, email, name });
@@ -286,7 +286,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     const user = await db.one("SELECT id, active FROM users WHERE id = ?", [out.userId]);
     await audit(db, req, "auth.password_reset", { userId: out.userId, status: 200 });
     if (!user?.active) return res.json({ ok: true, authenticated: false });
-    const { rawToken } = await createSession(db, out.userId, req);
+    const { rawToken } = await createSession(db, out.userId, req, { lembrar: false });
     setSessionCookie(req, res, rawToken);
     return res.json({ ok: true, ...(await payloadDoUsuario(out.userId)) });
   });
