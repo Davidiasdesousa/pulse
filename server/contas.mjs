@@ -1,5 +1,6 @@
 // Contas (D11): uma conta tem 1+ clinicas, a cobranca e por conta e o dono da conta
 // (accounts.owner_user_id) e quem cria e clona clinicas nela (Modo Agencia, M6-T5).
+import net from "node:net";
 import { makeId } from "./db.mjs";
 
 /** Modo SaaS (PULSO_SAAS=1): cadastro aberto, sem /api/auth/setup. */
@@ -40,6 +41,35 @@ export function validarConfigSaas(env = process.env, log = console) {
       "PULSO_SAAS=1 em producao com https exige PULSO_TRUST_PROXY (a rede do proxy reverso, ex.: 10.0.0.0/8 ou o numero de saltos, ex.: 1)",
     );
   }
+  if (env.NODE_ENV === "production" && String(env.PULSO_TRUST_PROXY || "").trim() && !trustProxyValido(env.PULSO_TRUST_PROXY)) {
+    throw new Error(
+      `PULSO_SAAS=1 em producao: PULSO_TRUST_PROXY=${JSON.stringify(String(env.PULSO_TRUST_PROXY).slice(0, 40))} invalido. Use o numero de saltos (ex.: 1) ou a rede do proxy (IP/CIDR separados por virgula, ex.: 10.0.0.0/8); "true" confiaria no X-Forwarded-For de qualquer cliente`,
+    );
+  }
+}
+
+/** Nomes de rede que o `trust proxy` do Express aceita (sub-redes, nunca "qualquer um"). */
+const REDES_DO_EXPRESS = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+/**
+ * Revisao M11 (contas menor 2): `PULSO_TRUST_PROXY` util em producao: numero de saltos (inteiro
+ * >= 1) ou lista de IP/CIDR (ou loopback, linklocal, uniquelocal) separada por virgula. `true`
+ * confiaria no X-Forwarded-For mandado pelo cliente (req.ip forjavel: limitadores contornaveis).
+ * @param {string} valor
+ */
+export function trustProxyValido(valor) {
+  const v = String(valor || "").trim();
+  if (/^\d+$/.test(v)) return Number(v) >= 1;
+  const itens = v.split(",").map((x) => x.trim());
+  return itens.length > 0 && itens.every((item) => {
+    if (REDES_DO_EXPRESS.has(item.toLowerCase())) return true;
+    const [ip, prefixo, ...resto] = item.split("/");
+    const tipo = net.isIP(ip);
+    if (!tipo || resto.length) return false;
+    if (prefixo === undefined) return true;
+    if (!/^\d{1,3}$/.test(prefixo)) return false;
+    return Number(prefixo) <= (tipo === 4 ? 32 : 128);
+  });
 }
 
 /** Campos de /api/auth/me ligados ao modo SaaS (tela de login e cadastro). */

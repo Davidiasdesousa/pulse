@@ -57,6 +57,8 @@ docker run -d --name pulso-api -p 4320:4320 -e DATABASE_URL=postgres://... -e PU
   -e NODE_ENV=production -e PULSO_SECRET_KEY=... -e PULSO_STORAGE=... pulso:<sha-anterior>
 ```
 
+Com `PULSO_SAAS=1`, `NODE_ENV=production` e `PULSO_PUBLIC_URL` em https, o boot também exige `PULSO_TRUST_PROXY` como número de saltos (ex.: `1`) ou IP/CIDR do proxy (ex.: `10.0.0.0/8`) e recusa `true`/`false` (revisão M11). No ensaio local com http, nada disso é exigido.
+
 No compose de dev: `docker compose -f docker-compose.dev.yml --profile stack up -d --build` sobe `migrate`, duas APIs e o worker da árvore atual.
 
 ## 5. Quando a imagem anterior não basta

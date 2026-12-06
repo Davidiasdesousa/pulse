@@ -214,6 +214,21 @@ test("boot SaaS em producao com https exige PULSO_TRUST_PROXY (M10-T5: atras do 
   validarConfigSaas({ ...prod, PULSO_PUBLIC_URL: "http://app.localhost:4320" }, log);
 });
 
+test("boot SaaS em producao: PULSO_TRUST_PROXY booleano e recusado; aceita saltos ou lista de IP/CIDR (revisao M11, contas menor 2)", async () => {
+  const { validarConfigSaas } = await import("../server/contas.mjs");
+  const log = { error: () => {} };
+  const prod = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test", PULSO_SMTP_HOST: "smtp.x", NODE_ENV: "production", PULSO_SECRET_KEY: "a".repeat(64) };
+  // `true` confia em qualquer X-Forwarded-For do cliente: todo limitador por IP fica contornavel.
+  for (const ruim of ["true", "TRUE", "false", "0", "-1", "1.5", "sim", "10.0.0.0/33", "10.0.0.300", "10.0.0.0/8, true"]) {
+    assert.throws(() => validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: ruim }, log), /PULSO_TRUST_PROXY/, ruim);
+  }
+  for (const bom of ["1", "2", "10.0.0.0/8", "10.0.0.0/8, 172.16.0.0/12", "127.0.0.1", "fd00::/8", "loopback, uniquelocal"]) {
+    validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: bom }, log);
+  }
+  // Fora de producao continua livre (dev atras de qualquer coisa).
+  validarConfigSaas({ ...prod, NODE_ENV: "development", PULSO_TRUST_PROXY: "true" }, log);
+});
+
 test("fora do modo SaaS o cadastro nao existe (404)", async () => {
   delete process.env.PULSO_SAAS;
   try {
