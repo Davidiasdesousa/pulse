@@ -13,13 +13,14 @@ export const MOTIVO_ENVIO_PRESO = "Não enviada (ficou parada na fila). Tente de
  * que venceu: sessões expiradas, contadores de `rate_limits` com a janela fechada, presença
  * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Revisão do M5a
  * (menor 1): mensagem do gerenciado em `queued` há mais de 10 min e sem job `wa.send` vivo (o
- * enfileiramento se perdeu) vira "não enviada", e o atendente reenvia. Devolve quantas linhas
+ * enfileiramento se perdeu) vira "não enviada", e o atendente reenvia. M10y: e-mail `pending`
+ * órfão na outbox volta para a fila. Devolve quantas linhas
  * mudaram em cada tabela (fica no job).
  *
  * @param {{ db: import("../../data/types.mjs").Db, log?: any }} deps
  * @param {{ agora?: () => number }} [opts]
  */
-export function createHousekeepingHandler({ db, wa = null, log = console }, { agora = Date.now } = {}) {
+export function createHousekeepingHandler({ db, wa = null, mailer = null, log = console }, { agora = Date.now } = {}) {
   return async () => {
     const t = agora();
     const apagadas = {
@@ -37,6 +38,9 @@ export function createHousekeepingHandler({ db, wa = null, log = console }, { ag
     };
     // Revisao da M5b (I-1): connect do WhatsApp gerenciado interrompido (processo caiu no meio).
     if (wa?.limparConnectsInterrompidos) apagadas.connects_interrompidos = await wa.limparConnectsInterrompidos();
+    // M10y (pendencia da integracao): e-mail `pending` orfao (o processo caiu entre o INSERT e o
+    // enqueue) volta para a fila `email.send`.
+    if (mailer?.reenfileirarPendentes) apagadas.emails_reenfileirados = await mailer.reenfileirarPendentes({ agora: t });
     log.log?.(`[housekeeping] ${Object.entries(apagadas).map(([k, n]) => `${k}=${n}`).join(" ")}`);
     return apagadas;
   };

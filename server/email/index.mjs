@@ -95,6 +95,8 @@ const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Relogio do banco em ms (a concessao vale entre instancias com relogios diferentes). */
 const AGORA_MS = "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
+/** E-mail `pending` mais velho que isto, sem job nem concessao viva: orfao (housekeeping). */
+export const PENDENTE_ORFAO_MS = 10 * 60 * 1000;
 /** Concessao de uma entrega: acima do pior caso do SMTP (15 s + 15 s + 30 s de timeouts). */
 const CONCESSAO_MS = 2 * 60 * 1000;
 
@@ -160,9 +162,32 @@ export function createMailer(db, { driver = driverFromEnv(), log = console } = {
     void deliver(id).catch(() => {});
   }
 
+  /**
+   * Pendencia da integracao (M10y): e-mail `pending` orfao. Se o processo cai entre o INSERT na
+   * outbox e o `enqueue`, a linha fica `pending` sem job. O housekeeping chama isto: linha
+   * `pending` com mais de `idadeMs`, sem concessao viva (`sending_until`) e sem job `email.send`
+   * vivo para o id, e despachada de novo (fila ou, sem fila, entrega no processo). A concessao
+   * continua impedindo envio em dobro. `attempts` alto (10) fica de fora (o /system mostra).
+   * @param {{agora?: number, idadeMs?: number, limite?: number}} [opts]
+   * @returns {Promise<number>} quantas linhas foram despachadas de novo
+   */
+  async function reenfileirarPendentes({ agora = Date.now(), idadeMs = PENDENTE_ORFAO_MS, limite = 200 } = {}) {
+    const linhas = await db.all(
+      `SELECT o.id FROM email_outbox o
+        WHERE o.status = 'pending' AND o.created_at < ? AND o.attempts < 10
+          AND (o.sending_until IS NULL OR o.sending_until < ${AGORA_MS})
+          AND NOT EXISTS (SELECT 1 FROM pgboss.job j WHERE j.name = ? AND j.data->>'id' = o.id AND j.state IN ('created', 'retry', 'active'))
+        ORDER BY o.created_at LIMIT ?`,
+      [new Date(agora - idadeMs).toISOString(), QUEUES.EMAIL_SEND, limite],
+    );
+    for (const l of linhas) await despachar(l.id);
+    return linhas.length;
+  }
+
   return {
     driver,
     deliver,
+    reenfileirarPendentes,
     /**
      * Grava o e-mail na outbox e despacha. Lanca so se o template ou o destinatario forem
      * invalidos ou se a gravacao falhar; falha de envio fica registrada na linha.
