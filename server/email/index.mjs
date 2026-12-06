@@ -12,7 +12,9 @@
 import nodemailer from "nodemailer";
 import { makeId } from "../db.mjs";
 import { QUEUES, jobsDoDb } from "../jobs/boss.mjs";
+import avisoExclusao from "./templates/aviso-exclusao.mjs";
 import convite from "./templates/convite-equipe.mjs";
+import exportacaoPronta from "./templates/exportacao-pronta.mjs";
 import pagamentoAtrasado from "./templates/pagamento-atrasado.mjs";
 import redefinirSenha from "./templates/redefinir-senha.mjs";
 import somenteLeitura from "./templates/somente-leitura.mjs";
@@ -29,6 +31,9 @@ export const TEMPLATES = {
   "trial-acabando": trialAcabando,
   "pagamento-atrasado": pagamentoAtrasado,
   "somente-leitura": somenteLeitura,
+  // M10-T3/T4: exportacao total e aviso final antes do purge.
+  "exportacao-pronta": exportacaoPronta,
+  "aviso-exclusao": avisoExclusao,
 };
 
 /**

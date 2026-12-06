@@ -2,10 +2,16 @@
 // suporte (M6-T9) e o espaco da assinatura (M7-T5). So o dono da conta ve.
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
+import { montarRotasExportacaoConta } from "./lgpd/rotas.mjs";
 
-/** @param {import("./data/types.mjs").Db} db */
-export function createMinhaContaRouter(db) {
+/**
+ * @param {import("./data/types.mjs").Db} db
+ * @param {{ jobs?: any }} [opts] fila do app (M10-T3: exportacao total pelo job tenant.export)
+ */
+export function createMinhaContaRouter(db, { jobs = null } = {}) {
   const router = express.Router();
+  // M10-T3: exportacao total (pedido e lista com o link), so o dono da conta.
+  montarRotasExportacaoConta(router, db, { jobs, middlewares: [createRequireAuth(db), createActiveClinicMiddleware(db)] });
   // Gestao da clinica ativa (roleGuard barra recepcao, enfermagem, consultorio e o suporte).
   router.get("/", createRequireAuth(db), createActiveClinicMiddleware(db), async (req, res) => {
     const conta = req.clinic?.account_id ? await db.one("SELECT * FROM accounts WHERE id = ?", [req.clinic.account_id]) : null;

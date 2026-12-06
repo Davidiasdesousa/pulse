@@ -30,8 +30,8 @@ export const QUEUES = Object.freeze({
   EMAIL_SEND: "email.send",
   // M7-T7 (trilha B): cron diário da cobrança (avisos, somente leitura, reconciliação, purge).
   BILLING_DAILY: "billing.daily",
-  // M7-T7/M10-T3/T4: exportação e purge da conta cancelada. O cron enfileira; os handlers são da
-  // M10 (até lá os jobs ficam na fila, em ensaio: o purge vai com dryRun).
+  // M7-T7/M10-T3/T4: exportação total (pedido do dono, do superadmin e do offboarding) e purge da
+  // conta cancelada (ensaio com dryRun e o real). Handlers em server/lgpd/.
   TENANT_EXPORT: "tenant.export",
   TENANT_PURGE: "tenant.purge",
   // M8-T3 (trilha B): regrava o YAML do Traefik com os domínios próprios ativos.
@@ -90,8 +90,8 @@ export const QUEUE_OPTIONS = Object.freeze({
   // Cron diário: uma retentativa 10 min depois (cada etapa já é idempotente pelo ledger em
   // billing_events). O resultado (contagens) fica 7 dias para o /system.
   [QUEUES.BILLING_DAILY]: { retryLimit: 1, retryDelay: 600, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
-  // Sem handler até a M10: o job espera na fila (retenção de 180 dias, acima dos 14 do padrão do
-  // pg-boss, para o handler da M10 ainda achar o que o cron enfileirou).
+  // Retenção de 180 dias (acima dos 14 do padrão do pg-boss): o purge real sai com startAfter de
+  // dias depois do aviso (M10-T4). Pacote pronto não é refeito na retentativa.
   [QUEUES.TENANT_EXPORT]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   [QUEUES.TENANT_PURGE]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   // Regravar o YAML é idempotente: 2 retentativas e o cron de 10 min cobre o resto.

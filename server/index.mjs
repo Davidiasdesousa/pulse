@@ -35,6 +35,7 @@ import { criarDisparoSync, registerDomainJobs } from "./dominios-traefik.mjs"; /
 import { registerBillingCrons } from "./billing/crons.mjs"; // [trilha B] M7-T7
 import { asaasConfigurado, createAsaasClient } from "./billing/asaas.mjs"; // [trilha B] M7-T4
 import { htmlDaPlataforma } from "./site-plataforma.mjs"; // [trilha B]
+import { createExportacaoPublicaRouter } from "./lgpd/rotas.mjs"; // [M10] exportacao total (download pelo link assinado)
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
 import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
@@ -251,9 +252,11 @@ export async function createApp({
   app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
   // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
   app.use("/api/platform", csrfGuard);
-  app.use("/api/platform", createPlatformRouter(db, { log, asaas: billingAsaas, evolution: wa.evolution })); // [integração] /system le a fila e a Evolution
+  app.use("/api/platform", createPlatformRouter(db, { log, asaas: billingAsaas, evolution: wa.evolution, jobs })); // [integração] /system le a fila e a Evolution
   // "Minha conta" do dono no painel (M6-T10).
-  app.use("/api/admin/conta", createMinhaContaRouter(db));
+  app.use("/api/admin/conta", createMinhaContaRouter(db, { jobs })); // [M10] exportacao total pela fila
+  // [M10] download do pacote da exportacao total pelo link assinado (72 h), sem login.
+  app.use("/api/public/exportacao", createExportacaoPublicaRouter(db, { storage, log }));
   // Webhook do Asaas (M7-T6): token proprio no header, fora do CSRF (nao usa cookie).
   app.use("/api/public/billing", createBillingWebhookRouter(db, { mailer, log }));
   // Assinatura no painel e status para as faixas (M7-T5/T8): livre em somente leitura.

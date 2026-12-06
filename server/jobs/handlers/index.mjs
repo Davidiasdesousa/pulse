@@ -10,6 +10,7 @@ import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWaSendHandler } from "./wa-send.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
+import { createTenantExportHandler } from "../../lgpd/exportacao.mjs";
 
 /** Fuso dos crons: o horário da clínica, não o do servidor (UTC no container). */
 export const CRON_TZ = "America/Sao_Paulo";
@@ -31,6 +32,8 @@ export function registrarHandlers(jobs, deps) {
   if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
   if (deps.mailer) jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(deps.mailer));
   jobs.handle(QUEUES.SECRETS_REENCRYPT, createSecretsReencryptHandler(deps));
+  // M10-T3: exportacao total da conta (pacote no storage + link por e-mail).
+  if (deps.storage) jobs.handle(QUEUES.TENANT_EXPORT, createTenantExportHandler(/** @type {any} */ (deps)));
 }
 
 /**

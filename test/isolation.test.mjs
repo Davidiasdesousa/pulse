@@ -37,6 +37,8 @@ import { closeSusDatabase } from "../server/datasus.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
 import { criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
+import { exportarConta, linkDoPacote, montarPacote } from "../server/lgpd/exportacao.mjs";
+import { lerZip } from "../server/lgpd/zip.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8"));
@@ -1074,6 +1076,34 @@ test("regressao: /midia publica so serve a foto do site; nada de outra area do s
   const r = await http("GET", `/api/admin/whatsapp/media/${T.B.ids.mediaFile}`, A);
   assert.equal(r.status, 404);
   assert.ok(!vazaB(r));
+});
+
+// M10-T3: a exportacao total de A (montada com os dados da suite) nao leva nada de B, e o link
+// assinado de A nao abre o pacote de B. Roda depois do retrato de B (gera pacotes de B aqui).
+test("regressao: o pacote da exportacao de A nao tem MARCA_B_ nem arquivo de B; o link de A nao abre o de B", async () => {
+  const { buf } = await montarPacote(db, storage, { clinicId: CLI_A, exportId: "exp_iso" });
+  const zip = lerZip(buf);
+  const tudo = [...zip.entries()].map(([nome, c]) => `${nome}\n${c.toString("latin1")}`).join("\n");
+  assert.ok(!tudo.toLowerCase().includes(MARCA_B.toLowerCase()), "MARCA_B_ no pacote de A");
+  assert.ok(!tudo.replace(/\D/g, "").includes(FONE_B), "telefone de B no pacote de A");
+  assert.ok(tudo.includes(MARCA_A), "o pacote de A tem os dados de A");
+  assert.ok([...zip.keys()].some((k) => k.startsWith("arquivos/")), "com os arquivos de A");
+  const contaDe = async (c) => (await db.one("SELECT account_id FROM clinics WHERE id = ?", [c])).account_id;
+  const pacoteDe = async (c) => {
+    const r = await exportarConta(db, { storage, log: {} }, { accountId: await contaDe(c), origem: "platform" });
+    return db.one("SELECT * FROM tenant_exports WHERE id = ? AND clinic_id = ?", [r.exportIds.find(Boolean), c]);
+  };
+  const a = await pacoteDe(CLI_A);
+  const b = await pacoteDe(CLI_B);
+  assert.equal(a.status, "ready");
+  assert.equal(b.status, "ready");
+  const la = new URL(linkDoPacote(base, a));
+  const ok = await fetch(`${base}${la.pathname}${la.search}`);
+  assert.equal(ok.status, 200);
+  assert.ok(!Buffer.from(await ok.arrayBuffer()).toString("latin1").includes(MARCA_B));
+  const cruzado = await fetch(`${base}/api/public/exportacao/${b.id}${la.search}`);
+  assert.equal(cruzado.status, 403, "link de A com o id do pacote de B");
+  assert.ok(!Buffer.from(await cruzado.arrayBuffer()).toString("latin1").includes(MARCA_B));
 });
 
 test("relatorio de cobertura: rota coberta so se alguma passada chegou ao handler", (t) => {
