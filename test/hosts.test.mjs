@@ -89,6 +89,8 @@ test("middleware: host desconhecido e slug inexistente dao 404 (API e pagina); h
   }
   assert.equal((await A.http("GET", "/api/health", { host: "10.0.1.7:4320" })).status, 200);
   assert.equal((await A.http("GET", "/api/health", { host: "evil.com" })).status, 200);
+  // /api/ready (trilha A) e o healthcheck do balanceador: tambem livre do host.
+  assert.equal((await A.http("GET", "/api/ready", { host: "10.0.1.7:4320" })).status, 200);
   for (const host of ["app.localhost:4320", "clinica-hosts.localhost:4320", "clinicahosts.com.br"]) {
     assert.equal((await A.http("GET", "/api/public/clinic/clinica-hosts", { host })).status, 200, host);
     // Com a raiz (SaaS), a lista de todas as clinicas nao e publica em host nenhum.

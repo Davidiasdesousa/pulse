@@ -41,7 +41,7 @@ after(async () => {
 /** Sobe o servidor de verdade num processo filho e devolve a linha de resultado. */
 function subir(envExtra) {
   const env = { ...process.env };
-  for (const k of ["PULSO_SAAS", "PULSO_WA_PROVIDERS", "PULSO_EVOLUTION_URL", "PULSO_EVOLUTION_API_KEY", "PULSO_STORAGE", "PULSO_ROLE", "NODE_ENV"]) delete env[k];
+  for (const k of ["PULSO_SAAS", "PULSO_WA_PROVIDERS", "PULSO_EVOLUTION_URL", "PULSO_EVOLUTION_API_KEY", "PULSO_STORAGE", "PULSO_ROLE", "NODE_ENV", "PULSO_PUBLIC_URL", "PULSO_ROOT_DOMAIN", "PULSO_APP_HOST", "PULSO_PLATFORM_HOST"]) delete env[k];
   Object.assign(env, {
     DATABASE_URL: banco.url,
     PULSO_WHATSAPP_DIR: waDir,
@@ -69,7 +69,8 @@ function subir(envExtra) {
 }
 
 test("M5-T5: boot com PULSO_SAAS=1 não retoma a sessão salva do Baileys nem importa a biblioteca", async () => {
-  const r = await subir({ PULSO_SAAS: "1" });
+  // O SaaS da trilha B exige PULSO_PUBLIC_URL no boot (M6, validarConfigSaas).
+  const r = await subir({ PULSO_SAAS: "1", PULSO_PUBLIC_URL: "http://127.0.0.1:4320" });
   assert.match(r.linha, /^BOOT_OK /, r.saida + r.erros);
   assert.equal(r.code, 0);
 });

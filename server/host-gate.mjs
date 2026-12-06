@@ -19,8 +19,11 @@ import { normalizarCaminho } from "./billing/feature-map.mjs";
 import { classifyHost, configDeHosts } from "./hosts.mjs";
 import { publicOriginFor } from "./origens.mjs";
 
-/** Healthcheck do Coolify/Docker chega pelo IP ou pelo nome do container: nunca passa pelo host. */
-const LIVRE_DE_HOST = new Set(["/api/health"]);
+/**
+ * Healthcheck do Coolify/Docker e o /api/ready do balanceador (trilha A, M3-T9) chegam pelo IP ou
+ * pelo nome do container: nunca passam pelo host. O /api/ready so diz ok/falhou.
+ */
+const LIVRE_DE_HOST = new Set(["/api/health", "/api/ready"]);
 /** Paginas do painel e da conta: so no app. */
 const PAGINAS_DO_APP = /^\/(admin|cadastro|criar-conta|verificar-email|esqueci-senha|redefinir-senha|conta|minha-conta)(\/|$)/;
 const PAGINAS_DA_PLATAFORMA = /^\/superadmin(\/|$)/;
