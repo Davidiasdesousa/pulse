@@ -59,9 +59,10 @@ const SELECT_CONTA = `
 
 /**
  * @param {import("../data/types.mjs").Db} db
- * @param {{log?: any, mfaLimiter?: any}} [opts]
+ * @param {{log?: any, mfaLimiter?: any, asaas?: any, evolution?: any}} [opts]
+ *   evolution: cliente da Evolution da plataforma (M5), para o estado ao vivo no /system.
  */
-export function createPlatformRouter(db, { mfaLimiter, asaas = null, log = console } = {}) {
+export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution = null, log = console } = {}) {
   const router = express.Router();
   router.use("/auth", createPlatformAuthRouter(db, mfaLimiter ? { mfaLimiter } : {}));
 
@@ -372,8 +373,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, log = conso
     );
     await ver(req, "view.system");
     return res.json({
-      queues: await lerFilas(),
-      evolution: await lerEvolution(),
+      queues: await lerFilas(db),
+      evolution: await lerEvolution(db, { evolution }),
       email: {
         pending: emails.pending || 0,
         sent: emails.sent || 0,

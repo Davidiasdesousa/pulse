@@ -206,11 +206,17 @@ test("auditoria: lista com filtro por acao e alvo, com o nome do admin", async (
   assert.ok(await ultimaAuditoria("view.audit"));
 });
 
-test("sistema: fila e Evolution indisponiveis nesta trilha (ponto unico), e-mails e suporte ativo", async () => {
+test("sistema: filas do pg-boss (com as de falhas), Evolution sem configurar, e-mails e suporte ativo", async () => {
   const r = await get("/api/platform/system");
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json.queues, { queues: null, reason: "fila indisponível" });
+  const filas = new Map(r.json.queues.queues.map((q) => [q.name, q]));
+  for (const nome of ["wa.inbound", "webhook.deliver", "sus.sync", "email.send", "billing.daily", "domains.sync", "tenant.purge"]) assert.ok(filas.has(nome), nome);
+  assert.equal(typeof filas.get("wa.inbound").dead, "number", "wa.inbound tem fila de falhas");
+  assert.equal(filas.get("sus.sync").dead, null);
+  for (const q of filas.values()) for (const k of ["pending", "active", "failed"]) assert.equal(typeof q[k], "number", `${q.name}.${k}`);
+  // Sem PULSO_EVOLUTION_URL e sem clinica no gerenciado: indisponivel, com o motivo.
   assert.equal(r.json.evolution.instances, null);
+  assert.match(r.json.evolution.reason, /Evolution/);
   assert.equal(typeof r.json.email.failed, "number");
   assert.ok(Array.isArray(r.json.activeSupportSessions));
   assert.ok(await ultimaAuditoria("view.system"));

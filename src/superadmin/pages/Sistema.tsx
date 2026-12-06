@@ -26,14 +26,20 @@ export const Sistema: React.FC = () => {
           <Workflow size={18} strokeWidth={1.9} aria-hidden="true" />
           <h2 id="sa-fila" className="panel-title">Fila de tarefas</h2>
           {dados.queues.queues === null ? (
-            <p className="panel-sub">Indisponível: {dados.queues.reason}. Aparece quando o worker (pg-boss) estiver ligado.</p>
+            <p className="panel-sub">Indisponível: {dados.queues.reason}. Confira o Postgres e o worker (pg-boss).</p>
           ) : (
             <ul className="sa-dl-lista">
               {dados.queues.queues.map((q) => (
                 <li key={q.name}>
                   <span className="sa-mono">{q.name}</span>
                   <span>
-                    {q.pending} pendentes · <strong className={q.failed ? "sa-ruim" : ""}>{q.failed} falhas</strong>
+                    {q.pending} pendentes · {q.active} rodando · <strong className={q.failed ? "sa-ruim" : ""}>{q.failed} falhas</strong>
+                    {q.dead !== null && (
+                      <>
+                        {" "}
+                        · <strong className={q.dead ? "sa-ruim" : ""}>{q.dead} na fila de falhas</strong>
+                      </>
+                    )}
                   </span>
                 </li>
               ))}
@@ -45,12 +51,18 @@ export const Sistema: React.FC = () => {
           <h2 id="sa-evo" className="panel-title">WhatsApp (Evolution)</h2>
           {dados.evolution.instances === null ? (
             <p className="panel-sub">Indisponível: {dados.evolution.reason}. Aparece quando o Evolution gerenciado estiver ligado.</p>
+          ) : dados.evolution.instances.length === 0 ? (
+            <p className="panel-sub">Nenhuma clínica conectou o WhatsApp gerenciado ainda.</p>
           ) : (
             <ul className="sa-dl-lista">
               {dados.evolution.instances.map((i) => (
                 <li key={i.clinicId}>
                   <span className="sa-mono">{i.clinicId}</span>
-                  <span>{i.status}</span>
+                  <span>
+                    <strong className={i.status === "open" ? "" : "sa-ruim"}>{i.status}</strong>{" "}
+                    <small className="sa-mudo">{i.live ? "ao vivo" : i.since ? `gravado ${quando(i.since)}` : "gravado"}</small>
+                    {i.error && <small className="sa-mudo"> · {i.error}</small>}
+                  </span>
                 </li>
               ))}
             </ul>

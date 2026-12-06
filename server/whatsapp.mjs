@@ -1423,6 +1423,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     checkWebhookAuth,
     verifyMetaChallenge,
     // M5: WhatsApp gerenciado (Evolution da plataforma)
+    /** Cliente da Evolution da plataforma (null sem PULSO_EVOLUTION_URL): o /system do superadmin le o estado. */
+    evolution,
     provedoresPermitidos: permitidos,
     connectManaged,
     qrManaged,

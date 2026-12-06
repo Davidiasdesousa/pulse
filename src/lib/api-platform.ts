@@ -146,8 +146,15 @@ export interface AccountDetail {
 }
 
 export interface SystemInfo {
-  queues: { queues: Array<{ name: string; pending: number; failed: number }> | null; reason?: string };
-  evolution: { instances: Array<{ clinicId: string; status: string }> | null; reason?: string };
+  queues: {
+    queues: Array<{ name: string; pending: number; active: number; failed: number; dead: number | null }> | null;
+    reason?: string;
+  };
+  evolution: {
+    instances: Array<{ clinicId: string; status: string; stored: string | null; since: string | null; error: string | null; live: boolean }> | null;
+    reason?: string;
+    configured?: boolean;
+  };
   email: {
     pending: number;
     sent: number;
