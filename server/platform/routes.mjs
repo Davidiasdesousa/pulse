@@ -13,6 +13,7 @@ import { montarRotasPlanos } from "../billing/planos.mjs";
 import { montarRotasCobranca } from "../billing/plataforma.mjs";
 import { formatarExportacao } from "../lgpd/exportacao.mjs";
 import { montarRotasExportacaoPlataforma } from "../lgpd/rotas.mjs";
+import { montarRotasSusPlataforma } from "./sus.mjs";
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const POR_PAGINA = 25;
@@ -332,6 +333,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
   montarRotasCobranca(router, db, { soDono, motivoDe, asaas, log });
   // Exportacao total da conta (M10-T3): motivo obrigatorio, link so para o dono da conta.
   montarRotasExportacaoPlataforma(router, db, { soDono, motivoDe, jobs });
+  // Revisao M11 (filas, I-1): sincronizacao do DATASUS forcada pela plataforma.
+  montarRotasSusPlataforma(router, db, { soDono, motivoDe, jobs });
 
   // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
   router.post("/impersonate", async (req, res) => {
