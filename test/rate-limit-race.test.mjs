@@ -4,10 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { createRateLimiter } from "../server/auth.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-ratelimit-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -19,13 +18,14 @@ after(async () => {
     if (server) await new Promise((r) => server.close(r));
     try { await db.close(); } catch {}
   }
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 // Com latencia, sem reservar a tentativa antes do primeiro await todas as requisicoes passariam no check().
 async function subir(name, { autoSeed = false } = {}) {
   const { app, db } = await createApp({
-    db: comLatencia(wrapSqlite(openDatabase(path.join(tmpDir, `${name}.sqlite`)))),
+    db: comLatencia(await dbDeTeste(path.join(tmpDir, `${name}.sqlite`))),
     autoSeed,
     silent: true,
     whatsappDir: tmpDir,

@@ -4,9 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-gestao-race-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -20,7 +19,7 @@ let clinicId;
 const gatilhos = [];
 
 before(async () => {
-  bruto = wrapSqlite(openDatabase(path.join(tmpDir, "gestao.sqlite")));
+  bruto = await dbDeTeste(path.join(tmpDir, "gestao.sqlite"));
   const lentoBase = comLatencia(bruto);
   // Gatilho: logo depois da leitura da parcela (fora da tx), roda uma escrita concorrente.
   const lento = {
@@ -55,6 +54,7 @@ before(async () => {
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -85,7 +85,7 @@ test("gestão: Pix de parcela não regrava a parcela recebida em paralelo (409 N
   assert.equal(row.pix_payload ?? "", "");
 });
 
-test("gestão: dois Pix paralelos da mesma parcela devolvem o QR do txid gravado", async () => {
+test("gestão: dois Pix paralelos da mesma parcela devolvem o QR do txid gravado", CORRIDA_PG, async () => {
   const now = new Date().toISOString();
   await bruto.run(
     `INSERT INTO transactions (id, clinic_id, contract_id, type, category, description, amount_cents, method, status, due_date, created_at)

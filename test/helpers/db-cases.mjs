@@ -8,7 +8,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 export const espera = (ms) => new Promise((r) => setTimeout(r, ms));
-export const comTimeout = async (p, ms = 2000) => {
+// Guarda contra deadlock (um deadlock nunca termina): folga grande porque a suite inteira roda
+// em paralelo contra o mesmo Postgres e um caso lento sob carga nao e deadlock.
+export const comTimeout = async (p, ms = 10_000) => {
   let timer;
   try {
     return await Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout (deadlock)")), ms); })]);

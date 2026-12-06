@@ -130,7 +130,7 @@ pgTest("consulta de fora nao espera a tx (outra conexao do pool)", async () => {
   });
   await aberta;
   // Sem trava global: termina com a tx ainda aberta, e nao enxerga a escrita dela.
-  await comTimeout(db.run("INSERT INTO t (v) VALUES (?)", ["fora"]), 1000);
+  await comTimeout(db.run("INSERT INTO t (v) VALUES (?)", ["fora"]), 5000);
   assert.deepEqual(await vals(db), ["fora"]);
   liberar();
   await assert.rejects(txP, /falha/);

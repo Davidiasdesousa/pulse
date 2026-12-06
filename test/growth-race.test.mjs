@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { hashSecret, openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
+import { hashSecret } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-growth-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -19,7 +19,7 @@ const rawKey = "pls_live_growthcorridatestekey001";
 
 before(async () => {
   // Latencia entre leitura e escrita: sem o db.tx, as requisicoes se intercalam.
-  const lento = comLatencia(wrapSqlite(openDatabase(path.join(tmpDir, "growth.sqlite"))));
+  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "growth.sqlite")));
   const created = await createApp({
     db: lento,
     autoSeed: true,
@@ -43,10 +43,11 @@ before(async () => {
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("API v1: 10 POST /patients simultâneos com o mesmo telefone criam um só paciente", async () => {
+test("API v1: 10 POST /patients simultâneos com o mesmo telefone criam um só paciente", CORRIDA_PG, async () => {
   const respostas = await Promise.all(
     Array.from({ length: 10 }, (_, i) =>
       fetch(`${base}/api/v1/patients`, {
@@ -63,7 +64,7 @@ test("API v1: 10 POST /patients simultâneos com o mesmo telefone criam um só p
   assert.equal(row.n, 1);
 });
 
-test("criação e clonagem simultâneas de clínica com o mesmo nome: todas 201, slugs distintos, todas com membro", async () => {
+test("criação e clonagem simultâneas de clínica com o mesmo nome: todas 201, slugs distintos, todas com membro", CORRIDA_PG, async () => {
   // Sessao do dono via /api/auth/setup e uma clinica de origem com profissionais e servicos.
   process.env.PULSO_SETUP_TOKEN = "token-de-teste";
   await db.script("DELETE FROM api_keys; DELETE FROM clinic_members; DELETE FROM users;");

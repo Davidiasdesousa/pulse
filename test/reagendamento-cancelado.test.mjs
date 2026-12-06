@@ -4,9 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-resched-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -18,7 +17,7 @@ let ctx;
 
 before(async () => {
   // Latencia depois de cada leitura: o `row` do reagendamento fica velho quando o cancelamento chega no meio.
-  const lento = comLatencia(wrapSqlite(openDatabase(path.join(tmpDir, "agenda.sqlite"))));
+  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "agenda.sqlite")));
   const created = await createApp({
     db: lento,
     autoSeed: true,
@@ -52,6 +51,7 @@ before(async () => {
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -72,7 +72,7 @@ async function reservar(startsAt, i) {
 
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", async () => {
+test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é revivida", CORRIDA_PG, async () => {
   const token = await reservar(ctx.slots[0].startsAt, 1);
   const alvo = ctx.slots[1];
   const reag = postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: alvo.startsAt, professionalId: ctx.prof.id });
@@ -89,7 +89,7 @@ test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é re
   assert.ok(!row.notes.includes("Reagendado"));
 });
 
-test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", async () => {
+test("reagendar depois do cancelamento também é recusado e o horário novo fica livre", CORRIDA_PG, async () => {
   const token = await reservar(ctx.slots[2].startsAt, 2);
   assert.equal((await postar(`/api/public/confirm/${token}`, { action: "cancel" })).status, 200);
   const res = await postar(`/api/public/confirm/${token}`, { action: "reschedule", startsAt: ctx.slots[1].startsAt, professionalId: ctx.prof.id });

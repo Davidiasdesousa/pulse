@@ -4,9 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-admin-race-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -21,7 +20,7 @@ const gatilhos = [];
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a rechecagem dentro de db.tx, todas as escritas passariam.
-  bruto = wrapSqlite(openDatabase(path.join(tmpDir, "admin.sqlite")));
+  bruto = await dbDeTeste(path.join(tmpDir, "admin.sqlite"));
   const lentoBase = comLatencia(bruto);
   // Gatilho: logo depois da leitura `current` de uma rota (fora da tx), roda uma escrita concorrente.
   const lento = {
@@ -55,12 +54,13 @@ before(async () => {
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 const contar = (lista, s) => lista.filter((x) => x === s).length;
 
-test("admin: cadastros simultâneos do mesmo telefone criam um só paciente (1 x 201, resto 409)", async () => {
+test("admin: cadastros simultâneos do mesmo telefone criam um só paciente (1 x 201, resto 409)", CORRIDA_PG, async () => {
   const respostas = await Promise.all(
     Array.from({ length: 8 }, (_, i) =>
       fetch(`${base}/api/admin/patients`, {
@@ -77,7 +77,7 @@ test("admin: cadastros simultâneos do mesmo telefone criam um só paciente (1 x
   assert.equal(row.n, 1);
 });
 
-test("admin: agendamentos simultâneos no mesmo horário (1 x 201, resto 409 SLOT_CONFLICT)", async () => {
+test("admin: agendamentos simultâneos no mesmo horário (1 x 201, resto 409 SLOT_CONFLICT)", CORRIDA_PG, async () => {
   const startsAt = "2031-03-10T10:00:00-03:00";
   const respostas = await Promise.all(
     Array.from({ length: 8 }, (_, i) =>
@@ -104,12 +104,12 @@ test("admin: agendamentos simultâneos no mesmo horário (1 x 201, resto 409 SLO
   assert.equal(row.n, 1);
 });
 
-test("admin: a corrida de horário não deixa pacientes órfãos (só o agendamento aceito cria paciente)", async () => {
+test("admin: a corrida de horário não deixa pacientes órfãos (só o agendamento aceito cria paciente)", CORRIDA_PG, async () => {
   const row = await db.one("SELECT COUNT(*) AS n FROM patients WHERE name LIKE 'Agenda %'");
   assert.equal(row.n, 1);
 });
 
-test("admin: agendamentos simultâneos com o mesmo telefone novo criam um só paciente", async () => {
+test("admin: agendamentos simultâneos com o mesmo telefone novo criam um só paciente", CORRIDA_PG, async () => {
   const respostas = await Promise.all(
     Array.from({ length: 4 }, (_, i) =>
       fetch(`${base}/api/admin/appointments`, {
@@ -130,7 +130,7 @@ test("admin: agendamentos simultâneos com o mesmo telefone novo criam um só pa
   assert.equal(row.n, 1);
 });
 
-test("admin: PATCH simultâneo de dois pacientes para o mesmo telefone: 1 aceito, 1 recusado (409)", async () => {
+test("admin: PATCH simultâneo de dois pacientes para o mesmo telefone: 1 aceito, 1 recusado (409)", CORRIDA_PG, async () => {
   const ids = [];
   for (const [i, phone] of ["11933330001", "11933330002"].entries()) {
     const r = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: `Troca ${i}`, phone }) });
@@ -170,7 +170,7 @@ test("admin: confirm-deposit simultâneo gera uma só transação de sinal", asy
   assert.equal(row.n, 1);
 });
 
-test("admin: PATCH da ficha sem etapa não desfaz a etapa mudada em paralelo (POST /stage)", async () => {
+test("admin: PATCH da ficha sem etapa não desfaz a etapa mudada em paralelo (POST /stage)", CORRIDA_PG, async () => {
   const r = await fetch(`${base}/api/admin/patients`, {
     method: "POST",
     headers,

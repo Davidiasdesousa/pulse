@@ -4,9 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-auth-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -19,13 +18,14 @@ after(async () => {
     if (server) await new Promise((r) => server.close(r));
     try { await db.close(); } catch {}
   }
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 async function subir(name, { lento = false } = {}) {
   const file = path.join(tmpDir, `${name}.sqlite`);
   const { app, db } = await createApp({
-    ...(lento ? { db: comLatencia(wrapSqlite(openDatabase(file))) } : { dbPath: file }),
+    ...(lento ? { db: comLatencia(await dbDeTeste(file)) } : { db: await dbDeTeste(file) }),
     autoSeed: false,
     silent: true,
     whatsappDir: tmpDir,
@@ -82,10 +82,10 @@ async function corridaDeSetup(name, opcoes) {
   assert.equal(row.n, 1);
 }
 
-test("setup simultâneo cria um só dono (HTTP simples, fumaça)", () => corridaDeSetup("setup"));
+test("setup simultâneo cria um só dono (HTTP simples, fumaça)", CORRIDA_PG, () => corridaDeSetup("setup"));
 
 // Com latencia entre leitura e escrita, sem db.tx + recontagem haveria 10 donos.
-test("setup simultâneo cria um só dono (com latência)", () => corridaDeSetup("setup-lento", { lento: true }));
+test("setup simultâneo cria um só dono (com latência)", CORRIDA_PG, () => corridaDeSetup("setup-lento", { lento: true }));
 
 test("dono apaga a própria clínica", async () => {
   const { db, base } = await subir("apagar");

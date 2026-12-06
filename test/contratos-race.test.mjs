@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
-import { openDatabase, makeId } from "../server/db.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
+import { makeId } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
+import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-contratos-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -21,12 +21,13 @@ let patientId;
 after(async () => {
   if (server) await new Promise((r) => server.close(r));
   try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 before(async () => {
   // Latência entre a leitura e a escrita: sem db.tx as corridas abaixo aparecem.
-  const lento = comLatencia(wrapSqlite(openDatabase(path.join(tmpDir, "contratos.sqlite"))));
+  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "contratos.sqlite")));
   const created = await createApp({
     db: lento,
     autoSeed: false,
@@ -69,7 +70,7 @@ const post = (id, rota, body) => fetch(`${base}/api/admin/contracts/${id}/${rota
 const statusDe = (id, status) => post(id, "status", { status });
 const codigos = (rs) => rs.map((r) => r.status);
 
-test("ativações simultâneas do mesmo contrato geram as parcelas uma única vez", async () => {
+test("ativações simultâneas do mesmo contrato geram as parcelas uma única vez", CORRIDA_PG, async () => {
   const contractId = await novoContrato();
   const respostas = await Promise.all(Array.from({ length: 8 }, () => statusDe(contractId, "ativo")));
   const corpos = await Promise.all(respostas.map(async (r) => ({ status: r.status, body: await r.json() })));
@@ -82,7 +83,7 @@ test("ativações simultâneas do mesmo contrato geram as parcelas uma única ve
 });
 
 for (const ordem of [["cancelado", "ativo"], ["ativo", "cancelado"]]) {
-  test(`cancelar e ativar ao mesmo tempo (${ordem.join(" + ")}): estado final consistente`, async () => {
+  test(`cancelar e ativar ao mesmo tempo (${ordem.join(" + ")}): estado final consistente`, CORRIDA_PG, async () => {
     const contractId = await novoContrato();
     const rs = await Promise.all(ordem.map((st) => statusDe(contractId, st)));
     const c = Object.fromEntries(ordem.map((st, i) => [st, rs[i].status]));
@@ -104,7 +105,7 @@ for (const ordem of [["cancelado", "ativo"], ["ativo", "cancelado"]]) {
   });
 }
 
-test("PUT e ativação simultâneos: parcelas batem com o valor final do contrato", async () => {
+test("PUT e ativação simultâneos: parcelas batem com o valor final do contrato", CORRIDA_PG, async () => {
   const contractId = await novoContrato();
   const [p, a] = await Promise.all([
     fetch(`${base}/api/admin/contracts/${contractId}`, { method: "PUT", headers, body: JSON.stringify({ totalCents: 60000, items: [] }) }),
@@ -118,7 +119,7 @@ test("PUT e ativação simultâneos: parcelas batem com o valor final do contrat
   assert.equal(soma, ct.total_cents, `parcelas=${soma} contrato=${ct.total_cents} put=${p.status}`);
 });
 
-test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", async () => {
+test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", CORRIDA_PG, async () => {
   const contractId = await novoContrato();
   assert.equal((await statusDe(contractId, "ativo")).status, 200);
   const parcela = await db.one("SELECT id FROM transactions WHERE contract_id = ? ORDER BY due_date LIMIT 1", [contractId]);
@@ -132,7 +133,7 @@ test("recebimentos simultâneos da mesma parcela: 1 aceito, 7 recusados", async 
   assert.equal(pagas, 1);
 });
 
-test("cobranças simultâneas do mesmo mês de convênio lançam uma só cobrança", async () => {
+test("cobranças simultâneas do mesmo mês de convênio lançam uma só cobrança", CORRIDA_PG, async () => {
   const now = new Date().toISOString();
   await db.run("INSERT INTO professionals (id, clinic_id, name, role, created_at) VALUES ('pro_conv', 'cli_contratos', 'Profissional Convenio', 'Medico', ?)", [now]);
   const res = await fetch(`${base}/api/admin/contracts`, {

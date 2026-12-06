@@ -34,7 +34,8 @@ import {
 } from "../server/datasus.mjs";
 import { createApp } from "../server/index.mjs";
 import { seedDatabase } from "../server/seed.mjs";
-import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
+import { backfillClinicMembers, hashPassword, ordemMensagem } from "../server/db.mjs";
+import { PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
 import { origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
@@ -219,12 +220,38 @@ await test("Parser DBF nativo: valida leitura de arquivo DBF dBase III sintetico
   }
 });
 
-// 3. Testes HTTP Integrados em SQLite Temporario
+// 3. Testes HTTP Integrados: Postgres descartavel (PULSO_TEST_DATABASE_URL) ou SQLite temporario
 const tmpDb = path.join(os.tmpdir(), `pulso-e2e-${Date.now()}.sqlite`);
 const tmpWaDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpWaDir, ".secret.key");
-const { app, db } = await createApp({ dbPath: tmpDb, silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia") });
-await seedDatabase(db);
+// Um banco por execucao: criado aqui, migrado no boot do app e apagado no fim (inclusive em
+// falha, ver o finally e o handler de saida).
+const bancoPg = PG_TEST_URL ? await criarBancoDeTeste() : null;
+const apagarBancoPg = async () => {
+  if (bancoPg) await bancoPg.apagar().catch((e) => console.error("[e2e] falha ao apagar o banco de teste:", e?.message || e));
+};
+// Ctrl+C no meio da suite tambem apaga o banco.
+if (bancoPg) {
+  process.once("SIGINT", () => {
+    apagarBancoPg().finally(() => process.exit(130));
+  });
+}
+let app;
+let db;
+try {
+  ({ app, db } = await createApp({
+    ...(bancoPg ? { databaseUrl: bancoPg.url } : { dbPath: tmpDb }),
+    silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
+  }));
+  await seedDatabase(db);
+} catch (e) {
+  try { await db?.close(); } catch {}
+  await apagarBancoPg();
+  throw e;
+}
+console.log(`  banco do e2e: ${bancoPg ? `postgres ${bancoPg.nome}` : "sqlite"}`);
+/** Desempate de mensagens com o mesmo created_at (seq no Postgres, rowid no SQLite). */
+const ORDEM_MSG = ordemMensagem(db);
 const server = app.listen(0, "127.0.0.1");
 await new Promise((r) => server.once("listening", r));
 const port = server.address().port;
@@ -1036,7 +1063,7 @@ try {
         body: JSON.stringify({ data: { key: { remoteJid: `${phone}@s.whatsapp.net`, id } }, pushName: "Mariana", message: {}, text: { message: text } , phone }),
       });
     const iaMsgs = async (contactId) =>
-      await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid", [contactId]);
+      await db.all(`SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, ${ORDEM_MSG}`, [contactId]);
 
     try {
       await httpJson("/api/admin/whatsapp/provider", { method: "POST", headers: H, body: JSON.stringify({ provider: "baileys" }) });
@@ -1103,8 +1130,9 @@ try {
       await inbound("5511988124401", "Estou com dor no peito forte", "IA-3");
       const r3 = await waitFor(async () => { const m = await iaMsgs(conv.id); return m.length >= 3 && m; });
       assert.ok(r3[2].body.includes("192") && !r3[2].body.includes("[ATENDENTE]"), r3[2].body);
-      const flagged = await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: ownerCookie } });
-      const fc = flagged.json.conversations.find((c) => c.id === conv.id);
+      // A marcacao vem no mesmo gancho (sem await no webhook), depois da mensagem: espera por ela.
+      const convAtual = async () => (await httpJson("/api/admin/whatsapp/conversations", { headers: { Cookie: ownerCookie } })).json.conversations.find((c) => c.id === conv.id);
+      const fc = (await waitFor(async () => { const c = await convAtual(); return c.needsHuman && c.aiPausedUntil && c; })) || (await convAtual());
       assert.equal(fc.needsHuman, true);
       assert.ok(fc.aiPausedUntil, "IA pausada depois de passar para a equipe");
 
@@ -1229,7 +1257,7 @@ try {
       const contact = await waitFor(async () => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = '5511955554444'", [clinicA.id]));
       assert.ok(contact, "Contato criado");
       const outs = await waitFor(async () => {
-        const r = await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND direction = 'out' ORDER BY created_at, rowid", [contact.id]);
+        const r = await db.all(`SELECT * FROM wa_messages WHERE contact_id = ? AND direction = 'out' ORDER BY created_at, ${ORDEM_MSG}`, [contact.id]);
         return r.length >= 2 && r;
       });
       assert.ok(outs, "Boas-vindas + resposta da IA");
@@ -1296,7 +1324,7 @@ try {
         body: JSON.stringify({ phone, senderName: "Paciente Fila", text: { message: text }, messageId: id }),
       });
     const contactByPhone = async (phone) => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicA.id, phone]);
-    const timeline = async (id) => await db.all("SELECT * FROM wa_messages WHERE contact_id = ? ORDER BY created_at, rowid", [id]);
+    const timeline = async (id) => await db.all(`SELECT * FROM wa_messages WHERE contact_id = ? ORDER BY created_at, ${ORDEM_MSG}`, [id]);
     try {
       await httpJson("/api/admin/whatsapp/config", {
         method: "PUT",
@@ -1364,12 +1392,21 @@ try {
       }
       await httpJson("/api/admin/whatsapp/team/me", { method: "PUT", headers: HB, body: JSON.stringify({ available: false }) });
       await inbound("5511933332222", "Oi, quero marcar consulta", "MA-1");
-      let c1 = await contactByPhone("5511933332222");
+      // A distribuicao roda no gancho onInbound, que o webhook nao espera (fire-and-forget): com
+      // banco de rede (Postgres) ela termina depois da resposta HTTP.
+      const atribuido = async (phone) => {
+        for (let t0 = Date.now(); Date.now() - t0 < 3000; await new Promise((r) => setTimeout(r, 30))) {
+          const c = await contactByPhone(phone);
+          if (c?.assigned_user_id) return c;
+        }
+        return await contactByPhone(phone);
+      };
+      let c1 = await atribuido("5511933332222");
       assert.equal(c1.assigned_user_id, ana.id, "Bruno indisponivel: vai para a Ana");
       assert.ok((await timeline(c1.id)).some((m) => m.direction === "event" && m.body.includes("Distribuída automaticamente")));
       await httpJson("/api/admin/whatsapp/team/me", { method: "PUT", headers: HB, body: JSON.stringify({ available: true }) });
       await inbound("5511933331111", "Boa tarde", "MA-2");
-      assert.equal((await contactByPhone("5511933331111")).assigned_user_id, bruno.id, "Vai para quem tem menos conversas");
+      assert.equal((await atribuido("5511933331111")).assigned_user_id, bruno.id, "Vai para quem tem menos conversas");
 
       // 2b) Atendente nao entra em prontuario, financeiro, resumo, configuracoes nem SUS.
       const patientId = (await db.one("SELECT id FROM patients WHERE clinic_id = ? LIMIT 1", [clinicA.id])).id;
@@ -1498,6 +1535,10 @@ try {
       assert.equal(done.json.conversation.status, "resolved");
       assert.ok(gwSent.some((g) => JSON.stringify(g).includes("Atendimento finalizado")));
       await inbound("5511933332222", "Esqueci de perguntar uma coisa", "MA-3");
+      // Reabrir e no gancho onInbound (sem await no webhook).
+      for (let t0 = Date.now(); Date.now() - t0 < 3000 && (await contactByPhone("5511933332222")).conv_status !== "open";) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
       c1 = await contactByPhone("5511933332222");
       assert.equal(c1.conv_status, "open");
       assert.equal(c1.assigned_user_id, bruno.id, "Volta para quem atendia");
@@ -1986,8 +2027,8 @@ try {
     const inbound = (phone, text, id) =>
       httpJson(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, senderName: "Paula", text: { message: text }, messageId: id }) });
     const contact = async (phone) => await db.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicA.id, phone]);
-    const aiMsgs = async (id) => await db.all("SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, rowid", [id]);
-    const events = async (id) => (await db.all("SELECT body FROM wa_messages WHERE contact_id = ? AND direction = 'event' ORDER BY created_at, rowid", [id])).map((m) => m.body);
+    const aiMsgs = async (id) => await db.all(`SELECT * FROM wa_messages WHERE contact_id = ? AND author = 'IA' ORDER BY created_at, ${ORDEM_MSG}`, [id]);
+    const events = async (id) => (await db.all(`SELECT body FROM wa_messages WHERE contact_id = ? AND direction = 'event' ORDER BY created_at, ${ORDEM_MSG}`, [id])).map((m) => m.body);
     try {
       await httpJson("/api/admin/whatsapp/ai/provider", {
         method: "PUT",
@@ -2744,6 +2785,7 @@ try {
 } finally {
   server.close();
   try { await db.close(); } catch {}
+  await apagarBancoPg();
   try { closeSusDatabase(); } catch {}
   for (const suffix of ["", "-wal", "-shm"]) {
     try { fs.unlinkSync(tmpDb + suffix); } catch {}
