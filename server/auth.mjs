@@ -776,6 +776,11 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const meta = await getAuthMeta();
     const session = await getSessionUser(db, req);
     if (!session) {
+      // Acesso de suporte que acabou (expirou ou foi encerrado): limpa o cookie e avisa a tela.
+      if (parseCookies(req)[SUPORTE_COOKIE_NAME]) {
+        clearSuporteCookie(req, res);
+        return res.json({ authenticated: false, user: null, suporteEncerrado: true, ...meta });
+      }
       return res.json({ authenticated: false, user: null, ...meta });
     }
     const clinics = await listClinicsForSession(db, session);

@@ -107,7 +107,10 @@ test("a sessao expira: depois dos 30 min o cookie de suporte nao abre nada (nem 
   const { r, cookie } = await entrar();
   await A.db.run("UPDATE impersonations SET expires_at = ? WHERE id = ?", [new Date(Date.now() - 1000).toISOString(), r.json.impersonation.id]);
   assert.equal((await A.http("GET", "/api/admin/context", { cookie })).status, 401);
-  assert.equal((await A.http("GET", "/api/auth/me", { cookie })).json.authenticated, false);
+  const me = await A.http("GET", "/api/auth/me", { cookie });
+  assert.equal(me.json.authenticated, false);
+  assert.equal(me.json.suporteEncerrado, true, "a tela sabe que o acesso de suporte acabou");
+  assert.ok(me.setCookies.some((c) => /^pulso_suporte=;.*Max-Age=0/.test(c)), "e o cookie e limpo");
   assert.equal(await A.db.one("SELECT 1 AS x FROM sessions WHERE impersonation_id = ?", [r.json.impersonation.id]), undefined, "sessao apagada");
   // Encerrar depois de expirar: limpa o cookie, sem erro.
   const fim = await A.http("POST", "/api/platform/impersonate/end", { cookie });

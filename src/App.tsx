@@ -21,6 +21,9 @@ import { contaRotaDe } from "./lib/conta-rotas"; // [trilha B] M6
 import type { AuthMeConta } from "./lib/api-conta"; // [trilha B] M6
 import { AvisoEmailNaoConfirmado } from "./components/AvisoEmail"; // [trilha B] M6
 const ContaPaginas = lazy(() => import("./pages/Conta").then((m) => ({ default: m.ContaPaginas }))); // [trilha B] M6
+import { FaixaSuporte } from "./components/FaixaSuporte"; // [trilha B] M6-T9
+import type { Impersonacao } from "./lib/api-platform"; // [trilha B] M6-T9
+import { SuporteEncerrado } from "./components/SuporteEncerrado"; // [trilha B] M6-T9
 const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
 
 const ConfirmPage = lazy(() =>
@@ -340,6 +343,10 @@ export const App: React.FC = () => {
     );
   }
 
+  // [trilha B] M6-T9: o acesso de suporte acabou; volta para a plataforma em vez do login da clínica.
+  if (!auth.authenticated && (auth as AuthMeResponse & { suporteEncerrado?: boolean }).suporteEncerrado) {
+    return <SuporteEncerrado theme={theme} onToggleTheme={toggleTheme} />;
+  }
   if (!auth.authenticated || !auth.user) {
     return (
       <AuthGate
@@ -399,6 +406,7 @@ export const App: React.FC = () => {
         </div>
       )}
       <AvisoEmailNaoConfirmado user={auth.user} />
+      <FaixaSuporte impersonation={(auth as AuthMeResponse & { impersonation?: Impersonacao }).impersonation} />
       {adminError && (
         <div className="auth-error" role="alert">
           {adminError}

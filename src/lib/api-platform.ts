@@ -34,6 +34,14 @@ function qs(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : "";
 }
 
+/** Impersonação de suporte ativa (vem no /api/auth/me da sessão de suporte, M6-T9). */
+export interface Impersonacao {
+  id: string;
+  clinicId: string;
+  clinicName: string;
+  expiresAt: string;
+}
+
 export type AccountStatus = "trial" | "active" | "overdue" | "read_only" | "suspended" | "cancelled";
 
 export const STATUS_LABEL: Record<AccountStatus, string> = {
