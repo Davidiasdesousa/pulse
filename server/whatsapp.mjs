@@ -346,7 +346,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const clean = digitsOnly(phone);
     const exact = await q.one("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicId, clean]);
     if (exact) return exact;
-    const candidates = await q.all("SELECT * FROM wa_contacts WHERE clinic_id = ? AND substr(phone, -8) = ?", [clinicId, clean.slice(-8)]);
+    // Termina com os mesmos 8 digitos (`clean` so tem digitos, nada a escapar no LIKE). substr com
+    // inicio negativo conta do fim so no SQLite; no Postgres pega do comeco.
+    const candidates = await q.all("SELECT * FROM wa_contacts WHERE clinic_id = ? AND phone LIKE ?", [clinicId, `%${clean.slice(-8)}`]);
     return candidates.find((c) => samePhone(c.phone, clean)) || null;
   }
 
