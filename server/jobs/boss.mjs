@@ -36,6 +36,8 @@ export const QUEUES = Object.freeze({
   TENANT_PURGE: "tenant.purge",
   // M8-T3 (trilha B): regrava o YAML do Traefik com os domínios próprios ativos.
   DOMAINS_SYNC: "domains.sync",
+  // M10-T2: segredos de clinica do formato antigo (chave mestra) para a chave da clinica (HKDF).
+  SECRETS_REENCRYPT: "secrets.reencrypt",
 });
 
 /**
@@ -94,6 +96,8 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.TENANT_PURGE]: { retryLimit: 3, retryDelay: 300, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 3600, retentionSeconds: 180 * 86_400, deleteAfterSeconds: 30 * 86_400 },
   // Regravar o YAML é idempotente: 2 retentativas e o cron de 10 min cobre o resto.
   [QUEUES.DOMAINS_SYNC]: { retryLimit: 2, retryDelay: 30, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
+  // Idempotente (so mexe no que ainda esta no formato antigo): 2 retentativas; o cron diario cobre o resto.
+  [QUEUES.SECRETS_REENCRYPT]: { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800, deleteAfterSeconds: 7 * 86_400 },
 });
 
 /**
@@ -108,6 +112,8 @@ const QUEUE_POLICY = Object.freeze({
   // Um sync rodando e no máximo um esperando (por chave): mudanças durante o sync não se perdem
   // e dois workers nunca gravam o YAML ao mesmo tempo.
   [QUEUES.DOMAINS_SYNC]: "stately",
+  // Uma recifragem por vez (na fila ou rodando).
+  [QUEUES.SECRETS_REENCRYPT]: "exclusive",
 });
 
 /** Falhas definitivas guardadas por 14 dias (têm dado pessoal: payload da mensagem/evento). */
@@ -129,6 +135,7 @@ export const QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.EMAIL_SEND]: 4,
   [QUEUES.BILLING_DAILY]: 1,
   [QUEUES.DOMAINS_SYNC]: 1,
+  [QUEUES.SECRETS_REENCRYPT]: 1,
 });
 
 /**

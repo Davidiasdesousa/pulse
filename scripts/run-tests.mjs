@@ -859,7 +859,7 @@ try {
     assert.equal(meta.find((f) => f.key === "phoneNumberId").value, "998877");
 
     const raw = (await db.one("SELECT config_enc FROM wa_connections WHERE clinic_id = ?", [clinicA.id])).config_enc;
-    assert.ok(raw.startsWith("enc1:") && !raw.includes("SEGREDO") && !raw.includes("998877"), "Banco so guarda cifrado");
+    assert.ok(raw.startsWith(`v2:${clinicA.id}:`) && !raw.includes("SEGREDO") && !raw.includes("998877"), "Banco so guarda cifrado");
 
     // Salvar de novo sem o token mantem o token antigo.
     const keep = await httpJson("/api/admin/whatsapp/config", {
@@ -1103,7 +1103,7 @@ try {
       assert.equal(save.json.hasApiKey, true);
       assert.ok(!JSON.stringify(save.json).includes("SEGREDO"), "Chave nao volta para a tela");
       const rawAi = (await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = ?", [clinicA.id])).config_enc;
-      assert.ok(rawAi.startsWith("enc1:") && !rawAi.includes("SEGREDO"), "Chave da IA criptografada no banco");
+      assert.ok(rawAi.startsWith(`v2:${clinicA.id}:`) && !rawAi.includes("SEGREDO"), "Chave da IA criptografada no banco");
 
       const t = await httpJson("/api/admin/whatsapp/ai/test", { method: "POST", headers: H, body: "{}" });
       assert.equal(t.json.ok, true, JSON.stringify(t.json));

@@ -5,6 +5,7 @@ import { createAiReplyHandler } from "./ai-reply.mjs";
 import { createEmailSendHandler } from "./email-send.mjs";
 import { HOUSEKEEPING_KEY, createHousekeepingHandler } from "./housekeeping.mjs";
 import { SUS_SYNC_KEY, createSusSyncHandler } from "./sus-sync.mjs";
+import { SECRETS_REENCRYPT_KEY, createSecretsReencryptHandler } from "./secrets-reencrypt.mjs";
 import { createStorageDelHandler } from "./storage-del.mjs";
 import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWaSendHandler } from "./wa-send.mjs";
@@ -29,6 +30,7 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.HOUSEKEEPING, createHousekeepingHandler(deps));
   if (deps.storage) jobs.handle(QUEUES.STORAGE_DEL, createStorageDelHandler(/** @type {any} */ (deps)));
   if (deps.mailer) jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(deps.mailer));
+  jobs.handle(QUEUES.SECRETS_REENCRYPT, createSecretsReencryptHandler(deps));
 }
 
 /**
@@ -46,6 +48,9 @@ export async function registrarCrons(jobs, { log = console } = {}) {
     // Era diária (M3-T8); de hora em hora a tabela rate_limits não acumula chaves de um dia
     // inteiro (revisão do M3b, menor 2). Só apaga o vencido, com índice: barato.
     [QUEUES.HOUSEKEEPING, "30 * * * *", {}, { singletonKey: HOUSEKEEPING_KEY }],
+    // M10-T2: segredo de clinica ainda no formato antigo vira o da chave da clinica (04:45).
+    // Idempotente e barato quando nao ha nada a recifrar.
+    [QUEUES.SECRETS_REENCRYPT, "45 4 * * *", {}, { singletonKey: SECRETS_REENCRYPT_KEY }],
   ];
   for (const [name, cron, data, opts] of crons) {
     try {
