@@ -4,21 +4,18 @@ import {
   ChevronLeft,
   ChevronRight,
   MessageCircle,
-  Plus,
   RefreshCw,
   Search,
   UserPlus,
-  X,
 } from "lucide-react";
 import {
   api,
-  ApiError,
   formatCurrency,
   formatDateBr,
   type AdminContextResponse,
 } from "../lib/api";
 import { PatientDrawer360 } from "../components/PatientDrawer360";
-import { centavosDe, mascaraDinheiro, mascaraTelefone, telefoneValido } from "../lib/mascaras";
+import { NovoPacienteDrawer } from "../components/NovoPacienteDrawer";
 
 interface CrmStage {
   key: string;
@@ -65,16 +62,6 @@ export const AdminCrm: React.FC<{
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropStage, setDropStage] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
-  const [newForm, setNewForm] = useState({
-    name: "",
-    phone: "",
-    email: "",
-    stage: "lead_site",
-    estimatedValueReais: "450,00",
-    chiefComplaint: "",
-  });
-  const [newError, setNewError] = useState("");
-  const [newBusy, setNewBusy] = useState(false);
 
   const loadPatients = useCallback(async () => {
     setLoading(true);
@@ -151,48 +138,6 @@ export const AdminCrm: React.FC<{
     }
   };
 
-  const handleCreatePatient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newBusy) return;
-    if (!newForm.name.trim()) {
-      setNewError("Informe o nome do paciente.");
-      return;
-    }
-    // O WhatsApp é a chave do paciente na clínica: sem ele o servidor recusa (INVALID_PHONE).
-    if (!telefoneValido(newForm.phone)) {
-      setNewError("Informe o WhatsApp/telefone com DDD, ex.: (11) 99999-9999.");
-      return;
-    }
-    setNewBusy(true);
-    setNewError("");
-    try {
-      await api.admin.createPatient({
-        name: newForm.name.trim(),
-        phone: newForm.phone.trim(),
-        email: newForm.email.trim(),
-        stage: newForm.stage,
-        estimatedValueCents: centavosDe(newForm.estimatedValueReais),
-        chiefComplaint: newForm.chiefComplaint.trim(),
-      });
-    } catch (err) {
-      setNewError(err instanceof ApiError ? err.message : "Não foi possível salvar o paciente. Tente de novo.");
-      return;
-    } finally {
-      setNewBusy(false);
-    }
-    setNewOpen(false);
-    setNewForm({
-      name: "",
-      phone: "",
-      email: "",
-      stage: "lead_site",
-      estimatedValueReais: "450,00",
-      chiefComplaint: "",
-    });
-    await loadPatients();
-    onRefreshContext?.();
-  };
-
   return (
     <div className="crm-page">
       <div className="page-head">
@@ -210,10 +155,7 @@ export const AdminCrm: React.FC<{
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => {
-              setNewError("");
-              setNewOpen(true);
-            }}
+            onClick={() => setNewOpen(true)}
           >
             <UserPlus size={15} /> Novo paciente
           </button>
@@ -400,93 +342,15 @@ export const AdminCrm: React.FC<{
       )}
 
       {newOpen && (
-        <div
-          className="drawer-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setNewOpen(false);
+        <NovoPacienteDrawer
+          stages={stages}
+          onClose={() => setNewOpen(false)}
+          onCreated={async () => {
+            setNewOpen(false);
+            await loadPatients();
+            onRefreshContext?.();
           }}
-        >
-          <div className="drawer" role="dialog" aria-modal="true" aria-label="Novo paciente">
-            <div className="drawer-head">
-              <h2>Novo paciente no CRM</h2>
-              <button type="button" className="pulso-icon-btn" onClick={() => setNewOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <form className="drawer-body" onSubmit={handleCreatePatient} style={{ display: "grid", gap: 12 }}>
-              <div>
-                <label className="field-label">Nome completo *</label>
-                <input
-                  className="input"
-                  required
-                  value={newForm.name}
-                  onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">WhatsApp *</label>
-                <input
-                  className="input mono"
-                  type="tel"
-                  inputMode="tel"
-                  required
-                  placeholder="(11) 99999-9999"
-                  value={newForm.phone}
-                  onChange={(e) => setNewForm({ ...newForm, phone: mascaraTelefone(e.target.value) })}
-                />
-              </div>
-              <div>
-                <label className="field-label">E-mail</label>
-                <input
-                  className="input"
-                  value={newForm.email}
-                  onChange={(e) => setNewForm({ ...newForm, email: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">Etapa inicial</label>
-                <select
-                  className="select"
-                  value={newForm.stage}
-                  onChange={(e) => setNewForm({ ...newForm, stage: e.target.value })}
-                >
-                  {stages.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="field-label">Valor potencial (R$)</label>
-                <input
-                  className="input mono"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={newForm.estimatedValueReais}
-                  onChange={(e) => setNewForm({ ...newForm, estimatedValueReais: mascaraDinheiro(e.target.value) })}
-                />
-              </div>
-              <div>
-                <label className="field-label">Queixa / Interesse</label>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  value={newForm.chiefComplaint}
-                  onChange={(e) => setNewForm({ ...newForm, chiefComplaint: e.target.value })}
-                />
-              </div>
-              {newError && (
-                <p className="p360-feedback-err" role="alert" style={{ margin: 0 }}>
-                  {newError}
-                </p>
-              )}
-              <button type="submit" className="btn btn-primary" disabled={newBusy}>
-                <Plus size={15} /> {newBusy ? "Salvando…" : "Salvar paciente"}
-              </button>
-            </form>
-          </div>
-        </div>
+        />
       )}
 
       <PatientDrawer360

@@ -1,6 +1,7 @@
 import { Paginacao, usePaginacao } from "../components/Paginacao";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Loader2, MessageCircle, Search, UserRound } from "lucide-react";
+import { Download, Loader2, MessageCircle, Search, UserPlus, UserRound } from "lucide-react";
+import { NovoPacienteDrawer } from "../components/NovoPacienteDrawer";
 import {
   api,
   ApiError,
@@ -91,6 +92,7 @@ export const AdminPacientes: React.FC<{ context: AdminContextResponse; onRefresh
   const [source, setSource] = useState("");
   const [sort, setSort] = useState<SortKey>("recentes");
   const [openId, setOpenId] = useState<string | null>(initialOpenId);
+  const [novoAberto, setNovoAberto] = useState(false);
   const [startingId, setStartingId] = useState<string | null>(null);
   // Atendente nao abre a ficha clinica (o servidor tambem barra).
 
@@ -234,8 +236,25 @@ export const AdminPacientes: React.FC<{ context: AdminContextResponse; onRefresh
           <button type="button" className="btn btn-secondary" onClick={exportCsv} disabled={!visible.length}>
             <Download size={16} /> Exportar planilha
           </button>
+          <button type="button" className="btn btn-primary" onClick={() => setNovoAberto(true)}>
+            <UserPlus size={16} /> Novo paciente
+          </button>
         </div>
       </div>
+
+      {novoAberto && (
+        <NovoPacienteDrawer
+          stages={Object.entries(stageLabels).map(([key, label]) => ({ key, label }))}
+          onClose={() => setNovoAberto(false)}
+          onCreated={async (id) => {
+            setNovoAberto(false);
+            await load();
+            onRefreshContext?.();
+            // Abre a ficha do paciente recém-cadastrado, para completar o cadastro ou agendar.
+            if (id) setOpenId(id);
+          }}
+        />
+      )}
 
       {error && (
         <div className="wa-notice wa-notice-err" role="alert">

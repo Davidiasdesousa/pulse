@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Eye, KeyRound, Loader2, Save, Trash2, UserPlus, X } from "lucide-react";
+import { CalendarDays, Eye, KeyRound, Loader2, Save, Trash2, UserPlus, X } from "lucide-react";
 import { api, ApiError, type MemberAccess } from "../lib/api";
 import { SPACES, type Access } from "../lib/spaces";
 import { startVerComo } from "../lib/ver-como";
@@ -17,6 +17,8 @@ function gerarSenha() {
 
 type Prof = { id: string; name: string; role: string; linkedUserId?: string | null };
 type Acao = { id: string; tipo: "senha" | "apagar" } | null;
+/** Cadastro de funcionário já preenchido (ex.: "Criar login" de um profissional que só está na agenda). */
+type Inicial = { name: string; accesses: Access[]; professionalId: string };
 
 /**
  * Funcionários da clínica: cadastrar, escolher as equipes, trocar a senha, apagar e ver o sistema como cada equipe.
@@ -34,6 +36,8 @@ export const AcessosPanel: React.FC<{
   const [saving, setSaving] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
   const [novo, setNovo] = useState(false);
+  const [inicial, setInicial] = useState<Inicial | null>(null);
+  const [tirando, setTirando] = useState<string | null>(null);
   const [acao, setAcao] = useState<Acao>(null);
   const [senha, setSenha] = useState("");
   const [verProf, setVerProf] = useState("");
@@ -124,6 +128,33 @@ export const AcessosPanel: React.FC<{
     }
   };
 
+  /** Profissional só da agenda (sem login) sai da agenda. Com consulta marcada o servidor só desativa. */
+  const tirarDaAgenda = async (p: Prof) => {
+    setSaving(p.id);
+    try {
+      const r = (await api.growth.deleteProfessional(p.id)) as { archived?: boolean };
+      onNotice(
+        "ok",
+        r.archived ? `${primeiro(p.name)} saiu da agenda. As consultas antigas continuam no histórico.` : `${primeiro(p.name)} saiu da agenda.`,
+      );
+      setTirando(null);
+      await load();
+    } catch (err) {
+      onNotice("err", err instanceof ApiError ? err.message : "Não deu certo.");
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const criarLogin = (p: Prof) => {
+    setInicial({ name: p.name, accesses: ["profissional"], professionalId: p.id });
+    setNovo(true);
+  };
+
+  // Atendem na agenda e no site, mas ainda não entram no sistema (cadastrados no primeiro acesso
+  // ou no Estúdio do Site).
+  const semLogin = profs.filter((p) => !p.linkedUserId);
+
   const verComo = (access: "recepcao" | "enfermagem" | "profissional") => {
     if (!clinicId) return;
     startVerComo({ clinicId, access, professionalId: access === "profissional" ? verProf || profs[0]?.id || null : null });
@@ -139,7 +170,14 @@ export const AcessosPanel: React.FC<{
           </p>
         </div>
         {!novo && (
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => setNovo(true)}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setInicial(null);
+              setNovo(true);
+            }}
+          >
             <UserPlus size={15} /> Cadastrar funcionário
           </button>
         )}
@@ -147,11 +185,17 @@ export const AcessosPanel: React.FC<{
 
       {novo && (
         <NovoFuncionario
+          key={inicial?.professionalId || "novo"}
           profs={profs}
           isOwner={isOwner}
-          onCancel={() => setNovo(false)}
+          inicial={inicial}
+          onCancel={() => {
+            setNovo(false);
+            setInicial(null);
+          }}
           onDone={async (nome) => {
             setNovo(false);
+            setInicial(null);
             onNotice("ok", `${primeiro(nome)} cadastrada. Passe o e-mail e a senha inicial para a pessoa.`);
             await load();
           }}
@@ -318,6 +362,58 @@ export const AcessosPanel: React.FC<{
         })}
       </ul>
 
+      {semLogin.length > 0 && (
+        <div className="ac-semlogin">
+          <p className="ac-ver-title">
+            <CalendarDays size={15} aria-hidden="true" /> Na agenda, sem login
+          </p>
+          <p className="panel-sub">
+            Atendem na agenda e aparecem no site, mas ainda não entram no sistema. Crie o login quando a pessoa for usar o consultório.
+          </p>
+          <ul className="ac-list">
+            {semLogin.map((p) => (
+              <li key={p.id} className="ac-item">
+                <div className="ac-row">
+                  <span className="ac-who">
+                    <strong>{p.name}</strong>
+                    <span>{p.role || "Profissional"} · sem login</span>
+                  </span>
+                  <div className="ac-actions">
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => criarLogin(p)}>
+                      <UserPlus size={14} /> Criar login
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm ac-danger"
+                      aria-expanded={tirando === p.id}
+                      onClick={() => setTirando(tirando === p.id ? null : p.id)}
+                    >
+                      <Trash2 size={14} /> Tirar da agenda
+                    </button>
+                  </div>
+                </div>
+                {tirando === p.id && (
+                  <div className="ac-inline ac-inline-danger" role="alert">
+                    <p>
+                      Tirar <strong>{p.name}</strong> da agenda e do site? Se já houver consulta com ela, o cadastro só é desativado e o histórico fica
+                      guardado.
+                    </p>
+                    <div className="ac-inline-row">
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTirando(null)}>
+                        Cancelar
+                      </button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={saving === p.id} onClick={() => void tirarDaAgenda(p)}>
+                        <Trash2 size={14} /> Tirar {primeiro(p.name)}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="ac-ver">
         <div>
           <p className="ac-ver-title">
@@ -351,15 +447,16 @@ export const AcessosPanel: React.FC<{
 const NovoFuncionario: React.FC<{
   profs: Prof[];
   isOwner: boolean;
+  inicial?: Inicial | null;
   onCancel: () => void;
   onDone: (nome: string) => void | Promise<void>;
   onError: (text: string) => void;
-}> = ({ profs, isOwner, onCancel, onDone, onError }) => {
-  const [name, setName] = useState("");
+}> = ({ profs, isOwner, inicial, onCancel, onDone, onError }) => {
+  const [name, setName] = useState(inicial?.name || "");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState(() => gerarSenha());
-  const [accesses, setAccesses] = useState<Access[]>(["recepcao"]);
-  const [professionalId, setProfessionalId] = useState("new");
+  const [accesses, setAccesses] = useState<Access[]>(inicial?.accesses || ["recepcao"]);
+  const [professionalId, setProfessionalId] = useState(inicial?.professionalId || "new");
   const [professionalRole, setProfessionalRole] = useState("");
   const [registry, setRegistry] = useState("");
   const [busy, setBusy] = useState(false);
