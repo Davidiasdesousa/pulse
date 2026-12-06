@@ -1029,7 +1029,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     } catch {
       /* a demo abre mesmo sem o dia montado */
     }
-    const { rawToken } = await createSession(db, demoUser.id, req);
+    // Login demo nao prova ser da equipe (senha publica): nao regrava a origem dos links (revisao M6b).
+    const { rawToken } = await createSession(db, demoUser.id, req, { lembrar: false });
     setSessionCookie(req, res, rawToken);
     await audit(db, req, "auth.demo_login", { userId: demoUser.id, status: 200 });
     return res.json(await authPayload(demoUser));
