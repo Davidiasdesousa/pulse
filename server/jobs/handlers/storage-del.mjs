@@ -1,8 +1,38 @@
-import { assertKey } from "../../storage/common.mjs";
+import { assertKey, assertPrefix } from "../../storage/common.mjs";
 import { GUARDA_UPLOAD_S, chaveEmUso } from "../../storage/limpeza.mjs";
 import { QUEUES, jobsDoDb } from "../boss.mjs";
 
 const MIDIA_WA_RE = /^clinics\/([\w-]+)\/whatsapp\/([\w.-]+)$/;
+const PREFIXO_CLINICA_RE = /^clinics\/([\w-]+)\/$/;
+
+/**
+ * Revisao M11 (dados I-2): todos os arquivos de uma clinica que ja nao existe (removida pelo Modo
+ * Agencia). So o prefixo `clinics/<id>/` e so com a linha de `clinics` apagada: clinica viva nao
+ * perde nada. Chave torta ou fora do prefixo e pulada (como no purge). Falha do storage lanca e a
+ * fila tenta de novo (o que ja saiu nao volta; a retentativa so apaga o resto).
+ * @param {import("../../data/types.mjs").Db} db
+ * @param {import("../../storage/common.mjs").Storage} storage
+ * @param {string} prefixo
+ */
+async function apagarPrefixoDeClinicaRemovida(db, storage, prefixo) {
+  const p = assertPrefix(prefixo);
+  const m = PREFIXO_CLINICA_RE.exec(p);
+  if (!m) throw new TypeError(`storage.del: prefixo fora de clinics/<id>/: ${JSON.stringify(p).slice(0, 80)}`);
+  if (await db.one("SELECT 1 AS ok FROM clinics WHERE id = ?", [m[1]])) return { emUso: true };
+  let n = 0;
+  for (const o of await storage.list(p)) {
+    let k;
+    try {
+      k = assertKey(o.key);
+    } catch {
+      continue;
+    }
+    if (!k.startsWith(p)) continue;
+    await storage.del(k);
+    n += 1;
+  }
+  return { apagados: n };
+}
 
 /**
  * Midia do WhatsApp ainda esperando o `wa.inbound` gravar a mensagem (revisao do M5a, I-1): o
@@ -34,7 +64,8 @@ export async function midiaEsperandoEntrada(db, key) {
  * @param {{ db: import("../../data/types.mjs").Db, storage: import("../../storage/common.mjs").Storage }} deps
  */
 export function createStorageDelHandler({ db, storage }) {
-  return async ({ key, seSemUso = false } = {}) => {
+  return async ({ key, prefixo, seSemUso = false } = {}) => {
+    if (prefixo !== undefined && key === undefined) return await apagarPrefixoDeClinicaRemovida(db, storage, prefixo);
     const k = assertKey(key);
     if (seSemUso && (await chaveEmUso(db, k))) return { emUso: true };
     if (seSemUso && (await midiaEsperandoEntrada(db, k))) {

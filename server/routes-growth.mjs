@@ -38,6 +38,8 @@ import {
 } from "./routes-public.mjs";
 import { conferirUrlDeWebhook, deliverWebhook, dispatchWebhookEvent } from "./webhooks.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
+import { QUEUES, jobsDoDb } from "./jobs/boss.mjs";
+import { prefixoDaClinica } from "./storage/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_CLINICA_DIR = path.resolve(__dirname, "..", "public", "clinica");
@@ -1289,7 +1291,12 @@ export async function vinculoForaDaClinica(h, clinicId, refs) {
  * - Chaves API v1 (/api-keys/*)
  * - Webhooks (/webhooks/*)
  */
-export function createGrowthAdminRouter(db) {
+/**
+ * @param {import("./data/types.mjs").Db} db
+ * @param {{ wa?: any, jobs?: any, log?: any }} [deps] `wa` e `jobs` (revisao M11, dados I-2): remover
+ *   clinica desliga o WhatsApp gerenciado e manda apagar os arquivos dela pela fila.
+ */
+export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = console } = {}) {
   const router = express.Router();
   const requireAuth = createRequireAuth(db);
 
@@ -2644,6 +2651,8 @@ export function createGrowthAdminRouter(db) {
     await tx.run("UPDATE users SET default_clinic_id = NULL WHERE default_clinic_id = ?", [targetId]);
     // Dominios proprios saem junto (ON DELETE CASCADE): o Traefik precisa perder os routers.
     const tinhaDominio = Boolean(await tx.one("SELECT 1 AS ok FROM clinic_domains WHERE clinic_id = ? LIMIT 1", [targetId]));
+    // Revisao M11 (dados I-2): o provedor sai com a linha (cascata); lido antes para o logout depois do commit.
+    const gerenciado = Boolean(await tx.one("SELECT 1 AS ok FROM wa_connections WHERE clinic_id = ? AND provider = 'evolution_managed'", [targetId]));
     // Revisao M11 (C1): a equipe que so trabalhava aqui nao fica ativa sem clinica (senha sem dono).
     // Linhas dos usuarios travadas em ordem, como na saida de funcionario (fila.mjs).
     const equipe = (await tx.all("SELECT user_id FROM clinic_members WHERE clinic_id = ? AND user_id <> ? ORDER BY user_id", [targetId, req.user.id])).map((r) => r.user_id);
@@ -2657,10 +2666,23 @@ export function createGrowthAdminRouter(db) {
       await tx.run("DELETE FROM sessions WHERE user_id = ?", [uid]);
       desativados.push(uid);
     }
-    return { existing, fallback, tinhaDominio, desativados };
+    return { existing, fallback, tinhaDominio, desativados, gerenciado };
     });
     if (out.tinhaDominio) criarDisparoSync(db)("clinic.delete");
     if (out.early) return res.status(out.early[0]).json(out.early[1]);
+    // Revisao M11 (dados I-2), fora da tx e por melhor esforco, como o purge faz por clinica: a
+    // instancia da Evolution sai (logout e remocao; o numero do cliente nao fica preso) e os
+    // arquivos da clinica (site, exames, anexos, midia do WhatsApp) vao para a fila storage.del,
+    // que so apaga o prefixo de clinica que ja nao existe e tenta de novo se o storage falhar.
+    if (out.gerenciado && wa?.disconnectManaged) {
+      await wa.disconnectManaged(targetId, { wipe: true }).catch((/** @type {any} */ e) => log.error?.(`[agencia] whatsapp de ${targetId}: ${e?.message || e}`));
+    }
+    const fila = jobs || jobsDoDb(db);
+    if (fila) {
+      await fila.enqueue(QUEUES.STORAGE_DEL, { prefixo: prefixoDaClinica(targetId) }).catch((/** @type {any} */ e) => log.error?.(`[agencia] storage.del de ${targetId} nao enfileirado: ${e?.message || e}`));
+    } else {
+      log.error?.(`[agencia] sem fila: arquivos de ${targetId} ficaram no storage (prefixo ${prefixoDaClinica(targetId)})`);
+    }
     const { existing, fallback } = out;
     await audit(db, req, "clinic.delete", { clinicId: targetId, status: 200, meta: { name: existing.name, usuariosDesativados: out.desativados } });
 

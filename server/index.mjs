@@ -308,7 +308,7 @@ export async function createApp({
   app.use("/api/admin/primeiro-acesso", createPrimeiroAcessoRouter(db));
   app.use("/api/admin/whatsapp", createWhatsAppAdminRouter(db, wa, ai, team));
   app.use("/api/admin", createAdminRouter(db));
-  app.use("/api/admin", createGrowthAdminRouter(db));
+  app.use("/api/admin", createGrowthAdminRouter(db, { wa, jobs, log })); // [M11-REV] dados I-2: limpeza ao remover clinica
   app.use("/api/admin", createGestaoRouter(db));
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
   app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila

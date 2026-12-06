@@ -133,5 +133,5 @@ export async function subirApp(prefixo, { hostPadrao = "", ...extra } = {}) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  return { app: created.app, db, jobs: created.jobs, base, http, criarUsuario, criarClinicaComDono, login, superadmin, fechar, tmpDir };
+  return { app: created.app, db, jobs: created.jobs, storage: created.storage, wa: created.wa, base, http, criarUsuario, criarClinicaComDono, login, superadmin, fechar, tmpDir };
 }
