@@ -36,6 +36,12 @@ export const EVENTOS_PAGO = new Set(["PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"]);
 export const EVENTOS_ATRASO = new Set(["PAYMENT_OVERDUE"]);
 export const EVENTOS_ESTORNO = new Set(["PAYMENT_REFUNDED", "PAYMENT_CHARGEBACK_REQUESTED", "PAYMENT_CHARGEBACK_DISPUTE"]);
 export const EVENTOS_CANCELAMENTO = new Set(["SUBSCRIPTION_DELETED"]);
+/**
+ * Cobranca que deixa de existir como divida (revisao M8, I-3): sai de `overdue_payment_ids`.
+ * PAYMENT_RESTORED reavalia: se a cobranca restaurada esta vencida (`payment.status = OVERDUE`),
+ * conta como um PAYMENT_OVERDUE; senao so sai da lista.
+ */
+export const EVENTOS_REMOVE_ATRASO = new Set(["PAYMENT_DELETED", "PAYMENT_REFUNDED", "PAYMENT_RESTORED"]);
 /** Eventos que mexem na fatura em aberto (link e vencimento), sem efeito no status. */
 const EVENTOS_FATURA = new Set(["PAYMENT_CREATED", "PAYMENT_UPDATED"]);
 
@@ -89,7 +95,17 @@ export function normalizarEvento(corpo, { agora = new Date() } = {}) {
     invoiceUrl: texto(p?.invoiceUrl, 500),
     dueDate: texto(p?.dueDate, 20),
     valor: p?.value ?? null,
+    statusCobranca: texto(p?.status, 40),
   };
+}
+
+/**
+ * A conta esta presa so pelo atraso (e sai dele quando a lista de cobrancas em atraso esvazia)?
+ * overdue, ou somente leitura vinda da carencia vencida (grace_until preenchido). Somente leitura
+ * pelo fim do teste nao (grace_until nulo), nem suspensa ou cancelada.
+ */
+export function saiDoAtraso(conta) {
+  return conta.status === "overdue" || (conta.status === "read_only" && Boolean(conta.grace_until));
 }
 
 /**
@@ -192,6 +208,9 @@ async function contaDoEvento(db, ev) {
  */
 export async function processarEvento(db, ev, { agora = new Date(), carencia = CARENCIA_DIAS_PADRAO, payload = {}, provider = "asaas", descartarForaDeOrdem = false } = {}) {
   const { accountId, sub } = await contaDoEvento(db, ev);
+  // Cobranca restaurada ja vencida (I-3): para status e lista, vale como PAYMENT_OVERDUE.
+  const restauradaVencida = ev.tipo === "PAYMENT_RESTORED" && ev.statusCobranca === "OVERDUE";
+  const tipoEfetivo = restauradaVencida ? "PAYMENT_OVERDUE" : ev.tipo;
   return db.tx(async (tx) => {
     if (accountId) await lockResource(tx, "billing-account", accountId);
     const agoraIso = agora.toISOString();
@@ -215,8 +234,9 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     }
     const atual = await assinaturaAtual(tx, accountId);
     const daAssinaturaAtual = Boolean(sub && atual && sub.id === atual.id);
-    const pago = EVENTOS_PAGO.has(ev.tipo);
-    const atraso = EVENTOS_ATRASO.has(ev.tipo);
+    const pago = EVENTOS_PAGO.has(tipoEfetivo);
+    const atraso = EVENTOS_ATRASO.has(tipoEfetivo);
+    const removeAtraso = !restauradaVencida && EVENTOS_REMOVE_ATRASO.has(ev.tipo);
     // Esta cobranca ja foi paga (outro evento de pagamento dela ja processado)?
     const jaPaga =
       (pago || atraso) && ev.paymentId
@@ -230,7 +250,7 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     const atrasos = lerAtrasos(conta.overdue_payment_ids);
     const quitaAtraso = pago && Boolean(ev.paymentId) && atrasos.includes(ev.paymentId);
     const restantes = pago && ev.paymentId ? atrasos.filter((x) => x !== ev.paymentId) : atrasos;
-    const t = transicao(conta, { ...ev, daAssinaturaAtual, pagamentoJaProcessado: jaPaga, quitaAtraso, atrasosRestantes: restantes.length }, { agora, carencia });
+    let t = transicao(conta, { ...ev, tipo: tipoEfetivo, daAssinaturaAtual, pagamentoJaProcessado: jaPaga, quitaAtraso, atrasosRestantes: restantes.length }, { agora, carencia });
 
     // Reconciliacao (I2): evento descartado so pela ordem nao queima o id (amanha tenta de novo).
     if (descartarForaDeOrdem && !t.aplicar && t.motivo === MOTIVO_FORA_DE_ORDEM) {
@@ -251,9 +271,18 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
     let novosAtrasos = atrasos;
     if (pago && !jaPaga && ev.paymentId) novosAtrasos = restantes;
     else if (atraso && !jaPaga && ev.paymentId && conta.status !== "cancelled" && !atrasos.includes(ev.paymentId)) novosAtrasos = [...atrasos, ev.paymentId].slice(-50);
+    else if (removeAtraso && ev.paymentId && atrasos.includes(ev.paymentId)) {
+      // Apagada, estornada ou restaurada em dia (I-3): a cobranca deixa de prender a conta.
+      novosAtrasos = atrasos.filter((x) => x !== ev.paymentId);
+      // Era a ultima: a conta presa so pelo atraso volta a ativa (estorno segue suspendendo).
+      if (!t.aplicar && ev.tipo !== "PAYMENT_REFUNDED" && !novosAtrasos.length && saiDoAtraso(conta)) {
+        const marca = conta.billing_state_at && conta.billing_state_at > ev.eventAt ? conta.billing_state_at : ev.eventAt;
+        t = { aplicar: true, para: "active", motivo: "a cobranca em atraso deixou de existir", set: { status: "active", grace_until: null, billing_state_at: marca } };
+      }
+    }
     const setConta = t.aplicar ? { ...t.set } : {};
     if (novosAtrasos !== atrasos) setConta.overdue_payment_ids = JSON.stringify(novosAtrasos);
-    if (t.aplicar && t.para === "active") {
+    if (pago && t.aplicar && t.para === "active") {
       // Pagou: o plano da assinatura (ou o upgrade promovido) passa a valer na conta.
       const planoConta = promover || subAlvo?.plan_id;
       if (planoConta) setConta.plan_id = planoConta;
@@ -276,6 +305,8 @@ export async function processarEvento(db, ev, { agora = new Date(), carencia = C
         }
       } else if (atraso && subAlvo.status === "active" && t.aplicar) {
         s.status = "overdue";
+      } else if (removeAtraso && t.aplicar && t.para === "active" && subAlvo.status === "overdue") {
+        s.status = "active";
       } else if (EVENTOS_CANCELAMENTO.has(ev.tipo) && sub && sub.status !== "cancelled") {
         s.status = "cancelled";
         s.cancelled_at = agoraIso;

@@ -256,6 +256,50 @@ test("I1 duas faturas atrasadas: pagar uma nao reativa; pagar as duas reativa (t
   assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
 });
 
+test("I-3 (revisao M8): cobranca em atraso apagada ou estornada sai da lista; a conta nao fica presa em overdue", async () => {
+  // Sonda do revisor: a fatura atrasada e apagada no Asaas; a conta ficava em overdue para sempre
+  // (o id seguia na lista) e o pagamento da fatura seguinte nao reativava.
+  await estado("active");
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_apagada" }));
+  assert.equal((await conta()).status, "overdue");
+  const del = await enviar(evento("PAYMENT_DELETED", { minutos: 2, paymentId: "pay_apagada" }));
+  assert.equal(del.status, 200);
+  let c = await conta();
+  assert.deepEqual([c.status, c.grace_until, JSON.parse(c.overdue_payment_ids)], ["active", null, []]);
+  // Em somente leitura pela carencia: apagar a unica atrasada tambem libera.
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 3, paymentId: "pay_apagada2" }));
+  await A.db.run("UPDATE accounts SET status = 'read_only' WHERE id = 'acc_wh'");
+  await enviar(evento("PAYMENT_DELETED", { minutos: 4, paymentId: "pay_apagada2" }));
+  assert.equal((await conta()).status, "active");
+  // Duas atrasadas: apagar uma nao libera; pagar a outra libera (antes ficava presa pela apagada).
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 5, paymentId: "pay_d1" }));
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 6, paymentId: "pay_d2" }));
+  await enviar(evento("PAYMENT_DELETED", { minutos: 7, paymentId: "pay_d1" }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_d2"]]);
+  assert.equal((await enviar(evento("PAYMENT_CONFIRMED", { minutos: 8, paymentId: "pay_d2" }))).json.applied, true);
+  assert.equal((await conta()).status, "active");
+  // Estorno: suspende (como antes) e o id sai da lista.
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 9, paymentId: "pay_est" }));
+  await enviar(evento("PAYMENT_REFUNDED", { minutos: 10, paymentId: "pay_est" }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["suspended", []]);
+});
+
+test("I-3: PAYMENT_RESTORED reavalia: restaurada vencida volta a lista (e rebaixa a ativa); restaurada em dia so sai da lista", async () => {
+  await estado("active");
+  await enviar(evento("PAYMENT_OVERDUE", { minutos: 1, paymentId: "pay_rest" }));
+  await enviar(evento("PAYMENT_DELETED", { minutos: 2, paymentId: "pay_rest" }));
+  assert.equal((await conta()).status, "active");
+  await enviar(evento("PAYMENT_RESTORED", { minutos: 3, paymentId: "pay_rest", extra: { status: "OVERDUE" } }));
+  let c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_rest"]]);
+  assert.ok(c.grace_until);
+  await enviar(evento("PAYMENT_RESTORED", { minutos: 4, paymentId: "pay_rest", extra: { status: "PENDING" } }));
+  c = await conta();
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["active", []]);
+});
+
 test("payload grande demais vira JSON valido com truncated e os campos principais (Minor 6)", async () => {
   await estado("active");
   const ev = evento("PAYMENT_CREATED", { extra: { description: "x".repeat(30_000) } });

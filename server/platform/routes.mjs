@@ -249,7 +249,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, log = conso
       }
       const testeVale = !conta.plan_id && conta.trial_ends_at && new Date(conta.trial_ends_at).getTime() > Date.now();
       const status = testeVale ? "trial" : "active";
-      return { set: { status, grace_until: null }, meta: { de: conta.status, para: status } };
+      // Revisao M8 (I-3): reativar zera as cobrancas em atraso.
+      return { set: { status, grace_until: null, overdue_payment_ids: "[]" }, meta: { de: conta.status, para: status } };
     }),
   );
 

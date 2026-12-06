@@ -173,6 +173,38 @@ test("I2: pagamento do mesmo dia do OVERDUE (data so com o dia) reativa pela rec
   assert.equal(await status(legado), "active", "na proxima rodada o mesmo evento ainda vale");
 });
 
+test("I-3 (revisao M8): a reconciliacao refaz a lista de atrasos pelo Asaas e tira a conta de overdue se ela esvaziar", async () => {
+  // Sonda: a cobranca atrasada sumiu do Asaas (apagada) e o webhook PAYMENT_DELETED se perdeu.
+  const presa = await conta("status = 'overdue', grace_until = ?, overdue_payment_ids = '[\"pay_sumiu\"]'", [em(3)]);
+  const ainda = await conta("status = 'overdue', grace_until = ?, overdue_payment_ids = '[\"pay_sumiu2\", \"pay_vale\"]'", [em(3)]);
+  const incompleta = await conta("status = 'overdue', grace_until = ?, overdue_payment_ids = '[\"pay_talvez\"]'", [em(3)]);
+  const agora = new Date().toISOString();
+  for (const [acc, sub] of [[presa, "sub_i3a"], [ainda, "sub_i3b"], [incompleta, "sub_i3c"]]) {
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES (?, ?, 'essencial', 'overdue', ?, ?, ?)",
+      [`s_${sub}`, acc, sub, agora, agora],
+    );
+  }
+  const asaas = {
+    async listPayments({ subscription }) {
+      if (subscription === "sub_i3a") return { data: [{ id: "pay_futura", status: "PENDING", dueDate: "2027-01-04" }], hasMore: false };
+      if (subscription === "sub_i3b") return { data: [{ id: "pay_vale", status: "OVERDUE", dueDate: "2026-12-01" }], hasMore: false };
+      // Lista com mais paginas: nao da para afirmar que o id sumiu; nao mexe.
+      return { data: [], hasMore: true };
+    },
+    async getSubscription(id) {
+      return { id, status: "ACTIVE", deleted: false };
+    },
+  };
+  await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  let c = await A.db.one("SELECT status, grace_until, overdue_payment_ids FROM accounts WHERE id = ?", [presa]);
+  assert.deepEqual([c.status, c.grace_until, JSON.parse(c.overdue_payment_ids)], ["active", null, []]);
+  c = await A.db.one("SELECT status, overdue_payment_ids FROM accounts WHERE id = ?", [ainda]);
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_vale"]]);
+  c = await A.db.one("SELECT status, overdue_payment_ids FROM accounts WHERE id = ?", [incompleta]);
+  assert.deepEqual([c.status, JSON.parse(c.overdue_payment_ids)], ["overdue", ["pay_talvez"]]);
+});
+
 test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma vez; antes disso nada", async () => {
   const velha = await conta("status = 'cancelled', cancelled_at = ?", [em(-91)]);
   const nova = await conta("status = 'cancelled', cancelled_at = ?", [em(-10)]);

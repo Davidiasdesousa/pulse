@@ -101,7 +101,12 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       const set = { status, updated_at: iso };
       // Atrasada precisa de prazo (dias negativos = carencia ja vencida, para testar o cron).
       if (status === "overdue") set.grace_until = new Date(agora.getTime() + dias * DIA).toISOString();
-      if (status === "active") set.grace_until = null;
+      // Revisao M8 (I-3): ativar na mao zera as cobrancas em atraso (senao a proxima fatura paga
+      // nao reativaria a conta, presa a um id antigo).
+      if (status === "active") {
+        set.grace_until = null;
+        set.overdue_payment_ids = "[]";
+      }
       if (status === "cancelled") set.cancelled_at = iso;
       if (status === "trial" && !conta.trial_ends_at) set.trial_ends_at = new Date(agora.getTime() + 14 * DIA).toISOString();
       const cols = Object.keys(set);
