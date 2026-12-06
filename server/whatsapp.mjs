@@ -864,9 +864,12 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
         if (await isDuplicate(clinicId, waId, tx)) return { duplicada: true };
         const desde = new Date(Date.now() - ECO_JANELA_MS).toISOString();
         const alvo = await tx.one(
+          // Revisao da M5b (M-1): a mais provavel primeiro (incerta, enviando, enviada; a mais
+          // recente), e nunca a que falhou sem chegar a Evolution (instancia desconectada).
           `SELECT id FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND wa_id IS NULL AND body = ?
              AND status IN ('queued', 'failed', 'uncertain', 'sent') AND author <> 'Celular' AND COALESCE(send_attempt_at, created_at) >= ?
-           ORDER BY created_at, seq LIMIT 1${forNoKeyUpdate(tx)}`,
+             AND NOT (status = 'failed' AND COALESCE(error, '') LIKE '%desconectado%')
+           ORDER BY CASE status WHEN 'uncertain' THEN 0 WHEN 'queued' THEN 1 WHEN 'sent' THEN 2 ELSE 3 END, created_at DESC, seq DESC LIMIT 1${forNoKeyUpdate(tx)}`,
           [contact.id, body, desde],
         );
         if (!alvo) return null;

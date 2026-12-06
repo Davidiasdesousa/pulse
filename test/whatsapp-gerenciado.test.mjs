@@ -524,3 +524,26 @@ test("revisão da M5b, M-3: a janela do eco conta da tentativa de envio, não da
   await app.wa.processarEnvio(CLI, m.id);
   assert.ok((await app.db.one("SELECT send_attempt_at FROM wa_messages WHERE id = ?", [m.id])).send_attempt_at);
 });
+
+test("revisão da M5b, M-1: o eco casa a saída mais provável (incerta antes de não enviada) e nunca a que falhou desconectada", async () => {
+  const contato = await conversaAberta();
+  const t = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const ins = (id, status, error, quando) =>
+    app.db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, error, created_at) VALUES (?, ?, ?, 'out', 'Equipe', 'Mesmo texto M1', '{}', ?, ?, ?)", [
+      id, CLI, contato, status, error, quando,
+    ]);
+  await ins("wam_m1_desc", "failed", "Não enviada: WhatsApp desconectado. Leia o QR em Conexões.", t(3));
+  await ins("wam_m1_falha", "failed", "Não foi possível enviar.", t(2));
+  await ins("wam_m1_incerta", "uncertain", "Pode ter sido enviada.", t(1));
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0001"));
+  await drenar();
+  const st = Object.fromEntries((await app.db.all("SELECT id, wa_id FROM wa_messages WHERE id LIKE 'wam_m1_%'")).map((x) => [x.id, x.wa_id]));
+  assert.deepEqual(st, { wam_m1_desc: null, wam_m1_falha: null, wam_m1_incerta: "3EB0M1ECO0001" });
+  // Segundo eco do mesmo texto: sobra a que falhou (chegou à Evolution); a desconectada nunca.
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0002"));
+  await postarFixture(ecoDe("Mesmo texto M1", "3EB0M1ECO0003"));
+  await drenar();
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m1_falha'")).wa_id, "3EB0M1ECO0002");
+  assert.equal((await app.db.one("SELECT wa_id FROM wa_messages WHERE id = 'wam_m1_desc'")).wa_id, null);
+  assert.equal((await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0M1ECO0003'")).author, "Celular");
+});
