@@ -1,0 +1,166 @@
+// M6-T4: verificacao de e-mail e redefinicao de senha (tokens com hash, validade, uso unico).
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-tokens-"));
+process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
+process.env.PULSO_SAAS = "1";
+process.env.PULSO_SIGNUP_MAX_POR_IP = "200";
+delete process.env.PULSO_TURNSTILE_SECRET;
+
+let server, db, base;
+before(async () => {
+  const created = await createApp({
+    db: await dbDeTeste(path.join(tmpDir, "tokens.sqlite")),
+    autoSeed: false,
+    silent: true,
+    whatsappDir: tmpDir,
+    examesDir: path.join(tmpDir, "exames"),
+    midiaDir: path.join(tmpDir, "midia"),
+  });
+  db = created.db;
+  server = created.app.listen(0, "127.0.0.1");
+  server.keepAliveTimeout = 120_000;
+  await new Promise((r) => server.once("listening", r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => {
+  if (server) await new Promise((r) => server.close(r));
+  try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const post = (url, body, cookie) =>
+  fetch(`${base}${url}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify(body || {}),
+  });
+const cookieDe = (res) => (res.headers.get("set-cookie") || "").split(";")[0];
+const me = async (cookie) => (await (await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } })).json()).authenticated;
+
+async function cadastrar(email, password = "senha-bem-forte-123") {
+  const res = await post("/api/auth/signup", { name: "Ana", email, password, clinicName: `Clinica ${email}` });
+  assert.equal(res.status, 201);
+  const { user } = await res.json();
+  return { user, cookie: cookieDe(res) };
+}
+
+/** Ultimo link mandado para o e-mail (template) -> token cru do fragmento #t=. */
+async function tokenDoEmail(email, template) {
+  const row = await db.one(
+    "SELECT payload_json FROM email_outbox WHERE to_email = ? AND template = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+    [email, template],
+  );
+  assert.ok(row, `e-mail ${template} para ${email}`);
+  return new URL(JSON.parse(row.payload_json).link).hash.replace(/^#t=/, "");
+}
+
+test("verificacao: token valido confirma, reutilizado e invalido dao 400, validade de 24 h", async () => {
+  const { user } = await cadastrar("verif@exemplo.com");
+  const token = await tokenDoEmail("verif@exemplo.com", "verificar-email");
+  const row = await db.one("SELECT * FROM auth_tokens WHERE user_id = ? AND kind = 'verify_email'", [user.id]);
+  assert.equal(new Date(row.expires_at) - new Date(row.created_at), 24 * 3600 * 1000);
+  assert.notEqual(row.token_hash, token, "banco guarda so o hash");
+
+  const ok = await post("/api/auth/verify-email", { token });
+  assert.equal(ok.status, 200);
+  assert.ok((await db.one("SELECT email_verified_at FROM users WHERE id = ?", [user.id])).email_verified_at);
+
+  const de_novo = await post("/api/auth/verify-email", { token });
+  assert.equal(de_novo.status, 400);
+  assert.equal((await de_novo.json()).code, "TOKEN_USED");
+
+  const lixo = await post("/api/auth/verify-email", { token: "nao-existe" });
+  assert.equal(lixo.status, 400);
+  assert.equal((await lixo.json()).code, "INVALID_TOKEN");
+  assert.equal((await post("/api/auth/verify-email", {})).status, 400);
+});
+
+test("verificacao: token expirado da 400 e o reenvio invalida o link anterior", async () => {
+  const { user, cookie } = await cadastrar("expira@exemplo.com");
+  const velho = await tokenDoEmail("expira@exemplo.com", "verificar-email");
+  await db.run("UPDATE auth_tokens SET expires_at = ? WHERE user_id = ?", [new Date(Date.now() - 1000).toISOString(), user.id]);
+  const exp = await post("/api/auth/verify-email", { token: velho });
+  assert.equal(exp.status, 400);
+  assert.equal((await exp.json()).code, "TOKEN_EXPIRED");
+  assert.equal((await db.one("SELECT email_verified_at FROM users WHERE id = ?", [user.id])).email_verified_at, null);
+
+  assert.equal((await post("/api/auth/verify-email/resend", {})).status, 401);
+  const reenvio = await post("/api/auth/verify-email/resend", {}, cookie);
+  assert.equal(reenvio.status, 200);
+  const novo = await tokenDoEmail("expira@exemplo.com", "verificar-email");
+  assert.notEqual(novo, velho);
+  // O anterior (ainda que voltasse a valer) foi invalidado pelo reenvio.
+  await db.run("UPDATE auth_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NOT NULL", [new Date(Date.now() + 3600_000).toISOString(), user.id]);
+  assert.equal((await (await post("/api/auth/verify-email", { token: velho })).json()).code, "TOKEN_USED");
+  assert.equal((await post("/api/auth/verify-email", { token: novo })).status, 200);
+  assert.equal((await (await post("/api/auth/verify-email/resend", {}, cookie)).json()).alreadyVerified, true);
+});
+
+test("forgot responde igual exista ou nao o e-mail, e so manda e-mail para quem existe", async () => {
+  await cadastrar("existe@exemplo.com");
+  const a = await post("/api/auth/forgot", { email: "existe@exemplo.com" });
+  const b = await post("/api/auth/forgot", { email: "fantasma@exemplo.com" });
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.deepEqual(await a.json(), await b.json());
+  assert.ok(await db.one("SELECT 1 AS x FROM email_outbox WHERE to_email = 'existe@exemplo.com' AND template = 'redefinir-senha'"));
+  assert.equal(await db.one("SELECT 1 AS x FROM email_outbox WHERE to_email = 'fantasma@exemplo.com'"), undefined);
+  assert.equal((await post("/api/auth/forgot", { email: "sem-arroba" })).status, 400);
+});
+
+test("reset: token valido troca a senha, derruba as outras sessoes e loga; reutilizado e expirado dao 400", async () => {
+  const email = "reset@exemplo.com";
+  const { user, cookie: sessaoA } = await cadastrar(email, "senha-antiga-12345");
+  const login = await post("/api/auth/login", { email, password: "senha-antiga-12345" });
+  assert.equal(login.status, 200);
+  const sessaoB = cookieDe(login);
+  assert.equal(await me(sessaoA), true);
+  assert.equal(await me(sessaoB), true);
+
+  await post("/api/auth/forgot", { email });
+  const token = await tokenDoEmail(email, "redefinir-senha");
+  const row = await db.one("SELECT * FROM auth_tokens WHERE user_id = ? AND kind = 'reset_password' AND used_at IS NULL", [user.id]);
+  assert.equal(new Date(row.expires_at) - new Date(row.created_at), 3600 * 1000, "validade de 1 h");
+
+  assert.equal((await post("/api/auth/reset", { token, password: "curta" })).status, 400);
+  const ok = await post("/api/auth/reset", { token, password: "senha-nova-123456" });
+  assert.equal(ok.status, 200);
+  const sessaoNova = cookieDe(ok);
+  assert.equal(await me(sessaoA), false, "sessao do cadastro derrubada");
+  assert.equal(await me(sessaoB), false, "sessao do login derrubada");
+  assert.equal(await me(sessaoNova), true, "a redefinicao abre uma sessao nova");
+  assert.equal((await post("/api/auth/login", { email, password: "senha-antiga-12345" })).status, 401);
+  assert.equal((await post("/api/auth/login", { email, password: "senha-nova-123456" })).status, 200);
+  assert.ok((await db.one("SELECT email_verified_at FROM users WHERE id = ?", [user.id])).email_verified_at, "quem abriu o link provou o e-mail");
+
+  const reuso = await post("/api/auth/reset", { token, password: "outra-senha-123456" });
+  assert.equal(reuso.status, 400);
+  assert.equal((await reuso.json()).code, "TOKEN_USED");
+
+  await post("/api/auth/forgot", { email });
+  const token2 = await tokenDoEmail(email, "redefinir-senha");
+  await db.run("UPDATE auth_tokens SET expires_at = ? WHERE token_hash IS NOT NULL AND user_id = ? AND used_at IS NULL", [new Date(Date.now() - 1).toISOString(), user.id]);
+  const exp = await post("/api/auth/reset", { token: token2, password: "outra-senha-123456" });
+  assert.equal(exp.status, 400);
+  assert.equal((await exp.json()).code, "TOKEN_EXPIRED");
+  assert.equal((await post("/api/auth/login", { email, password: "senha-nova-123456" })).status, 200, "senha nao mudou");
+});
+
+test("reset simultaneo com o mesmo token: so um passa", async () => {
+  const email = "corrida-reset@exemplo.com";
+  await cadastrar(email);
+  await post("/api/auth/forgot", { email });
+  const token = await tokenDoEmail(email, "redefinir-senha");
+  const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => post("/api/auth/reset", { token, password: `senha-paralela-${i}-xyz` })));
+  const status = rs.map((r) => r.status);
+  assert.equal(status.filter((s) => s === 200).length, 1, `status: ${status}`);
+  assert.equal(status.filter((s) => s === 400).length, 5, `status: ${status}`);
+});
