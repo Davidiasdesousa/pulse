@@ -113,3 +113,15 @@ test("rate_limits: sem now, a janela usa o relógio do banco (instâncias com re
   assert.equal((await rl.check("k")).allowed, true);
   assert.equal((await rl.take("k")).allowed, true);
 });
+
+// Integração das trilhas: os limitadores da conta (trilha B: cadastro, forgot, tokens e TOTP)
+// passaram para o mesmo banco; o do forgot por IP (10 a cada 15 min) soma entre as instâncias.
+test("limitador do forgot (trilha B) também soma entre as instâncias", async () => {
+  const forgot = (base, i) =>
+    fetch(`${base}/api/auth/forgot`, { method: "POST", headers: json, body: JSON.stringify({ email: `ninguem${i}@teste.com` }) }).then((r) => r.status);
+  const status = [];
+  for (let i = 0; i < 12; i += 1) status.push(await forgot(bases[i % 2], i));
+  assert.deepEqual(status, [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429, 429], `status: ${status}`);
+  const row = await apps[0].db.one("SELECT count FROM rate_limits WHERE key LIKE 'forgot-ip|%'");
+  assert.equal(Number(row.count), 10);
+});

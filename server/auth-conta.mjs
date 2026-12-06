@@ -131,13 +131,14 @@ function tooMany(res, retryAfterSec) {
  */
 export function createContaAuthRouter(db, { mailer, log = console }) {
   const router = express.Router();
-  const signupLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: envInt("PULSO_SIGNUP_MAX_POR_IP", 10) });
-  const forgotIpLimiter = createRateLimiter({ maxAttempts: 10 });
-  const forgotEmailLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: 5 });
+  // Limitadores no Postgres (M3-T5, integracao das trilhas): somam entre as instancias da API.
+  const signupLimiter = createRateLimiter({ db, scope: "cadastro-ip", windowMs: HORA, maxAttempts: envInt("PULSO_SIGNUP_MAX_POR_IP", 10) });
+  const forgotIpLimiter = createRateLimiter({ db, scope: "forgot-ip", maxAttempts: 10 });
+  const forgotEmailLimiter = createRateLimiter({ db, scope: "forgot-email-ip", windowMs: HORA, maxAttempts: 5 });
   // Teto global por e-mail (revisao M6b): somando todos os IPs, no maximo 10 links por hora.
-  const forgotEmailGlobalLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: envInt("PULSO_FORGOT_MAX_POR_EMAIL", 10) });
-  const tokenIpLimiter = createRateLimiter({ maxAttempts: 30 });
-  const resendLimiter = createRateLimiter({ windowMs: HORA, maxAttempts: 5 });
+  const forgotEmailGlobalLimiter = createRateLimiter({ db, scope: "forgot-email", windowMs: HORA, maxAttempts: envInt("PULSO_FORGOT_MAX_POR_EMAIL", 10) });
+  const tokenIpLimiter = createRateLimiter({ db, scope: "token-ip", maxAttempts: 30 });
+  const resendLimiter = createRateLimiter({ db, scope: "verificacao-reenvio", windowMs: HORA, maxAttempts: 5 });
 
   /** E-mail fora da tx; uma falha aqui nunca derruba a requisicao. */
   async function enviar(to, template, data) {
@@ -174,7 +175,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     if (!isSaasMode()) return res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" });
     const ip = getClientIp(req);
     const chave = `signup:${ip}`;
-    const gate = signupLimiter.take(chave);
+    const gate = await signupLimiter.take(chave);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     const devolver = () => signupLimiter.release(chave, gate.token);
 
@@ -182,7 +183,10 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
     const password = String(req.body?.password || "");
     const clinicName = String(req.body?.clinicName || "").trim().slice(0, 140);
-    const invalido = (error, code) => (devolver(), res.status(400).json({ error, code }));
+    const invalido = async (error, code) => {
+      await devolver();
+      return res.status(400).json({ error, code });
+    };
     if (name.length < 2) return invalido("Informe seu nome.", "INVALID_NAME");
     if (!EMAIL_VALIDO.test(email)) return invalido("Informe um e-mail válido.", "INVALID_EMAIL");
     if (password.length < MIN_PASSWORD_LENGTH || password.length > 256) {
@@ -192,7 +196,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
 
     const captcha = await verificarCaptcha(req.body?.captchaToken, ip, { log });
     if (captcha === "indisponivel") {
-      devolver();
+      await devolver();
       return res.status(503).json({ error: "Não deu para validar o captcha agora. Tente de novo.", code: "CAPTCHA_UNAVAILABLE" });
     }
     if (captcha !== "ok") {
@@ -244,7 +248,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
 
   router.post("/verify-email", async (req, res) => {
     const ip = getClientIp(req);
-    const gate = tokenIpLimiter.take(`verify:${ip}`);
+    const gate = await tokenIpLimiter.take(`verify:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     const out = await db.tx(async (tx) => {
       const r = await consumirToken(tx, req.body?.token, "verify_email");
@@ -253,7 +257,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       return r;
     });
     if ("code" in out) return res.status(400).json({ error: ERRO_TOKEN[out.code], code: out.code });
-    tokenIpLimiter.release(`verify:${ip}`, gate.token);
+    await tokenIpLimiter.release(`verify:${ip}`, gate.token);
     await audit(db, req, "auth.email_verified", { userId: out.userId, status: 200 });
     return res.json({ ok: true });
   });
@@ -263,7 +267,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     if (!session) return res.status(401).json({ error: "Faca login para continuar.", code: "UNAUTHORIZED" });
     const row = await db.one("SELECT id, name, email, email_verified_at FROM users WHERE id = ?", [session.user.id]);
     if (row.email_verified_at) return res.json({ ok: true, alreadyVerified: true });
-    const gate = resendLimiter.take(`resend:${row.id}`);
+    const gate = await resendLimiter.take(`resend:${row.id}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     await enviarVerificacao(req, row);
     return res.json({ ok: true });
@@ -274,22 +278,25 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
   router.post("/forgot", async (req, res) => {
     const ip = getClientIp(req);
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
-    const ipGate = forgotIpLimiter.take(`forgot:${ip}`);
+    const ipGate = await forgotIpLimiter.take(`forgot:${ip}`);
     if (!ipGate.allowed) return tooMany(res, ipGate.retryAfterSec);
     if (!EMAIL_VALIDO.test(email)) {
-      forgotIpLimiter.release(`forgot:${ip}`, ipGate.token);
+      await forgotIpLimiter.release(`forgot:${ip}`, ipGate.token);
       return res.status(400).json({ error: "Informe um e-mail válido.", code: "INVALID_EMAIL" });
     }
     // A resposta sai antes de qualquer trabalho (exista ou nao a conta, o tempo e o mesmo).
     res.json(RESPOSTA_FORGOT);
     // Por e-mail + IP: ninguem esgota o limite de outra pessoa; estourado, nao faz nada.
-    const emailGate = forgotEmailLimiter.take(`forgot:${email}:${ip}`);
-    if (!emailGate.allowed) return;
     // ...e o teto global do e-mail: muitos IPs juntos tambem nao enchem a caixa de ninguem.
-    const globalGate = forgotEmailGlobalLimiter.take(`forgot-global:${email}`);
-    if (!globalGate.allowed) return;
+    // Tudo depois da resposta (o limitador agora e no banco): erro aqui so vai para o log.
     setImmediate(() => {
-      mandarRedefinicao(req, email).catch((e) => log.error?.(`[auth] forgot falhou: ${e?.message || e}`));
+      (async () => {
+        const emailGate = await forgotEmailLimiter.take(`forgot:${email}:${ip}`);
+        if (!emailGate.allowed) return;
+        const globalGate = await forgotEmailGlobalLimiter.take(`forgot-global:${email}`);
+        if (!globalGate.allowed) return;
+        await mandarRedefinicao(req, email);
+      })().catch((e) => log.error?.(`[auth] forgot falhou: ${e?.message || e}`));
     });
   });
 
@@ -304,11 +311,11 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
 
   router.post("/reset", async (req, res) => {
     const ip = getClientIp(req);
-    const gate = tokenIpLimiter.take(`reset:${ip}`);
+    const gate = await tokenIpLimiter.take(`reset:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     const password = String(req.body?.password || "");
     if (password.length < MIN_PASSWORD_LENGTH || password.length > 256) {
-      tokenIpLimiter.release(`reset:${ip}`, gate.token);
+      await tokenIpLimiter.release(`reset:${ip}`, gate.token);
       return res.status(400).json({ error: `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`, code: "WEAK_PASSWORD" });
     }
     // Token primeiro: o scrypt so roda para um link valido (a tx confere de novo com a linha travada).
@@ -338,7 +345,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       return r;
     });
     if ("code" in out) return res.status(400).json({ error: ERRO_TOKEN[out.code], code: out.code });
-    tokenIpLimiter.release(`reset:${ip}`, gate.token);
+    await tokenIpLimiter.release(`reset:${ip}`, gate.token);
     const user = await db.one("SELECT id, active FROM users WHERE id = ?", [out.userId]);
     await audit(db, req, "auth.password_reset", { userId: out.userId, status: 200, meta: { chavesRevogadas: out.chavesRevogadas || 0 } });
     if (!user?.active) return res.json({ ok: true, authenticated: false });

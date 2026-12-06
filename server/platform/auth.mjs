@@ -108,7 +108,8 @@ export function requirePlatformAdmin(db, role) {
  */
 export function createPlatformAuthRouter(
   db,
-  { mfaLimiter = createRateLimiter({ maxAttempts: 6 }), ipLimiter = createRateLimiter({ maxAttempts: 30 }) } = {},
+  // Limitadores no Postgres (M3-T5, integracao das trilhas): valem somados entre as instancias.
+  { mfaLimiter = createRateLimiter({ db, scope: "plataforma-mfa-admin", maxAttempts: 6 }), ipLimiter = createRateLimiter({ db, scope: "plataforma-mfa-ip", maxAttempts: 30 }) } = {},
 ) {
   const router = express.Router();
 
@@ -139,10 +140,10 @@ export function createPlatformAuthRouter(
   }
 
   /**
-   * Reserva a tentativa (take sincrono: numa rajada paralela so `maxAttempts` passam). Erro
-   * conta; acerto zera as chaves. Devolve as chaves ou null (ja respondeu 429).
+   * Reserva a tentativa (take atomico no banco: numa rajada paralela so `maxAttempts` passam).
+   * Erro conta; acerto zera as chaves. Devolve as chaves ou null (ja respondeu 429).
    */
-  function limite(req, res, userId) {
+  async function limite(req, res, userId) {
     // 6 erros por admin e 30 por IP a cada 15 min.
     const pares = [
       [mfaLimiter, `mfa-user:${userId}`],
@@ -150,9 +151,9 @@ export function createPlatformAuthRouter(
     ];
     const tomadas = [];
     for (const [lim, k] of pares) {
-      const g = lim.take(k);
+      const g = await lim.take(k);
       if (!g.allowed) {
-        for (const t of tomadas) t.lim.release(t.k, t.token);
+        for (const t of tomadas) await t.lim.release(t.k, t.token);
         res.set("Retry-After", String(g.retryAfterSec));
         res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos.", code: "RATE_LIMITED", retryAfterSec: g.retryAfterSec });
         return null;
@@ -161,9 +162,9 @@ export function createPlatformAuthRouter(
     }
     return {
       // Acerto nao conta: zera o admin e devolve a tentativa do IP.
-      acertou() {
-        mfaLimiter.reset(tomadas[0].k);
-        ipLimiter.release(tomadas[1].k, tomadas[1].token);
+      async acertou() {
+        await mfaLimiter.reset(tomadas[0].k);
+        await ipLimiter.release(tomadas[1].k, tomadas[1].token);
       },
     };
   }
@@ -190,7 +191,7 @@ export function createPlatformAuthRouter(
     if (r.admin.totp_enabled_at) {
       return res.status(409).json({ error: "O autenticador já está ativo nesta conta.", code: "TOTP_ALREADY_ENABLED" });
     }
-    const chaves = limite(req, res, r.admin.user_id);
+    const chaves = await limite(req, res, r.admin.user_id);
     if (!chaves) return;
     if (!ativacaoValida(r.admin, req.body?.activationCode)) {
       await auditarPlataforma(db, req, { action: "mfa.activation_failed", targetType: "admin", targetId: r.admin.user_id });
@@ -199,7 +200,7 @@ export function createPlatformAuthRouter(
         code: "ACTIVATION_CODE_INVALID",
       });
     }
-    chaves.acertou();
+    await chaves.acertou();
     const pendente = req.body?.novo === true ? null : decryptSecret(r.admin.totp_secret_enc);
     const secret = pendente || novoSegredoTotp();
     if (!pendente) {
@@ -220,7 +221,7 @@ export function createPlatformAuthRouter(
     if (r.admin.totp_enabled_at) {
       return res.status(409).json({ error: "O autenticador já está ativo nesta conta.", code: "TOTP_ALREADY_ENABLED" });
     }
-    const chaves = limite(req, res, r.admin.user_id);
+    const chaves = await limite(req, res, r.admin.user_id);
     if (!chaves) return;
     const segredo = decryptSecret(r.admin.totp_secret_enc);
     if (!segredo) return res.status(409).json({ error: "Gere o código do autenticador primeiro.", code: "TOTP_NOT_STARTED" });
@@ -228,7 +229,7 @@ export function createPlatformAuthRouter(
       await auditarPlataforma(db, req, { action: "mfa.enroll_failed", targetType: "admin", targetId: r.admin.user_id });
       return res.status(400).json({ error: "Código incorreto. Confira o relógio do celular e tente de novo.", code: "MFA_INVALID" });
     }
-    chaves.acertou();
+    await chaves.acertou();
     // Condicional: so ativa o segredo que foi conferido (um setup concorrente que trocou o
     // segredo, ou uma ativacao paralela, nao passa). Ativar consome o codigo de ativacao.
     const ativou = await db.run(
@@ -250,14 +251,14 @@ export function createPlatformAuthRouter(
     if (!r.admin.totp_enabled_at) {
       return res.status(409).json({ error: "Ative o autenticador primeiro.", code: "TOTP_NOT_ENABLED" });
     }
-    const chaves = limite(req, res, r.admin.user_id);
+    const chaves = await limite(req, res, r.admin.user_id);
     if (!chaves) return;
     const segredo = decryptSecret(r.admin.totp_secret_enc);
     if (!segredo || !(await aceitarCodigo(r.admin, segredo, req.body?.code))) {
       await auditarPlataforma(db, req, { action: "mfa.failed", targetType: "admin", targetId: r.admin.user_id });
       return res.status(400).json({ error: "Código incorreto ou já usado.", code: "MFA_INVALID" });
     }
-    chaves.acertou();
+    await chaves.acertou();
     const em = await marcarMfa(r.session.sessionId);
     await auditarPlataforma(db, req, { action: "mfa.ok", targetType: "admin", targetId: r.admin.user_id });
     return res.json({ ok: true, mfaValid: true, mfaExpiresAt: mfaExpiraEm(em) });
