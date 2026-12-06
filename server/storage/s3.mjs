@@ -162,6 +162,9 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
       throw err;
     },
 
+    // Revisao do M5a (menor 9): HEAD nao tem corpo, entao 404 de NoSuchKey e de NoSuchBucket sao
+    // iguais aqui: com o bucket apagado ou com nome errado, exists() devolve false (nao lanca como
+    // o getStream). Quem precisa distinguir confere o bucket com check() (boot e /api/ready).
     async exists(key) {
       const res = await enviar("HEAD", key);
       await res.body?.cancel().catch(() => {});
