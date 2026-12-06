@@ -30,6 +30,7 @@ import {
   BarChart3,
   FileSignature,
   Sparkles,
+  IdCard,
 } from "lucide-react";
 import { api, type AuthUser, type ClinicBrief } from "../lib/api";
 import { SPACES, type Access } from "../lib/spaces";
@@ -178,6 +179,13 @@ const ALL_NAV_ITEMS: NavDef[] = [
     shortDesc: "CID-10, procedimentos SIGTAP e se o SUS aceita",
     group: "pacientes",
     icon: BookOpenCheck,
+  },
+  {
+    id: "conta",
+    label: "Minha conta",
+    shortDesc: "Assinatura, clínicas da conta e acessos do suporte",
+    group: "sistema",
+    icon: IdCard,
   },
   {
     id: "perfil",

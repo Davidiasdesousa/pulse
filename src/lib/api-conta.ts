@@ -1,5 +1,5 @@
 /* Cliente das rotas de conta (M6-T3/T4): cadastro, verificação de e-mail e redefinição de senha. */
-import { ApiError, type AuthMeResponse } from "./api";
+import { ApiError, getStoredClinicId, type AuthMeResponse } from "./api";
 
 /** Campos do /api/auth/me ligados ao modo SaaS. */
 export interface AuthMetaConta {
@@ -59,4 +59,33 @@ export function tokenDoLink(): string {
   if (typeof window === "undefined") return "";
   const h = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   return h.get("t") || "";
+}
+
+/* ===== Minha conta (M6-T10) ===== */
+
+export interface MinhaConta {
+  account: {
+    id: string;
+    name: string;
+    status: "trial" | "active" | "overdue" | "read_only" | "suspended" | "cancelled";
+    planId: string | null;
+    trialEndsAt: string | null;
+    graceUntil: string | null;
+    createdAt: string;
+  };
+  owner: { name: string; email: string; emailVerified: boolean };
+  clinics: Array<{ id: string; slug: string; name: string; city: string; state: string; isDemo: boolean; createdAt: string; members: number }>;
+  supportAccess: Array<{ id: string; clinicId: string; clinicName: string; reason: string; startedAt: string; endedAt: string | null; active: boolean; by: string }>;
+  subscription: { available: boolean; status: string; planId: string | null; trialEndsAt: string | null };
+}
+
+export async function carregarMinhaConta(): Promise<MinhaConta> {
+  const clinicId = getStoredClinicId();
+  const res = await fetch("/api/admin/conta", {
+    headers: { Accept: "application/json", ...(clinicId ? { "X-Clinic-Id": clinicId } : {}) },
+    credentials: "same-origin",
+  });
+  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new ApiError(String(json.error || "Não foi possível abrir a conta."), res.status, String(json.code || "API_ERROR"), json);
+  return json as unknown as MinhaConta;
 }

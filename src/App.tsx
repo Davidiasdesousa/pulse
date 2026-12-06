@@ -24,6 +24,7 @@ const ContaPaginas = lazy(() => import("./pages/Conta").then((m) => ({ default: 
 import { FaixaSuporte } from "./components/FaixaSuporte"; // [trilha B] M6-T9
 import type { Impersonacao } from "./lib/api-platform"; // [trilha B] M6-T9
 import { SuporteEncerrado } from "./components/SuporteEncerrado"; // [trilha B] M6-T9
+const MinhaConta = lazy(() => import("./pages/MinhaConta").then((m) => ({ default: m.MinhaConta }))); // [trilha B] M6-T10
 const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
 
 const ConfirmPage = lazy(() =>
@@ -455,6 +456,7 @@ export const App: React.FC = () => {
             <AdminPacientes key={route.id || "lista"} context={adminCtx} onRefreshContext={refreshActive} initialOpenId={route.id || null} />
           )}
           {route.section === "consulta" && <ConsultaSus code={route.id} />}
+          {route.section === "conta" && <MinhaConta />}
           {route.section === "perfil" && <MeuPerfil theme={theme} onToggleTheme={toggleTheme} onSaved={refreshActive} />}
           {route.section === "conversas" && <AdminConversas context={adminCtx} />}
           {route.section === "configuracoes" && <AdminConexoes context={adminCtx} />}

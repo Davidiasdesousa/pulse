@@ -598,3 +598,7 @@
     transition: none;
   }
 }
+
+.mc-clinicas {
+  margin-top: var(--sp-4);
+}

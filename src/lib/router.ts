@@ -19,7 +19,8 @@ export type AdminSection =
   | "relatorios"
   | "contratos"
   | "consulta"
-  | "perfil";
+  | "perfil"
+  | "conta";
 
 export type AppRoute =
   | { kind: "landing"; slug: string | null }
@@ -74,6 +75,8 @@ const ADMIN_SECTIONS: Record<string, AdminSection> = {
   cid: "consulta",
   perfil: "perfil",
   "meu-perfil": "perfil",
+  conta: "conta",
+  "minha-conta": "conta",
 };
 
 export function parseRoute(pathname: string): AppRoute {
