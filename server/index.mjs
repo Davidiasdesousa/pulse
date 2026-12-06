@@ -225,7 +225,7 @@ export async function createApp({
   app.use("/api/admin", createClinicalRedactor());
   app.use(
     "/api/admin",
-    createFilaRouter(db, { requireAuth: createRequireAuth(db), activeClinic: createActiveClinicMiddleware(db), examesDir, ai }),
+    createFilaRouter(db, { requireAuth: createRequireAuth(db), activeClinic: createActiveClinicMiddleware(db), examesDir, ai, storage, log }), // [trilha A] storage (M4)
   );
   app.use("/api/admin/primeiro-acesso", createPrimeiroAcessoRouter(db));
   app.use("/api/admin/whatsapp", createWhatsAppAdminRouter(db, wa, ai, team));

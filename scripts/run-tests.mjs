@@ -244,6 +244,8 @@ try {
   ({ app, db, jobs } = await createApp({
     ...(bancoPg ? { databaseUrl: bancoPg.url } : { dbPath: tmpDb }),
     silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
+    // M4: arquivos no storage (local numa pasta do teste; com PULSO_STORAGE=s3 no ambiente, o MinIO).
+    storageDir: path.join(tmpWaDir, "storage"),
   }));
   await seedDatabase(db);
 } catch (e) {
@@ -1777,6 +1779,7 @@ try {
     assert.equal(arr.status, 200);
     assert.equal(arr.json.exam.status, "chegou");
     assert.equal(arr.json.exam.fileName, "", "recepcao nao ve nem o nome do arquivo");
+    assert.match((await db.one("SELECT file_path FROM exames WHERE id = ?", [hemo.id])).file_path, /^clinics\/[\w-]+\/exames\/exm_[\w-]+\.pdf$/, "resultado no storage (M4-T2)");
     assert.equal((await httpJson(`/api/admin/exames/${hemo.id}/arquivo`, { headers: HR })).status, 403);
     const fileCaio = await httpJson(`/api/admin/exames/${hemo.id}/arquivo`, { headers: HC });
     assert.equal(fileCaio.status, 200);

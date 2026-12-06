@@ -1,0 +1,172 @@
+// M4-T2: resultado de exame e anexos do atendimento pelo storage (chave por clínica), download
+// por stream só depois da checagem de acesso, magic bytes mantidos, nada em disco fora do storage
+// e arquivo antigo (de antes do M4) ainda legível.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createApp } from "../server/index.mjs";
+import { createLocalStorage } from "../server/storage/index.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-arquivos-"));
+process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
+process.env.PULSO_SETUP_TOKEN = "token-de-teste";
+
+const examesDir = path.join(tmpDir, "exames-antigos");
+/** Storage local espiado: registra put/del e pode falhar de propósito. */
+const real = createLocalStorage({ dir: path.join(tmpDir, "storage") });
+const chamadas = { put: [], del: [] };
+let falhar = false;
+const storage = {
+  driver: "local",
+  async put(key, buf, opts) {
+    if (falhar) throw new Error("storage fora do ar (teste)");
+    chamadas.put.push(key);
+    return real.put(key, buf, opts);
+  },
+  async getStream(key) {
+    if (falhar) throw new Error("storage fora do ar (teste)");
+    return real.getStream(key);
+  },
+  async del(key) {
+    chamadas.del.push(key);
+    return real.del(key);
+  },
+  exists: (key) => real.exists(key),
+};
+
+let server;
+let db;
+let base;
+let cookie;
+
+before(async () => {
+  const created = await createApp({
+    db: await dbDeTeste(path.join(tmpDir, "arquivos.sqlite")),
+    autoSeed: false, silent: true, whatsappDir: tmpDir, examesDir, midiaDir: path.join(tmpDir, "midia"), storage,
+  });
+  db = created.db;
+  server = created.app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  const res = await fetch(`${base}/api/auth/setup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ setupToken: "token-de-teste", name: "Dono", email: "dono@teste.com", password: "senha-bem-forte-123" }),
+  });
+  assert.equal(res.status, 201);
+  cookie = res.headers.get("set-cookie").split(";")[0];
+  const { user } = await res.json();
+  const now = new Date().toISOString();
+  await db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_a', 'cli_a', 'Clinica A', 'geral', ?, ?)", [now, now]);
+  await db.run("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES (?, 'cli_a', 'owner', ?)", [user.id, now]);
+  await db.run("INSERT INTO patients (id, clinic_id, name, phone, created_at, updated_at) VALUES ('pac_a', 'cli_a', 'Paciente A', '11999990000', ?, ?)", [now, now]);
+});
+
+after(async () => {
+  if (server) await new Promise((r) => server.close(r));
+  try { await db.close(); } catch {}
+  await apagarDbsDeTeste();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const api = (rota, metodo = "GET", corpo) =>
+  fetch(`${base}/api/admin${rota}`, {
+    method: metodo,
+    headers: { "Content-Type": "application/json", Cookie: cookie, "X-Clinic-Id": "cli_a" },
+    ...(corpo ? { body: JSON.stringify(corpo) } : {}),
+  });
+const pdf = (texto) => ({ name: "resultado.pdf", mime: "application/pdf", dataBase64: Buffer.from(`%PDF-1.4 ${texto}`).toString("base64") });
+
+async function novoExame() {
+  const r = await api("/exames", "POST", { patientId: "pac_a", names: ["Hemograma"] });
+  assert.equal(r.status, 201);
+  return (await r.json()).exams[0].id;
+}
+
+test("exame: o resultado vai para o storage na chave da clínica e volta por stream com a caixa de areia", async () => {
+  const id = await novoExame();
+  const r = await api(`/exames/${id}/chegou`, "POST", { file: pdf("hemoglobina 13") });
+  assert.equal(r.status, 200);
+  const row = await db.one("SELECT file_path FROM exames WHERE id = ?", [id]);
+  assert.match(row.file_path, new RegExp(`^clinics/cli_a/exames/${id}_[0-9a-f]{12}\\.pdf$`));
+  assert.ok(chamadas.put.includes(row.file_path));
+  assert.equal(await storage.exists(row.file_path), true);
+  const arq = await api(`/exames/${id}/arquivo`);
+  assert.equal(arq.status, 200);
+  assert.equal(await arq.text(), "%PDF-1.4 hemoglobina 13");
+  assert.equal(arq.headers.get("content-type"), "application/pdf");
+  assert.match(arq.headers.get("content-security-policy") || "", /sandbox/);
+  assert.equal(arq.headers.get("cache-control"), "private, no-store");
+  assert.ok(!fs.existsSync(examesDir), "nada gravado na pasta antiga de exames");
+
+  // Trocar o resultado: chave nova, a antiga sai do storage depois do commit.
+  const r2 = await api(`/exames/${id}/chegou`, "POST", { file: pdf("hemoglobina 14") });
+  assert.equal(r2.status, 200);
+  const nova = (await db.one("SELECT file_path FROM exames WHERE id = ?", [id])).file_path;
+  assert.notEqual(nova, row.file_path);
+  assert.ok(chamadas.del.includes(row.file_path));
+  assert.equal(await storage.exists(row.file_path), false);
+  assert.equal(await (await api(`/exames/${id}/arquivo`)).text(), "%PDF-1.4 hemoglobina 14");
+});
+
+test("exame: arquivo que não é o que diz ser não chega ao storage; exame entregue não aceita arquivo", async () => {
+  const id = await novoExame();
+  const antes = chamadas.put.length;
+  const falso = await api(`/exames/${id}/chegou`, "POST", { file: { name: "x.pdf", mime: "application/pdf", dataBase64: Buffer.from("<html>").toString("base64") } });
+  assert.equal(falso.status, 400);
+  assert.equal(chamadas.put.length, antes, "magic bytes conferidos antes de subir");
+  await db.run("UPDATE exames SET status = 'entregue' WHERE id = ?", [id]);
+  assert.equal((await api(`/exames/${id}/chegou`, "POST", { file: pdf("x") })).status, 409);
+  assert.equal(chamadas.put.length, antes);
+});
+
+test("storage fora do ar: 503 sem gravar o exame; objeto sumido: 404", async () => {
+  const id = await novoExame();
+  falhar = true;
+  try {
+    const r = await api(`/exames/${id}/chegou`, "POST", { file: pdf("x") });
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).code, "STORAGE_UNAVAILABLE");
+    assert.equal((await db.one("SELECT status, file_path FROM exames WHERE id = ?", [id])).status, "pedido", "nada mudou no exame");
+  } finally {
+    falhar = false;
+  }
+  assert.equal((await api(`/exames/${id}/chegou`, "POST", { file: pdf("y") })).status, 200);
+  const key = (await db.one("SELECT file_path FROM exames WHERE id = ?", [id])).file_path;
+  await real.del(key);
+  assert.equal((await api(`/exames/${id}/arquivo`)).status, 404);
+});
+
+test("anexo: sobe para o storage, baixa por stream, apagar tira do storage", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const up = await api("/anexos", "POST", { patientId: "pac_a", file: { name: "../ferida.png", mime: "image/png", dataBase64: png.toString("base64") } });
+  assert.equal(up.status, 201);
+  const { anexo } = await up.json();
+  const key = (await db.one("SELECT file_path FROM anexos WHERE id = ?", [anexo.id])).file_path;
+  assert.equal(key, `clinics/cli_a/anexos/${anexo.id}.png`);
+  const arq = await api(`/anexos/${anexo.id}/arquivo`);
+  assert.equal(arq.status, 200);
+  assert.ok(Buffer.from(await arq.arrayBuffer()).equals(png));
+  assert.equal(arq.headers.get("content-length"), String(png.length));
+  assert.equal((await api(`/anexos/${anexo.id}`, "DELETE")).status, 200);
+  assert.equal(await storage.exists(key), false);
+  assert.equal((await api(`/anexos/${anexo.id}/arquivo`)).status, 404);
+});
+
+test("arquivo gravado em disco antes do M4 continua legível (só leitura, dentro da pasta antiga)", async () => {
+  const id = await novoExame();
+  const dir = path.join(examesDir, "cli_a");
+  fs.mkdirSync(dir, { recursive: true });
+  const fp = path.join(dir, `${id}.pdf`);
+  fs.writeFileSync(fp, "%PDF-1.4 antigo");
+  await db.run("UPDATE exames SET status = 'chegou', file_path = ?, file_name = 'antigo.pdf', file_mime = 'application/pdf' WHERE id = ?", [fp, id]);
+  const arq = await api(`/exames/${id}/arquivo`);
+  assert.equal(arq.status, 200);
+  assert.equal(await arq.text(), "%PDF-1.4 antigo");
+  // Caminho fora da pasta antiga nunca é lido.
+  await db.run("UPDATE exames SET file_path = ? WHERE id = ?", [process.env.PULSO_SECRET_KEY_FILE, id]);
+  assert.equal((await api(`/exames/${id}/arquivo`)).status, 404);
+});
