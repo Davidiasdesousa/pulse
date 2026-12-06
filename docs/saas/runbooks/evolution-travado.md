@@ -44,7 +44,15 @@ O webhook é `POST /api/public/whatsapp/<clinicId>/webhook?token=...` com a orig
 1. A Evolution está chamando? `docker logs pulso-evolution-dev 2>&1 | grep -i webhook | tail`.
 2. O Pulso está recusando? Token errado dá 401; evento de outra instância dá 200 com `queued: 0` (logs da api).
 3. O evento entrou na fila e parou? `SELECT state, count(*) FROM pgboss.job WHERE name = 'wa.inbound' GROUP BY 1;` Acumulado: [fila acumulada](fila-acumulada.md). Na fila de falhas (`wa.inbound.dead`): reprocesse pela seção 5 de lá.
-4. A origem do webhook mudou (domínio novo, troca de `PULSO_PUBLIC_URL`)? As instâncias antigas continuam chamando a URL velha. Cada clínica precisa de Desconectar e Conectar (o Pulso grava o webhook novo no `setWebhook`). Não existe hoje um comando para regravar o webhook de todas as instâncias de uma vez (pendência registrada na M11a).
+4. A origem do webhook mudou (domínio novo, troca de `PULSO_PUBLIC_URL` ou de `PULSO_EVOLUTION_WEBHOOK_BASE`)? As instâncias antigas continuam chamando a URL velha. Com a origem nova já no ambiente, regrave o webhook de todas de uma vez (a sessão do WhatsApp não cai, ninguém precisa ler QR de novo):
+
+   ```bash
+   node scripts/evolution-webhooks.mjs --regravar                       # ensaio: lista as instâncias e a URL nova, não muda nada
+   node scripts/evolution-webhooks.mjs --regravar --aplicar             # regrava todas
+   node scripts/evolution-webhooks.mjs --regravar --aplicar --clinica <clinicId>   # só uma
+   ```
+
+   Precisa de `DATABASE_URL`, `PULSO_EVOLUTION_URL`, `PULSO_EVOLUTION_API_KEY` e da origem nova (`PULSO_EVOLUTION_WEBHOOK_BASE`, senão `PULSO_PUBLIC_URL`); rode no container da api ou do worker, que já têm tudo [a confirmar na M9: o nome do serviço no Coolify]. Cada instância ganha um token novo, com a mesma janela do Conectar: o token anterior vale sem prazo até a Evolution aceitar o novo e depois mais 5 min, então eventos já a caminho não se perdem. Saída por instância: `ok`, `pulada` (Conectar em andamento: rode de novo em 2 min) ou `falhou` (a Evolution recusou: o token de antes continua valendo; rode de novo). Sai com código 1 se alguma falhar. Desconectar e Conectar pela tela continua funcionando para uma clínica só.
 
 ## 4. Envios não saem
 

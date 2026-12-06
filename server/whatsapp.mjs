@@ -521,6 +521,57 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
   }
 
   /**
+   * Regrava o webhook de uma instancia gerenciada (M11a, `scripts/evolution-webhooks.mjs`): depois
+   * de trocar a origem publica (PULSO_PUBLIC_URL ou PULSO_EVOLUTION_WEBHOOK_BASE), a Evolution
+   * continua chamando a URL velha. Mesma rotacao de token do connect: concessao da clinica (um
+   * connect ou regravacao por vez), hash novo gravado antes, o anterior valido sem prazo ate a
+   * Evolution aceitar o novo e entao mais 5 min. Nao mexe na sessao (estado, QR, provider).
+   * Devolve `{ ok: true }`, `{ pulado: 'fora_do_gerenciado'|'ocupado' }` ou lanca (Evolution fora).
+   * @param {string} clinicId
+   * @param {{ webhookBase: string }} opts
+   */
+  async function regravarWebhookManaged(clinicId, { webhookBase }) {
+    if (!evolution) throw semEvolution();
+    if (!String(webhookBase || "").trim()) throw new Error("webhookBase obrigatorio");
+    const token = novoToken();
+    const r = await db.tx(async (tx) => {
+      const conn = await tx.one(
+        `UPDATE wa_connections SET managed_connect_until = ${AGORA_MS} + ? WHERE clinic_id = ? AND (managed_connect_until IS NULL OR managed_connect_until < ${AGORA_MS})
+         RETURNING provider, managed_token_hash, managed_token_hash_prev, managed_token_prev_until`,
+        [CONNECT_CONCESSAO_MS, clinicId],
+      );
+      if (!conn) return { pulado: "ocupado" };
+      if (conn.provider !== MANAGED || !conn.managed_token_hash) return { pulado: "fora_do_gerenciado" };
+      const anteriorPendente = Boolean(conn.managed_token_hash_prev) && conn.managed_token_prev_until == null;
+      const anterior = anteriorPendente ? conn.managed_token_hash_prev : conn.managed_token_hash;
+      await tx.run(
+        "UPDATE wa_connections SET managed_token_hash = ?, managed_token_hash_prev = ?, managed_token_prev_until = NULL, updated_at = ? WHERE clinic_id = ?",
+        [hashDoToken(token), anterior, agoraIso(), clinicId],
+      );
+      return { ok: true };
+    });
+    try {
+      if (!r.ok) return r;
+      const url = `${String(webhookBase).replace(/\/+$/, "")}/api/public/whatsapp/${encodeURIComponent(clinicId)}/webhook?token=${token}`;
+      try {
+        await evolution.setWebhook(nomeDaInstancia(clinicId), url);
+      } catch (err) {
+        // O anterior segue valendo sem prazo (e o que a Evolution tem); a proxima regravacao o mantem.
+        throw falhaEvolution(err);
+      }
+      await db.run(
+        `UPDATE wa_connections SET managed_token_prev_until = CASE WHEN managed_token_hash_prev IS NULL THEN NULL ELSE ${AGORA_MS} + ? END, updated_at = ? WHERE clinic_id = ?`,
+        [TOKEN_ANTERIOR_MS, agoraIso(), clinicId],
+      );
+      return r;
+    } finally {
+      if (r.pulado !== "ocupado") {
+        await db.run("UPDATE wa_connections SET managed_connect_until = NULL WHERE clinic_id = ?", [clinicId]).catch((e) => log.error?.(`[whatsapp] concessao da regravacao: ${e?.message || e}`));
+      }
+    }
+  }
+
+  /**
    * Connect interrompido (revisao da M5b, I-1): o processo caiu entre a tx e a Evolution, entao a
    * concessao venceu sem ser limpa. Clinica que nao estava no gerenciado perde a marca em
    * config_enc (nao ocupa numero do plano sem conexao) e fica "desconectada"; o token anterior
@@ -1499,6 +1550,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     evolution,
     provedoresPermitidos: permitidos,
     connectManaged,
+    regravarWebhookManaged,
     limparConnectsInterrompidos,
     qrManaged,
     disconnectManaged,
