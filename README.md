@@ -1,322 +1,161 @@
-<p align="center"><a href="#bugs-e-prs"><img src="https://img.shields.io/badge/%F0%9F%90%9E%20Bugs%20e%20PRs-leia%20antes%20de%20abrir-ef4444?style=for-the-badge" alt="Bugs e PRs: leia antes de abrir"></a></p>
-
-> [!IMPORTANT]
-> **Atualização de segurança (05/12/2026).** Se você baixou o Pulso antes e o `git pull` der erro, rode uma vez dentro da pasta:
-> ```
-> git fetch origin
-> git reset --hard origin/main
-> ```
-> Atenção: isso descarta alterações que você tenha feito no código. Depois disso o `git pull` volta a funcionar normalmente.
-
 <div align="center">
 
-<img src="docs/assets/pulsinho.png" width="112" alt="Pulsinho, o mascote do Pulso" />
+<img src="public/brand/logo.png" width="112" alt="Bio Leitura" />
 
-# Pulso
+# Bio Leitura
 
-**Sistema para clínicas. Grátis, aberto e rodando no seu PC ou VPS.**
-
-Agenda com sinal no Pix, recepção com caixa, prontuário com corpo 3D, WhatsApp com IA, financeiro, CRM e o site da clínica no mesmo lugar, sem mensalidade.
-
-[![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-22c55e?style=flat-square)](./LICENSE)
-[![Node 22.13+](https://img.shields.io/badge/node-22.13%2B-3b82f6?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
-[![React 19](https://img.shields.io/badge/react-19-4f46e5?style=flat-square&logo=react&logoColor=white)](https://react.dev)
-[![Pix](https://img.shields.io/badge/Pix-QR%20na%20hora-32BCAD?style=flat-square&logo=pix&logoColor=white)](#recepção-e-caixa)
-[![Open source](https://img.shields.io/badge/open%20source-0800-1f56ff?style=flat-square)](#)
-
-<br />
-
-<a href="#instalação-rápida"><img src="https://img.shields.io/badge/%E2%AC%87%20Como%20instalar-1f56ff?style=for-the-badge" alt="Como instalar" height="44" /></a>
-&nbsp;
-<a href="https://x.com/mongarde_"><img src="https://img.shields.io/badge/Siga%20no%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Seguir @mongarde_ no X" height="44" /></a>
-
-<br /><br />
-
-<img src="docs/post-x/pulso-x.jpg" alt="Pulso: sistema para clínicas, grátis e de código aberto" width="100%" />
+**Sistema de gestão para clínicas, na nuvem, por assinatura.**
 
 </div>
 
-## 🚧 Pedágio
+O Bio Leitura junta numa aplicação o site da clínica com agendamento e sinal no Pix, a recepção com fila e caixa, o prontuário, as conversas do WhatsApp com IA, o financeiro, o CRM e os relatórios. Cada clínica tem a sua conta, o seu endereço (`<slug>.<raiz>` ou um domínio próprio) e o seu plano.
 
-O Pulso é grátis. O pedágio não custa nada, só faz isso aqui antes de instalar:
+Cada pessoa da equipe vê só o que é dela: a recepção cuida de fila, agenda, conversas e caixa e **nunca vê prontuário**, a enfermagem faz a escuta, quem atende abre o prontuário e a gestão vê tudo. O suporte da plataforma também não vê dado clínico.
 
-- [ ] [Seguir o @mongarde_ no X](https://x.com/mongarde_)
-- [ ] [Visitar o deidegraca.com.br](https://deidegraca.com.br)
-- [ ] ⭐ Dar uma estrela aqui no Pulso
+## Arquitetura
 
-## Instalação rápida
-
-**Mac ou Linux:**
-
-```bash
-git clone https://github.com/matheusmongarde/pulse.git
-cd pulse
-./instalar.sh
-docker compose -f docker-compose.dev.yml up -d
-export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
-npm start
+```
+           Traefik (TLS: app.<raiz>, *.<raiz>, domínios próprios)
+                         │
+             ┌───────────▼───────────┐
+             │ api (PULSO_ROLE=api)  │  Express 5 + SPA React, sem estado, N réplicas
+             └───────────┬───────────┘
+                         │ enfileira
+   ┌─────────────────────▼─────────────────────┐     ┌───────────────────────────┐
+   │ Postgres 17: dados do app + fila pg-boss  │◄────│ worker (PULSO_ROLE=worker) │
+   └─────────────────────┬─────────────────────┘     └───┬───────────────────────┘
+                         │                               │ HTTP
+   ┌─────────────────────▼─────┐               ┌─────────▼──────────┐
+   │ storage (local ou S3)     │               │ Evolution API v2   │ 1 instância por clínica
+   └───────────────────────────┘               └────────────────────┘
 ```
 
-**Windows (PowerShell):**
+| Peça | O que faz | Onde |
+|---|---|---|
+| **api** | HTTP, painel, site das clínicas e da plataforma. Só enfileira o trabalho demorado | `server/index.mjs` |
+| **worker** | Consome as filas (IA, WhatsApp, webhooks, e-mail, cobrança, DATASUS, limpeza, exportação, purge, domínios, recifragem de segredos) e roda os crons | `server/worker.mjs`, `server/jobs/` |
+| **migrate** | Aplica as migrações pendentes e sai (pre-deployment) | `server/migrate.mjs` |
+| **Postgres 17** | Banco do app e o schema `pgboss` da fila. SQL cru com `pg`, migrações em `server/migrations/` | `server/data/` |
+| **pg-boss** | Fila durável com retentativa e filas de falhas (`*.dead`) | `server/jobs/boss.mjs` |
+| **storage** | Exames, anexos, fotos do site, mídia do WhatsApp e pacotes de exportação. `local` (pasta) ou `s3` (bucket privado) | `server/storage/` |
+| **Evolution API** | WhatsApp gerenciado pela plataforma; a clínica só lê o QR | `server/wa/`, [runbook](docs/saas/runbooks/whatsapp.md) |
+| **Asaas** | Cobrança das assinaturas, com webhook idempotente | `server/billing/`, [runbook](docs/saas/runbooks/cobranca.md) |
 
-```powershell
-git clone https://github.com/matheusmongarde/pulse.git
-cd pulse
-powershell -ExecutionPolicy Bypass -File instalar.ps1
-docker compose -f docker-compose.dev.yml up -d
-$env:DATABASE_URL = "postgres://pulso:pulso@127.0.0.1:5434/pulso"
-npm start
-```
+O papel do processo vem de `PULSO_ROLE` (`server/entry.mjs`):
 
-Abra <http://127.0.0.1:4320/admin> e crie a conta de quem manda na clínica. Precisa do Node.js 22.13 ou mais novo e de um Postgres 17 (o `docker-compose.dev.yml` sobe um com Docker, na porta 5434). Prefere Docker para tudo? Veja [Docker e Dokploy](#docker-e-dokploy).
+| `PULSO_ROLE` | Papel |
+|---|---|
+| `all` (padrão) | API e worker no mesmo processo (desenvolvimento) |
+| `api` | Só HTTP |
+| `worker` | Só as filas e os crons |
+| `migrate` | Aplica as migrações e sai |
 
-Quer só dar uma olhada antes? Abra <http://127.0.0.1:4320/admin?demo> e entre na clínica de exemplo, cheia de pacientes, agenda e caixa de três meses. Também dá para ver como cada pessoa da equipe enxerga o sistema: `?demo=recepcao`, `?demo=enfermagem` ou `?demo=medico`.
+A base DATASUS/SIGTAP (dado público de referência) fica num SQLite somente leitura (`data/sus.sqlite`), e só o worker a atualiza.
 
-## Atualizações
+## Rodar em desenvolvimento
 
-- **05/12/2026 · LGPD.** Termos de uso e aviso de privacidade (com link no agendamento, na triagem e no login), **Baixar dados** e **Remover** na ficha do paciente (quem já foi atendido é arquivado e o prontuário fica guardado 20 anos) e consentimento da triagem que não vem mais marcado.
-- **05/12/2026 · Correção de segurança, atualize.** ⚠️ O agendamento pelo site não mexe mais na ficha de quem já é paciente (antes, quem sabia o telefone trocava o nome e via CPF, alergias e remédios no link da triagem). A triagem agora só **soma** alergias e remédios, nunca apaga. A recepção não recebe dado clínico nem na resposta de quando salva a ficha. Os links que vão para o paciente usam o endereço da clínica, não o que vem no pedido (configure `PULSO_PUBLIC_URL` no servidor). Só o dono cria ou tira alguém da gestão. E a **TV da recepção agora abre com um código**: clique em **TV** no painel e use o endereço que aparece (termina em `?k=...`) no aparelho da recepção.
-- **05/12/2026 · Primeira versão. 🫀** O Pulso sai do forno: agenda com sinal no Pix, recepção que recebe no Pix (QR na hora), no dinheiro (com troco) ou no cartão e fecha o caixa do dia, fila com chamada na TV por voz, prontuário com CID-10, SIGTAP e corpo 3D com zoom onde você aponta, WhatsApp com IA, financeiro, CRM, relatórios, contratos, Radar SUS e o site da clínica. Vem muito mais por aí.
-
-## Sobre
-
-Sistema de gestão para clínicas particulares e credenciadas ao SUS. Junta o site que agenda sozinho, a recepção, o consultório e a gestão numa aplicação só, com os dados num banco Postgres.
-
-> Cada pessoa da equipe vê só o que é dela, no espírito do PEC: a recepção cuida de fila, agenda, conversas e caixa e **nunca vê prontuário**; a enfermagem faz a escuta; quem atende abre o prontuário; a gestão vê tudo.
-
-## O que o sistema reúne
-
-- **Site da clínica e agendamento:** página pronta com fotos, serviços e horários livres. O paciente marca sozinho e paga o sinal no Pix; horário ocupado é recusado.
-- **Agenda Blindada:** dia e semana, encaixes, bloqueios, confirmação e reagendamento pelo link do paciente.
-- **Recepção e caixa:** fila do dia, chegada, Pix com QR e copia e cola gerado na hora, dinheiro com troco, cartão, e o caixa de hoje separado por forma de pagamento.
-- **Fila e TV:** chamada na TV da recepção com voz em português, sala de espera ao vivo e prioridade por risco. A TV abre com um código secreto no link: clique em **TV** no painel e use esse endereço no aparelho.
-- **Prontuário:** evolução com CID-10 (15.615) e SIGTAP (5.572), problemas do paciente, exames, anexos, impressão A4 e mapa do corpo em 3D.
-- **Conversas no WhatsApp:** todas as conversas da clínica num lugar, setores, e uma IA que responde, triagem e passa para a equipe em assunto de saúde.
-- **CRM e recuperação:** funil Kanban, orçamentos parados, faltas e retornos vencidos com mensagem pronta.
-- **Financeiro:** quanto entrou, quanto sobrou, repasse por profissional, recibo A4 e cobrança Pix.
-- **Relatórios e contratos:** números do mês, pacotes com parcelas e sessões, convênios com teto.
-- **Radar SUS:** base oficial DATASUS/SIGTAP, preço SUS de cada serviço e mudanças da tabela mês a mês.
-- **Agência e API:** clone uma clínica de exemplo, chaves de API e webhooks para n8n, ZapFlow e afins.
-
-## Telas
-
-| | |
-| --- | --- |
-| ![Raio-X do dia](docs/raiox-hormozi.png) | ![Recepção recebendo no Pix](docs/recepcao-pix.png) |
-| **Raio-X do dia:** caixa garantido, dinheiro em risco e a fila do que fazer agora. | **Recepção:** Pix com QR na hora, dinheiro com troco e o caixa de hoje. |
-| ![Prontuário com corpo 3D](docs/prontuario-3d.png) | ![Agenda](docs/agenda.png) |
-| **Prontuário:** problemas, evolução e o corpo 3D para marcar onde dói. | **Agenda Blindada:** sala de espera, sinal no Pix e encaixes. |
-| ![Conversas](docs/conversas.png) | ![Financeiro](docs/financeiro.png) |
-| **Conversas:** WhatsApp da clínica por setor, com IA. | **Financeiro:** recebido, sobra do mês e repasse. |
-| ![CRM](docs/crm-kanban.png) | ![Site da clínica](docs/landing.png) |
-| **CRM Kanban:** do lead do site ao paciente fiel. | **Site da clínica:** agenda sozinho, com sinal no Pix. |
-| ![Relatórios](docs/relatorios.png) | ![TV da recepção](docs/modo-tv.png) |
-| **Relatórios:** atendimentos, faltas e receita do mês. | **TV da recepção:** chama o paciente por voz. |
-
-## Recepção e caixa
-
-A recepcionista recebe direto na fila do dia, em **Atendimentos**. Todo paciente com valor em aberto tem o botão **Receber**, já com o que falta pagar (preço menos o sinal do site).
-
-| Forma | Como funciona |
-| --- | --- |
-| **Pix** | O Pulso gera o QR e o copia e cola na hora, com a chave Pix da clínica e o valor certo. O paciente paga, cai direto na conta da clínica, e a recepção confirma em **Pix caiu, confirmar**. Se ele pagar a chave sem o QR, é só escolher Pix e confirmar. |
-| **Dinheiro** | Informe quanto o paciente entregou e o Pulso mostra o troco. |
-| **Débito ou crédito** | Passou na maquininha, confirma. |
-
-Ao lado da fila fica o **Caixa de hoje**: o total do dia e quanto entrou em dinheiro, Pix, débito e crédito. O dinheiro é o que tem que estar na gaveta no fim do dia. Relatórios, despesas e repasse ficam com a gestão.
-
-A chave Pix da clínica é cadastrada pela gestão em **Estúdio do Site**. Sem ela, o botão de gerar QR avisa o que falta.
-
-## Tecnologias
-
-- **Interface:** React 19, TypeScript, Vite, three.js (corpo 3D) e lucide-react.
-- **Servidor:** Node.js, Express 5 e módulos ES.
-- **Persistência:** Postgres 17 (`pg`), com o schema versionado em migrações (`server/migrations/`, aplicadas por `npm run migrate`). A base DATASUS/SIGTAP continua num arquivo SQLite local (`data/sus.sqlite`).
-- **Integrações:** Pix EMVCo com QR, WhatsApp, provedores de IA com chave própria, base DATASUS/SIGTAP, webhooks e API v1.
-
-## Requisitos
-
-- Node.js 22.13 ou superior (recomendado: a versão LTS).
-- npm (vem junto com o Node).
-- Postgres 17. Para desenvolver: `docker compose -f docker-compose.dev.yml up -d` (porta 5434; usuário, senha e banco `pulso`).
-- Para WhatsApp, IA e outras integrações, as contas e chaves de cada serviço, configuradas dentro do Pulso.
-
-## Instalação e execução
-
-Com o instalador (instala as dependências e gera a interface):
-
-```bash
-git clone https://github.com/matheusmongarde/pulse.git
-cd pulse
-./instalar.sh        # no Windows: powershell -ExecutionPolicy Bypass -File instalar.ps1
-docker compose -f docker-compose.dev.yml up -d
-export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
-npm start
-```
-
-Ou na mão:
+Precisa do Node.js 22.13 ou mais novo e do Docker.
 
 ```bash
 npm ci
-npm run build
-docker compose -f docker-compose.dev.yml up -d
+docker compose -f docker-compose.dev.yml up -d          # Postgres 17 na porta 5434
 export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
-npm start
+npm start                                                # API + worker (PULSO_ROLE=all) em http://127.0.0.1:4320
+npm run dev                                              # em outro terminal: a interface pelo Vite
 ```
 
-Abra <http://127.0.0.1:4320>. O site da clínica fica na raiz e o painel em `/admin`.
+Fora de produção o `npm start` aplica as migrações pendentes sozinho. Com `NODE_ENV=production` não: rode `npm run migrate` (ou o papel `PULSO_ROLE=migrate`) antes de subir cada versão.
 
-Sem `DATABASE_URL` o servidor não sobe (o erro diz como subir o Postgres). Fora de produção, o `npm start` aplica as migrações pendentes sozinho. Com `NODE_ENV=production` não: rode `npm run migrate` antes de subir (e a cada atualização). Veja o `.env.example` para as variáveis do banco.
+Peças opcionais do compose de dev, cada uma num profile:
 
-### Docker e Dokploy
+| Profile | Sobe | Comando |
+|---|---|---|
+| (nenhum) | Postgres | `docker compose -f docker-compose.dev.yml up -d` |
+| `storage` | MinIO (S3 em `127.0.0.1:9010`) com os buckets `pulso` e `pulso-test` | `docker compose -f docker-compose.dev.yml --profile storage up -d` |
+| `whatsapp` | Evolution API v2.3.8 (`127.0.0.1:8095`) e o Postgres dela | `docker compose -f docker-compose.dev.yml --profile whatsapp up -d` |
+| `stack` | `migrate`, duas APIs, um worker e um Caddy em `http://127.0.0.1:8080` (prova de API sem estado) | `docker compose -f docker-compose.dev.yml --profile stack up -d --build` |
 
-O repositório tem um `Dockerfile`.
+Para ver os domínios por clínica em dev, use `PULSO_ROOT_DOMAIN=localhost` e `PULSO_PUBLIC_URL=http://app.localhost:4320` (o navegador resolve `*.localhost`).
 
-O container precisa de um Postgres 17 (`DATABASE_URL`). A imagem roda com `NODE_ENV=production`, então as migrações rodam antes de subir o app:
+Para criar o primeiro superadmin (ele cadastra o TOTP no primeiro acesso a `/superadmin`):
 
 ```bash
-docker build -t pulso .
-docker run --rm -e DATABASE_URL=postgres://usuario:senha@host:5432/pulso pulso node server/migrate.mjs
-docker run -d --name pulso --restart unless-stopped -p 4320:4320 -v pulso-data:/app/data \
-  -e DATABASE_URL=postgres://usuario:senha@host:5432/pulso pulso
+node scripts/superadmin.mjs --email voce@dominio.com --role owner --senha 'SenhaForte!2026'
 ```
 
-Abra <http://127.0.0.1:4320/admin>. Para parar e iniciar de novo: `docker stop pulso` e `docker start pulso`. Os dados ficam no Postgres; os arquivos, no volume `pulso-data`.
+Para trocar a senha de um usuário do painel: `node scripts/usuario.mjs --email voce@clinica.com --senha '...' --clinica <id>`.
 
-**No Dokploy:** crie um serviço do tipo **Application**, escolha **GitHub** como fonte e informe `https://github.com/matheusmongarde/pulse`. O Dokploy acha o `Dockerfile` sozinho. Coloque a porta do container `4320`, ligue um domínio com HTTPS pelo proxy da plataforma, informe `DATABASE_URL` (um Postgres 17, por exemplo um serviço de banco do próprio Dokploy), rode `node server/migrate.mjs` a cada deploy (comando de pré-deploy) e adicione um volume persistente com destino **`/app/data`**.
+## Testes
 
-- **`/app/data` é obrigatório:** é ali que ficam a base do SUS (`sus.sqlite`), a chave de criptografia, a sessão do WhatsApp, fotos, exames e anexos. Sem o volume, tudo isso some a cada deploy.
-- **Crie sua conta logo depois do deploy.** Em produção, a primeira conta pede o **código de instalação** que aparece no log do servidor ao iniciar (ou o valor de `PULSO_SETUP_TOKEN`).
-- Faça backup do Postgres (`pg_dump`) e de `/app/data` antes de atualizar. Para atualizar, rode as migrações e faça o redeploy mantendo o mesmo volume.
-
-### Num servidor (VPS), use um domínio com HTTPS
-
-Coloque um proxy com HTTPS na frente: o do Dokploy ou Coolify, Caddy (`seu-dominio { reverse_proxy 127.0.0.1:4320 }`) ou Nginx com Let's Encrypt. Se o proxy estiver em outra máquina, informe-o em `PULSO_TRUST_PROXY`. Com `NODE_ENV=production` o Pulso desliga a demonstração, fecha o CORS e passa a pedir o código de instalação.
-
-| Variável | Para quê |
-| --- | --- |
-| `DATABASE_URL` | Postgres do Pulso (obrigatória), ex.: `postgres://usuario:senha@host:5432/pulso`. |
-| `PORT` / `HOST` | Porta (padrão `4320`) e endereço (padrão `127.0.0.1`; no Docker, `0.0.0.0`). |
-| `NODE_ENV=production` | Modo produção: sem demo, CORS fechado e código de instalação. |
-| `PULSO_SETUP_TOKEN` | Código de instalação fixo (senão um aleatório sai no log). |
-| `PULSO_PUBLIC_URL` | Endereço da clínica na internet (ex.: `https://pulso.suaclinica.com.br`). É ele que vai nos links de confirmação, triagem e Pix. Sem ela, o Pulso usa o endereço por onde a equipe entrou no painel. |
-| `PULSO_TRUST_PROXY` | Proxy reverso confiável (ex.: `1`, `loopback`, `10.0.0.0/8`). |
-| `PULSO_DEMO=1` ou `0` | Liga ou desliga a clínica de demonstração. |
-
-### Desenvolvimento
-
-Em um terminal, o Postgres e o servidor (fora de produção o boot aplica as migrações):
+Os testes exigem o Postgres de dev. Cada execução cria e apaga bancos `pulso_test_*`:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d
-export DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso
-npm start
+PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test
 ```
 
-Em outro, o Vite:
-
-```bash
-npm run dev
-```
-
-## Primeiro acesso
-
-Na primeira vez que abre o painel, o Pulso pede a conta de quem manda na clínica e depois guia o primeiro acesso, passo a passo:
-
-1. **Clínica:** nome, especialidade, WhatsApp e endereço.
-2. **Horário:** dias e horas de atendimento.
-3. **Equipe:** se você também atende e quem mais atende.
-4. **Serviços:** o que a clínica oferece e quanto custa.
-5. **Pagamento:** chave Pix e se cobra sinal no agendamento.
-
-Dá para pular e voltar depois. Recepção, enfermagem e profissionais entram com o acesso que a gestão der para cada um.
-
-### Esqueceu a senha?
-
-No computador ou servidor onde o Pulso roda, na pasta do projeto:
-
-```bash
-node scripts/usuario.mjs --email voce@clinica.com --senha 'SenhaNovaForte!2026'
-```
-
-No Docker: `docker exec -it pulso node scripts/usuario.mjs --email voce@clinica.com --senha '...'`.
-
-## Comandos disponíveis
+Sem `PULSO_TEST_DATABASE_URL` o `npm test` para e mostra como subir o banco. O contrato do storage contra o MinIO só roda com `PULSO_TEST_S3_ENDPOINT=http://127.0.0.1:9010`.
 
 | Comando | Uso |
-| --- | --- |
-| `npm run dev` | Inicia a interface Vite para desenvolvimento. |
-| `npm run build` | Gera a interface de produção em `dist/`. |
-| `npm run typecheck` | Verifica os tipos TypeScript sem emitir arquivos. |
-| `npm start` | Inicia o servidor Express e serve a aplicação (exige `DATABASE_URL`). |
-| `npm run migrate` | Aplica as migrações pendentes no Postgres de `DATABASE_URL`. |
-| `npm test` | Roda a bateria de testes: Pix, agenda, fila, recepção e caixa, prontuário, SUS, IA e segurança. Exige Postgres: `PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test` (cada execução cria e apaga bancos `pulso_test_*`). |
+|---|---|
+| `npm test` | Unidade (`node --test`) e e2e, inclusive a suíte de isolamento entre clínicas |
+| `npm run typecheck` | Tipos do TypeScript |
+| `npm run build` | Interface de produção em `dist/` |
+| `npm run migrate` | Migrações pendentes no banco de `DATABASE_URL` |
+| `npm run schema:diff` | Compara o schema migrado com `scripts/schema-esperado.json` (`-- --gravar` regrava) |
+| `npm run perf:smoke` | Mede as rotas principais com 3 meses de dados num banco temporário |
+| `node scripts/stateless-smoke.mjs` | Duas APIs e um worker no mesmo banco: 50 requisições e 0 erros esperados |
+| `node scripts/evolution-smoke.mjs` | Conversa com a Evolution de dev sem celular |
 
-## Estrutura do projeto
+## Variáveis principais
 
-```text
-server/                 API, acesso ao Postgres, regras de negócio e integrações
-server/migrations/      Migrações do schema (aplicadas por npm run migrate)
-server/fila.mjs         Fila do dia, recepção, caixa, exames e tarefas
-server/pix.mjs          Pix EMVCo (payload, CRC16 e QR)
-server/datasus.mjs      Base DATASUS/SIGTAP e diferenças do mês
-server/whatsapp.mjs     WhatsApp e conversas
-server/ai.mjs           IA das conversas e do consultório
-src/                    Aplicação React e telas
-public/anatomia/        Modelo 3D do corpo
-scripts/                Testes e utilitários (usuário, dados de exemplo)
-docs/                   Documentação e prints
-data/                   Base do SUS, chaves e arquivos (nunca vai para o git)
-```
+A lista comentada fica no [`.env.example`](.env.example). As que mais importam:
+
+| Variável | Para quê |
+|---|---|
+| `DATABASE_URL` | Postgres do app (obrigatória) |
+| `PULSO_ROLE` | `all`, `api`, `worker` ou `migrate` |
+| `NODE_ENV=production` | Sem demo, CORS fechado, migração fora do boot |
+| `PULSO_SAAS=1` | Modo SaaS: cadastro aberto, WhatsApp gerenciado, sem Baileys no processo |
+| `PULSO_PUBLIC_URL` | Endereço do painel (`https://app.<raiz>`), obrigatório no SaaS |
+| `PULSO_ROOT_DOMAIN`, `PULSO_APP_HOST` | Domínio raiz e host do painel (o site da clínica fica em `<slug>.<raiz>`) |
+| `PULSO_SECRET_KEY` | Chave mestra do cofre de segredos (64 caracteres hex). Todas as réplicas usam a mesma. Guarde fora do backup do banco |
+| `PULSO_TRUST_PROXY` | Proxy reverso confiável (ex.: `1`) |
+| `PULSO_STORAGE`, `PULSO_STORAGE_DIR`, `PULSO_S3_*` | Onde ficam os arquivos (`local` ou `s3`); obrigatória em produção |
+| `PULSO_EVOLUTION_URL`, `PULSO_EVOLUTION_API_KEY`, `PULSO_EVOLUTION_WEBHOOK_BASE` | WhatsApp gerenciado |
+| `ASAAS_API_KEY`, `ASAAS_ENV`, `ASAAS_WEBHOOK_TOKEN` | Cobrança |
+| `PULSO_SMTP_HOST`, `PULSO_SMTP_PORT`, `PULSO_SMTP_USER`, `PULSO_SMTP_PASS`, `PULSO_SMTP_FROM` | E-mail transacional. Sem SMTP o e-mail só fica na tabela `email_outbox` |
+| `PULSO_TURNSTILE_SECRET`, `PULSO_TURNSTILE_SITE_KEY` | Captcha do cadastro |
+| `PULSO_TRAEFIK_DYNAMIC_DIR` | Pasta da configuração dinâmica do Traefik (só no worker) |
+
+Os prefixos `PULSO_*`, o nome do pacote e os cookies continuam com o nome interno do projeto (spec D21).
+
+## Operação
+
+- **Saúde:** `GET /api/health` (o processo responde) e `GET /api/ready` (Postgres, fila e storage; 503 se algo falhar).
+- **Superadmin:** `/superadmin`, com TOTP obrigatório. A tela Sistema mostra as filas, as falhas, os e-mails e as instâncias do WhatsApp.
+- **Runbooks** em [`docs/saas/runbooks/`](docs/saas/runbooks/): [WhatsApp](docs/saas/runbooks/whatsapp.md), [cobrança](docs/saas/runbooks/cobranca.md), [restauração](docs/saas/runbooks/restauracao.md), [incidente](docs/saas/runbooks/incidente.md), [rotação de chaves](docs/saas/runbooks/rotacao-de-chaves.md), [Evolution travado](docs/saas/runbooks/evolution-travado.md), [fila acumulada](docs/saas/runbooks/fila-acumulada.md), [disco cheio](docs/saas/runbooks/disco-cheio.md) e [rollback](docs/saas/runbooks/rollback.md).
+- **Go-live:** [checklist go/no-go](docs/saas/go-no-go.md).
+
+## Documentação
+
+- [Guia de execução e retomada do SaaS](docs/saas/README.md)
+- [BACKLOG](docs/saas/BACKLOG.md): andamento, decisões e log
+- [DUVIDAS](docs/saas/DUVIDAS.md): perguntas adiadas e o padrão assumido
+- [Spec do SaaS](docs/superpowers/specs/2026-12-05-pulso-saas-design.md)
+- [Arquitetura e API](docs/ARQUITETURA-E-API.md), [módulos e telas](docs/MODULOS-E-TELAS.md), [DATASUS e SUS](docs/DATASUS-E-SUS.md) e [guia de design](DESIGN.md)
 
 ## Dados e segurança
 
-- O banco fica no Postgres e os arquivos da clínica em `data/`. Faça backup dos dois (`pg_dump` e a pasta) antes de atualizar ou migrar.
-- **Não publique nem inclua `data/`, dumps do banco, chaves, tokens ou sessões do WhatsApp em commits, pacotes ou prints.** Perder a chave local impede ler os segredos que já estavam cifrados.
-- A recepção nunca recebe dado clínico: o servidor corta o prontuário antes de responder, não só a tela.
-- Senhas com scrypt, sessão HttpOnly, proteção contra força bruta e CSRF, CORS fechado, webhooks que não alcançam a rede interna e chaves de API limitadas.
-- O banco **não é criptografado inteiro** (só senhas, chaves e tokens são). Use disco criptografado no servidor (FileVault, BitLocker, LUKS ou o volume criptografado do seu provedor) e backup criptografado.
+- Dados de saúde são dados sensíveis pela LGPD. A clínica é a controladora e a plataforma é a operadora.
+- Senhas com scrypt, sessão HttpOnly, CSRF, CORS fechado, webhooks que não alcançam a rede interna e o prontuário cortado no servidor para quem não pode vê-lo.
+- Os segredos das clínicas (tokens do WhatsApp, chaves de IA) são cifrados com uma chave por clínica, derivada da chave mestra.
+- Exportação total da clínica e exclusão com retenção ao fim da assinatura.
+- Nunca publique nem inclua `data/`, dumps do banco, chaves, tokens ou sessões do WhatsApp em commits, pacotes ou prints.
 
-## LGPD, termos e privacidade
+## Licença e créditos
 
-Dados de saúde são **dados sensíveis** pela LGPD. A clínica que instala o Pulso é a controladora deles. O que o Pulso já faz por ela:
+Código sob a [licença MIT](LICENSE). O Bio Leitura é um fork do [Pulso](https://github.com/matheusmongarde/pulse), de Matheus Mongarde, também sob a licença MIT.
 
-- **Aviso de privacidade pronto** para o paciente, em [`/privacidade.html`](./POLITICA-DE-PRIVACIDADE.md), com link no agendamento, na triagem e no login. Troque os campos entre colchetes pelos dados da sua clínica.
-- **[Termos de uso](./TERMOS-DE-USO.md)** do software, em `/termos-de-uso.html`.
-- **Cópia dos dados (art. 18):** na ficha do paciente, a gestão clica em **Baixar dados** e recebe um arquivo com cadastro, consultas, prontuário, exames, pagamentos e conversas.
-- **Saída do cadastro:** **Remover** na ficha. Quem já foi atendido é **arquivado** (some das listas e do CRM, e o prontuário fica guardado 20 anos, como manda a Lei 13.787/2018). Quem nunca foi atendido é apagado de verdade.
-- **Consentimento sem caixa marcada:** na triagem o paciente marca sozinho que leu o aviso.
-- **Registro de acessos:** login, exportação, remoção e mudanças sensíveis ficam no registro de auditoria.
-- **Cada um vê o seu:** recepção sem prontuário, TV só com primeiro nome e inicial, link de triagem secreto.
-
-## Documentação relacionada
-
-- [Visão do produto](./docs/VISAO-DO-PRODUTO.md)
-- [Módulos e telas](./docs/MODULOS-E-TELAS.md)
-- [Arquitetura e API](./docs/ARQUITETURA-E-API.md)
-- [DATASUS e SUS](./docs/DATASUS-E-SUS.md)
-- [Guia de design](./DESIGN.md)
-- [Termos de uso](./TERMOS-DE-USO.md)
-- [Aviso de privacidade](./POLITICA-DE-PRIVACIDADE.md)
-
-## Projeto
-
-Pulso é desenvolvido por [Matheus Mongarde](https://github.com/matheusmongarde).
-
-### Créditos
-
-- Mascote feito com o [Open Bot Avatar](https://github.com/DominikScholz/open-bot-avatar) (MIT).
 - Modelo 3D do corpo: *Écorché*, licença [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (veja `public/anatomia`).
 - Tabelas SIGTAP, CID-10 e municípios: dados públicos do DATASUS e do IBGE.
-
-## Bugs e PRs
-
-**Este projeto é de vocês.** O código está inteiro aqui, de graça. Baixe, modifique, adapte para o seu cliente, venda, monte sua empresa em cima dele e vá ganhar dinheiro. Sério, fique à vontade: foi para isso que ele foi aberto.
-
-**Não aceitamos Pull Requests.** 🙏 Não é falta de humildade: PR foge do escopo do projeto e atrapalha o desenvolvimento local. Quer algo diferente? Faça um fork e deixe do seu jeito. Os Pull Requests estão desligados neste repositório.
-
-**Achou um bug ou um problema?** Abra uma [issue](../../issues) contando o que aconteceu e como reproduzir. A gente vai ter o maior prazer do mundo em corrigir. 💙
-
-**Não colocamos empresas comerciais nos nossos projetos.** Todas as funções são grátis, 0800, para todo mundo. Integração, patrocínio ou serviço pago de terceiro não entra, nem por PR nem por issue.
-
-**Bots abrindo PR e issue automática:** economizem seus tokens. Vão ser fechados sem leitura. 😄

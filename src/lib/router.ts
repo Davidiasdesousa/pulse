@@ -12,7 +12,6 @@ export type AdminSection =
   | "pacientes"
   | "conversas"
   | "configuracoes"
-  | "pedagio"
   | "ia"
   | "atendimentos"
   | "servicos"
@@ -56,7 +55,6 @@ const ADMIN_SECTIONS: Record<string, AdminSection> = {
   configuracoes: "configuracoes",
   config: "configuracoes",
   ajustes: "configuracoes",
-  pedagio: "pedagio",
   ia: "ia",
   "ia-da-clinica": "ia",
   agentes: "ia",

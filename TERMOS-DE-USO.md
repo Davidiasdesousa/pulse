@@ -2,7 +2,7 @@
 
 > **SaaS Bio Leitura:** na plataforma hospedada valem os textos de [docs/saas/legal/](docs/saas/legal/) (Termos de Uso, Acordo de Tratamento de Dados e Política de Privacidade, M10-T7). Este arquivo descreve o software de código aberto instalado pela própria clínica.
 
-Última atualização: 5 de dezembro de 2026
+Última atualização: 6 de dezembro de 2026
 
 O Pulso é um sistema de gestão para clínicas, de código aberto, distribuído sob a [licença MIT](./LICENSE). Ele roda no computador ou no servidor de quem instala. Ao instalar ou usar o Pulso, você concorda com estes termos.
 
@@ -62,7 +62,9 @@ Estes termos podem ser atualizados junto com o projeto. A versão em vigor é a 
 
 ## 10. Contato
 
-Dúvidas: [@mongarde_ no X](https://x.com/mongarde_).
+Dúvidas: fale com quem opera a sua instalação do Pulso ou abra uma issue no repositório do projeto.
+
+O Pulso foi criado por Matheus Mongarde ([repositório original](https://github.com/matheusmongarde/pulse)) e é distribuído sob a [licença MIT](./LICENSE).
 
 ---
 

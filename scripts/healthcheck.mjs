@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // HEALTHCHECK da imagem, ciente do papel (PULSO_ROLE):
-//   all/api  GET http://127.0.0.1:$PORT/api/health (liveness; o /api/ready fica para o orquestrador)
+//   all/api  GET http://127.0.0.1:$PORT/api/ready (prontidao: Postgres, fila e storage; 503 se um
+//            falhar). O /api/health continua leve para quem so quer saber se o processo responde.
 //   worker   sem HTTP: SELECT 1 no Postgres de DATABASE_URL
 //   migrate  roda e sai; nada a conferir
 // Sai 0 se saudável, 1 se não. Tempo máximo 4 s (o Docker espera 5).
@@ -27,7 +28,7 @@ async function checar() {
     return;
   }
   const port = Number(process.env.PORT || 4320);
-  const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3500) });
+  const res = await fetch(`http://127.0.0.1:${port}/api/ready`, { signal: AbortSignal.timeout(3500) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 

@@ -84,8 +84,3 @@ Protegido por `AuthGate.tsx` (login com sessão em cookie `HttpOnly` + botão **
 ### Tela 8 — Modo Agência, Chaves API v1 & Webhooks (`/admin/agencia`)
 - **Arquivo:** `src/pages/AdminAgency.tsx`.
 - **O que faz:** gestão multi-clínica, **Clonador de Clínica-Demo** em segundos, gerenciamento de chaves de API (`pls_...`) com escopos de leitura/escrita e console de **Webhooks assinados com HMAC** (com botão de teste e histórico de entregas).
-
-### Tela 9 — Pedágio (`/admin/pedagio`)
-- **Arquivo:** `src/pages/AdminPedagio.tsx`.
-- **O que faz:** módulo cultural de checklist e boas práticas da distribuição gratuita do projeto.
-

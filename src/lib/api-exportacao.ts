@@ -6,7 +6,7 @@ export interface Exportacao {
   id: string;
   clinicId: string;
   clinicName: string | null;
-  status: "pending" | "ready" | "failed" | "purged";
+  status: "pending" | "ready" | "failed" | "purged" | "expired";
   origin: "owner" | "platform" | "offboarding";
   createdAt: string;
   readyAt: string | null;
@@ -62,4 +62,5 @@ export const STATUS_EXPORTACAO: Record<Exportacao["status"], string> = {
   ready: "Pronta",
   failed: "Falhou",
   purged: "Apagada com a conta",
+  expired: "Vencida (arquivo apagado)",
 };

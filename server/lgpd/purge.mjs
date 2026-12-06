@@ -206,7 +206,7 @@ export async function purgarConta(db, deps, data) {
             (SELECT e.status FROM tenant_exports e WHERE e.clinic_id = c.id AND e.account_id = c.account_id AND e.created_at >= ?
               ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS ultimo_status
        FROM clinics c WHERE c.account_id = ?
-        AND NOT EXISTS (SELECT 1 FROM tenant_exports e WHERE e.clinic_id = c.id AND e.account_id = c.account_id AND e.status = 'ready' AND e.created_at >= ?)
+        AND NOT EXISTS (SELECT 1 FROM tenant_exports e WHERE e.clinic_id = c.id AND e.account_id = c.account_id AND e.status IN ('ready', 'expired') AND e.created_at >= ?)
       ORDER BY c.id`,
     [conta.cancelled_at, conta.cancelled_at, conta.id, conta.cancelled_at],
   );

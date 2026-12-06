@@ -17,6 +17,11 @@ import { fileURLToPath } from "node:url";
  * Chave: PULSO_SECRET_KEY (64 caracteres hex ou base64 de 32 bytes) ou, se ausente,
  * data/.pulso-secret.key gerado na primeira execucao (permissao 600). Em producao prefira
  * a variavel de ambiente e guarde-a fora do backup do banco.
+ *
+ * Rotacao da chave mestra (M11a): PULSO_SECRET_KEY_ANTERIOR e a chave que saiu, so para leitura.
+ * Quem nao abre com a atual tenta a anterior (segredo de clinica e da plataforma, e a assinatura
+ * dos links); tudo o que se cifra de novo usa a atual. O job `secrets.reencrypt` regrava com a
+ * atual o que so abre com a anterior; depois de ele zerar, tire a anterior do ambiente.
  */
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_KEY_FILE = path.resolve(__dirname, "..", "data", ".pulso-secret.key");
@@ -29,6 +34,10 @@ const ID_CLINICA = /^[\w-]{1,80}$/;
 let cachedKey = null;
 /** @type {Map<string, Buffer>} subchave por clinica (derivar custa pouco, mas e por leitura). */
 const chavesDeClinica = new Map();
+/** Chave anterior (rotacao), cacheada pelo valor cru da variavel. */
+let anteriorCache = { raw: "", key: /** @type {Buffer|null} */ (null) };
+/** @type {Map<string, Buffer>} subchave por clinica derivada da chave anterior. */
+const chavesAnteriores = new Map();
 
 function parseKey(raw) {
   const v = String(raw || "").trim();
@@ -57,20 +66,46 @@ function getKey() {
 }
 
 /**
+ * Chave mestra anterior (PULSO_SECRET_KEY_ANTERIOR), so para leitura, ou null. Mesmo formato da
+ * atual; valor invalido derruba quem le (melhor que ignorar uma rotacao mal configurada).
+ * @returns {Buffer|null}
+ */
+function getKeyAnterior() {
+  const raw = String(process.env.PULSO_SECRET_KEY_ANTERIOR || "").trim();
+  if (!raw) return null;
+  if (anteriorCache.raw !== raw) {
+    anteriorCache = { raw, key: parseKey(raw) };
+    chavesAnteriores.clear();
+  }
+  return anteriorCache.key;
+}
+
+/** Ha uma chave anterior configurada (rotacao em andamento)? */
+export function temChaveAnterior() {
+  return getKeyAnterior() !== null;
+}
+
+function assinarCom(mestra, texto) {
+  const sub = crypto.createHmac("sha256", mestra).update("pulso:assinatura:v1").digest();
+  return crypto.createHmac("sha256", sub).update(String(texto)).digest("base64url").slice(0, 32);
+}
+
+/**
  * Assinatura curta (HMAC-SHA256, base64url) com uma subchave derivada da chave do cofre. Serve para
  * amarrar um identificador a um dono sem guardar nada (ex.: o jobId do sus.sync a uma clinica).
  * Todas as instancias precisam da mesma chave (PULSO_SECRET_KEY), como para ler as credenciais.
  */
 export function assinar(texto) {
-  const sub = crypto.createHmac("sha256", getKey()).update("pulso:assinatura:v1").digest();
-  return crypto.createHmac("sha256", sub).update(String(texto)).digest("base64url").slice(0, 32);
+  return assinarCom(getKey(), texto);
 }
 
-/** Confere `assinar(texto)` em tempo constante. */
+/** Confere `assinar(texto)` em tempo constante (aceita tambem a da chave anterior, na rotacao). */
 export function assinaturaConfere(texto, assinatura) {
-  const esperada = Buffer.from(assinar(texto));
   const recebida = Buffer.from(String(assinatura || ""));
-  return recebida.length === esperada.length && crypto.timingSafeEqual(recebida, esperada);
+  const confere = (esperada) => recebida.length === esperada.length && crypto.timingSafeEqual(recebida, esperada);
+  if (confere(Buffer.from(assinar(texto)))) return true;
+  const anterior = getKeyAnterior();
+  return anterior !== null && confere(Buffer.from(assinarCom(anterior, texto)));
 }
 
 function idDaClinica(clinicId) {
@@ -79,16 +114,19 @@ function idDaClinica(clinicId) {
   return id;
 }
 
-/** Subchave da clinica: HKDF-SHA256(chave mestra, salt fixo, `clinic:<id>`), 32 bytes. */
-export function chaveDaClinica(clinicId) {
-  const id = idDaClinica(clinicId);
-  let k = chavesDeClinica.get(id);
+function derivarDaClinica(mestra, id, cache) {
+  let k = cache.get(id);
   if (!k) {
-    k = Buffer.from(crypto.hkdfSync("sha256", getKey(), SALT_V2, `clinic:${id}`, 32));
-    if (chavesDeClinica.size >= 5000) chavesDeClinica.clear();
-    chavesDeClinica.set(id, k);
+    k = Buffer.from(crypto.hkdfSync("sha256", mestra, SALT_V2, `clinic:${id}`, 32));
+    if (cache.size >= 5000) cache.clear();
+    cache.set(id, k);
   }
   return k;
+}
+
+/** Subchave da clinica: HKDF-SHA256(chave mestra, salt fixo, `clinic:<id>`), 32 bytes. */
+export function chaveDaClinica(clinicId) {
+  return derivarDaClinica(getKey(), idDaClinica(clinicId), chavesDeClinica);
 }
 
 function cifrar(chave, plain, aad) {
@@ -167,13 +205,65 @@ export function decryptSecret(value, { clinicId } = {}) {
     const aad = Buffer.from(`${PREFIX_V2}${f.clinicId}`, "utf8");
     return decifrar(chaveDaClinica(f.clinicId), v.slice(PREFIX_V2.length + f.clinicId.length + 1), aad);
   } catch {
+    // Nao abriu com a chave atual: na rotacao, tenta a anterior (so leitura).
+    return abrirComAnterior(v);
+  }
+}
+
+/**
+ * Abre `enc1:` ou `v2:` com uma chave mestra dada; lanca se nao abrir. Quem chama ja conferiu a
+ * clinica (o v2 de outra clinica nunca chega aqui).
+ * @param {Buffer} mestra
+ * @param {string} v
+ * @param {Map<string, Buffer>} cache
+ */
+function abrirCom(mestra, v, cache) {
+  if (v.startsWith(PREFIX)) return decifrar(mestra, v.slice(PREFIX.length), null);
+  const f = formatoDoSegredo(v);
+  if (f.formato !== "v2") throw new Error("formato desconhecido");
+  const aad = Buffer.from(`${PREFIX_V2}${f.clinicId}`, "utf8");
+  return decifrar(derivarDaClinica(mestra, f.clinicId, cache), v.slice(PREFIX_V2.length + f.clinicId.length + 1), aad);
+}
+
+/** Valor que so abre com a chave anterior (ou "" sem ela ou se nao abrir). */
+function abrirComAnterior(v) {
+  const anterior = getKeyAnterior();
+  if (!anterior) return "";
+  try {
+    return abrirCom(anterior, v, chavesAnteriores);
+  } catch {
+    return "";
+  }
+}
+
+/** Abre so com a chave atual (sem a anterior); "" se nao abrir. */
+function abrirComAtual(v) {
+  try {
+    return abrirCom(getKey(), v, chavesDeClinica);
+  } catch {
     return "";
   }
 }
 
 /**
- * Recifra um valor para o formato v2 da clinica. Devolve o mesmo valor se ja esta no v2 dessa
- * clinica (idempotente) e null se nao da para ler (chave errada, valor corrompido, v2 de outra
+ * Recifra um segredo da plataforma (`enc1:`, sem clinica; ex.: TOTP do superadmin) com a chave
+ * atual. Devolve o mesmo valor se ja abre com a atual, o novo cifrado se so abre com a anterior,
+ * e null se nao abre (quem chama nao grava nada nesse caso).
+ * @param {string} value
+ * @returns {string|null}
+ */
+export function recifrarDaPlataforma(value) {
+  const v = String(value || "");
+  if (!v) return v;
+  if (!v.startsWith(PREFIX)) return null;
+  if (abrirComAtual(v) !== "") return v;
+  const plain = abrirComAnterior(v);
+  return plain === "" ? null : encryptSecret(plain);
+}
+
+/**
+ * Recifra um valor para o formato v2 da clinica, com a chave atual. Devolve o mesmo valor se ja
+ * esta no v2 dessa clinica e abre com a chave atual (idempotente) e null se nao da para ler (chave errada, valor corrompido, v2 de outra
  * clinica): quem chama nao grava nada nesse caso.
  * @param {string} value
  * @param {string} clinicId
@@ -183,7 +273,13 @@ export function recifrarParaClinica(value, clinicId) {
   const v = String(value || "");
   if (!v) return v;
   const f = formatoDoSegredo(v);
-  if (f.formato === "v2") return f.clinicId === String(clinicId) && decryptSecret(v, { clinicId }) !== "" ? v : null;
+  if (f.formato === "v2") {
+    if (f.clinicId !== String(clinicId)) return null;
+    // Rotacao (M11a): v2 que so abre com a chave anterior e recifrado com a atual.
+    if (abrirComAtual(v) !== "") return v;
+    const antigo = abrirComAnterior(v);
+    return antigo === "" ? null : encryptSecret(antigo, { clinicId });
+  }
   if (f.formato !== "enc1") return null;
   const plain = decryptSecret(v);
   if (plain === "") return null;
@@ -209,4 +305,6 @@ export function decryptJson(value, fallback = {}, opts = {}) {
 export function __resetSecretKeyCache() {
   cachedKey = null;
   chavesDeClinica.clear();
+  anteriorCache = { raw: "", key: null };
+  chavesAnteriores.clear();
 }

@@ -31,6 +31,11 @@ import { criarZip, erroGrandeDemais } from "./zip.mjs";
 
 /** Validade do link do pacote (72 h). */
 export const VALIDADE_LINK_MS = 72 * 3600 * 1000;
+/**
+ * M11a: margem depois do vencimento do link antes de apagar o pacote do storage. Um download
+ * comecado perto do vencimento termina, e o suporte ainda acha o arquivo no dia seguinte.
+ */
+export const MARGEM_APAGAR_PACOTE_MS = 24 * 3600 * 1000;
 /** Pedido pendente mais novo que isto barra um pedido novo da mesma conta. */
 export const PEDIDO_EM_ANDAMENTO_MS = 60 * 60 * 1000;
 export const ORIGENS = Object.freeze(["owner", "platform", "offboarding"]);
@@ -523,6 +528,42 @@ export async function exportarConta(db, { storage, mailer = null, log = console,
  */
 export function createTenantExportHandler({ db, storage, mailer = null, log = console, env = process.env }, { agora = () => new Date() } = {}) {
   return async (data, job) => exportarConta(db, { storage, mailer, log, env, agora: agora(), jobId: job?.id ? String(job.id) : null }, data || {});
+}
+
+/**
+ * M11a: apaga do storage os pacotes vencidos (link de 72 h + `MARGEM_APAGAR_PACOTE_MS`) e marca a
+ * linha `expired` (sem a chave do storage). Apaga antes de marcar: se a marcacao falhar, a proxima
+ * limpeza tenta de novo e o objeto que ja nao existe conta como apagado. Falha do storage deixa a
+ * linha `ready` para a proxima hora. Chamado pelo `housekeeping`.
+ * @param {import("../data/types.mjs").Db} db
+ * @param {{ del: (key: string) => Promise<void> }} storage
+ * @param {{ agora?: number, margemMs?: number, limite?: number, log?: any }} [opts]
+ * @returns {Promise<{ apagados: number, falhas: number }>}
+ */
+export async function apagarPacotesVencidos(db, storage, { agora = Date.now(), margemMs = MARGEM_APAGAR_PACOTE_MS, limite = 200, log = console } = {}) {
+  const corte = new Date(agora - margemMs).toISOString();
+  const linhas = await db.all(
+    `SELECT id, storage_key FROM tenant_exports
+      WHERE status = 'ready' AND expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at, id LIMIT ?`,
+    [corte, limite],
+  );
+  const out = { apagados: 0, falhas: 0 };
+  for (const l of linhas) {
+    if (l.storage_key) {
+      try {
+        await storage.del(l.storage_key);
+      } catch (e) {
+        if (!isNotFound(e)) {
+          out.falhas += 1;
+          log.error?.(`[exportacao] pacote vencido ${l.id} nao saiu do storage: ${/** @type {any} */ (e)?.message || e}`);
+          continue;
+        }
+      }
+    }
+    const r = await db.run("UPDATE tenant_exports SET status = 'expired', storage_key = NULL WHERE id = ? AND status = 'ready'", [l.id]);
+    out.apagados += r.changes;
+  }
+  return out;
 }
 
 /** Linha para as telas (sem a chave do storage). `link` so quando pronto e ainda valido. */
