@@ -51,3 +51,36 @@ export function htmlDaPlataforma(html) {
     <meta property="og:description" content="${desc}" />`)
     .replace(/<meta name="description" content="[^"]*" \/>/, `<meta name="description" content="${desc}" />`);
 }
+
+const escHtml = (t) => String(t || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/**
+ * Slug de `/c/<slug>` decodificado, ou null se o escape for invalido (`/c/%E0`). Revisao M11
+ * (publico menor 2): o decodeURIComponent lancava URIError e o pedido virava 500 com stack no log.
+ * @param {string} bruto
+ */
+export function slugDoCaminho(bruto) {
+  try {
+    return decodeURIComponent(String(bruto || ""));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * index.html do site da clinica: titulo, previa do link (og:) e descricao com o nome dela, e o
+ * icone pela logo da propria midia. Revisao M11 (publico menor 3): substituicao por funcao, entao
+ * `$&`, `$'` e `` $` `` no nome ou no slogan sao texto (antes expandiam pedacos do modelo).
+ * @param {string} html
+ * @param {{name?: string, city?: string, state?: string, tagline?: string, specialty?: string, logo_url?: string}} clinic
+ */
+export function htmlDoSiteDaClinica(html, clinic) {
+  const lugar = [clinic.city, clinic.state].filter(Boolean).join("/");
+  const titulo = escHtml(lugar ? `${clinic.name} · ${lugar}` : clinic.name);
+  const desc = escHtml(clinic.tagline || clinic.specialty || `Agende sua consulta na ${clinic.name}.`);
+  const logoPropria = /^\/midia\/[\w-]+\/img_[\w-]+\.(png|jpg|webp)$/.test(clinic.logo_url || "");
+  return String(html)
+    .replace(/<title>[^<]*<\/title>/, () => `<title>${titulo}</title>\n    <meta property="og:title" content="${titulo}" />\n    <meta property="og:description" content="${desc}" />`)
+    .replace(/<meta name="description" content="[^"]*" \/>/, () => `<meta name="description" content="${desc}" />`)
+    .replace(/<link rel="icon"[^>]*\/>/, (tag) => (logoPropria ? `<link rel="icon" href="${escHtml(clinic.logo_url)}" />` : tag));
+}

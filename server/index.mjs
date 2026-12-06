@@ -34,7 +34,7 @@ import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
 import { criarDisparoSync, registerDomainJobs } from "./dominios-traefik.mjs"; // [trilha B]
 import { registerBillingCrons } from "./billing/crons.mjs"; // [trilha B] M7-T7
 import { asaasConfigurado, createAsaasClient } from "./billing/asaas.mjs"; // [trilha B] M7-T4
-import { htmlDaPlataforma } from "./site-plataforma.mjs"; // [trilha B]
+import { htmlDaPlataforma, htmlDoSiteDaClinica, slugDoCaminho } from "./site-plataforma.mjs"; // [trilha B]
 import { createExportacaoPublicaRouter } from "./lgpd/rotas.mjs"; // [M10] exportacao total (download pelo link assinado)
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
@@ -351,7 +351,6 @@ export async function createApp({
         if (mtime !== htmlCache.mtime) htmlCache = { mtime, text: fs.readFileSync(indexHtml, "utf8") };
         return htmlCache.text;
       };
-      const esc = (t) => String(t || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
       app.get(/^\/(?!api\/).*/, async (req, res) => {
         // [trilha B] M8-T5/T6: na raiz, o site da plataforma (a SPA le a marca <meta name="pulso-host">).
         if (req.hostInfo?.kind === "root") {
@@ -360,22 +359,20 @@ export async function createApp({
         }
         const m = req.path.match(/^\/(?:c\/([^/]+)\/?)?$/);
         if (!m) return res.sendFile(indexHtml);
+        // Revisao M11 (publico menor 2): slug com escape torto (/c/%E0) cai na SPA, sem 500.
+        const slug = m[1] ? slugDoCaminho(m[1]) : null;
+        if (m[1] && slug === null) return res.sendFile(indexHtml);
         const colunas = "SELECT name, city, state, tagline, specialty, logo_url FROM clinics";
         const clinic = m[1]
-          ? await db.one(`${colunas} WHERE slug = ?`, [decodeURIComponent(m[1])])
+          ? await db.one(`${colunas} WHERE slug = ?`, [slug])
           : req.hostInfo?.clinic // [trilha B] M8-T5: no host da clinica, a propria
             ? await db.one(`${colunas} WHERE id = ?`, [req.hostInfo.clinic.id])
             : req.hostCfg
               ? null
               : await db.one(`${colunas} ORDER BY is_demo DESC, created_at ASC LIMIT 1`);
         if (!clinic) return res.sendFile(indexHtml);
-        const lugar = [clinic.city, clinic.state].filter(Boolean).join("/");
-        const titulo = esc(lugar ? `${clinic.name} · ${lugar}` : clinic.name);
-        const desc = esc(clinic.tagline || clinic.specialty || `Agende sua consulta na ${clinic.name}.`);
-        const html = lerHtml()
-          .replace(/<title>[^<]*<\/title>/, `<title>${titulo}</title>\n    <meta property="og:title" content="${titulo}" />\n    <meta property="og:description" content="${desc}" />`)
-          .replace(/<meta name="description" content="[^"]*" \/>/, `<meta name="description" content="${desc}" />`)
-          .replace(/<link rel="icon"[^>]*\/>/, (tag) => (/^\/midia\/[\w-]+\/img_[\w-]+\.(png|jpg|webp)$/.test(clinic.logo_url || "") ? `<link rel="icon" href="${esc(clinic.logo_url)}" />` : tag));
+        // Revisao M11 (publico menor 3): substituicao por funcao (`$` do nome e texto).
+        const html = htmlDoSiteDaClinica(lerHtml(), clinic);
         res.set("Cache-Control", "no-cache");
         return res.type("html").send(html);
       });
