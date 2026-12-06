@@ -6,12 +6,12 @@
 
 | Campo | Valor |
 |---|---|
-| Marco atual | **Trilhas A (M3–M5) e B (M6–M8, sem a M8-T8) integradas em `saas/m10`; M10-T2/T3/T4 prontas em `saas/m10y`** |
-| Próxima tarefa | correções da revisão de segurança da M8 (entram na `saas/m10`) · M8-T8 (host do superadmin, adiada) · merge da `saas/m10y` (M10-T2/T3/T4) · depois M10-T1, M10-T5..T7 e M11-T1/T2 |
-| Branch de trabalho | `saas/m10` (worktree `../pulse-wt/int`), de `saas/m8` com merge de `saas/m5` |
+| Marco atual | **M10 concluído; M11-T1..T3 e M11-REV (com correções) concluídos; tudo integrado em `saas/m10` (`bc6730d`)** |
+| Próxima tarefa | M9a e M9b (infraestrutura e produção; precisam da VPS e do acesso do Davi) · M8-T8 (host do superadmin, adiada) · M11-T4 (piloto, depois do go/no-go em `docs/saas/go-no-go.md`) |
+| Branch de trabalho | `saas/m10` (worktree `../pulse-wt/int`): trilhas A e B, M10x, M10y, M11a e as correções da M11-REV integradas |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | exigem Postgres (`docker compose -f docker-compose.dev.yml up -d`); unit 503 testes, 498 passam, 5 pulados (MinIO sem `PULSO_TEST_S3_ENDPOINT`, DATASUS sem base), 0 falham, 0 todo; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham; isolamento 193/193 rotas (`saas/m10y`, depois da revisão de segurança) |
-| Última atualização | 06/12/2026, correções da revisão de segurança da M10y (`saas/m10y`) |
+| Testes | exigem Postgres (`docker compose -f docker-compose.dev.yml up -d`); unit 613 testes, 608 passam, 5 pulados (MinIO sem `PULSO_TEST_S3_ENDPOINT`, DATASUS sem base), 0 falham, 0 todo; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham; isolamento 193/193 e fronteiras com allowlist de 13 (`bc6730d`, duas rodadas) |
+| Última atualização | 06/12/2026, integração das correções da M11-REV (`saas/m11-rev` e `saas/m11-rev-filas`) na `saas/m10` |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
 
@@ -273,7 +273,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [x] **M10-T5: revisão de segurança.** (`025ba11` `0e861dc` `fb39fda` `8a0aa13` `91ab5d2` `d038e0f`, checklist em `docs/saas/seguranca-asvs.md`; pendências P1..P7 lá) `/security-review` do branch, checklist OWASP ASVS L2 em `docs/saas/seguranca-asvs.md` e `npm audit --omit=dev --audit-level=high` no CI. Aceite: achados altos corrigidos.
 - [x] **M10-T6 (opcional): RLS.** (decisão: não agora; RLS na M12-T4 atrás de flag, ver Registro de decisões) Avaliar as políticas RLS por `app.clinic_id` nas tabelas da clínica, atrás de flag. Decidir e registrar no Registro de decisões.
 - [x] **M10-T7: textos legais.** (`166466a`: `docs/saas/legal/`, páginas `/legal/*.html`) Modelos de Termos do SaaS, DPA (operador) e Política de privacidade da plataforma, com `[campos]`. Revisão por advogado (DUVIDAS Q16).
-- [ ] **M10-REV**
+- [x] **M10-REV** (coberta pela M11-REV, revisão do branch inteiro com as áreas da M10: chave por clínica, exportação, purge, fronteiras e limites públicos; correções em `saas/m11-rev` e `saas/m11-rev-filas`, integradas em `bc6730d`)
 
 ## M11: Go-live (piloto)
 
@@ -281,7 +281,7 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 - [x] **M11-T2: runbooks.** (`4745ab0`, `saas/m11a`; trechos que dependem do Coolify marcados `[a confirmar na M9]`) Restauração, incidente, rotação de chaves, Evolution travado, fila acumulada, disco cheio e rollback, em `docs/saas/runbooks/`.
 - [x] **M11-T3: checklist go/no-go.** (`docs/saas/go-no-go.md`, `saas/m11a`; o documento está pronto, os itens dependem da M9 e do Davi, estado em 06/12/2026: NO-GO) Todos os portões verdes, restauração testada nos últimos 30 dias, k6 aprovado, textos legais aprovados, monitor ativo e canal de suporte definido.
 - [ ] **M11-T4: piloto.** Colocar as primeiras clínicas (DUVIDAS Q26), coletar feedback e registrar incidentes.
-- [ ] **M11-REV:** `/code-review high` + `/security-review` do branch inteiro antes de abrir ao público.
+- [x] **M11-REV:** (revisão em quatro frentes, achados em `.superpowers/sdd/2026-12-06-pulso-saas-m11-rev/`; correções em `saas/m11-rev` `1cf6d0c` e `saas/m11-rev-filas`, integradas em `saas/m10` `bc6730d`) `/code-review high` + `/security-review` do branch inteiro antes de abrir ao público.
 
 ## M12: Scale-out e dívidas (por gatilho, depois do go-live)
 
@@ -555,3 +555,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-06 · M11a (pendências) · concluída · `56b9a18`, `5e707f7`, `82a05d7`, `b8a8801`, `b8c6cdd`, `5579369`, `deda5d9` · chave anterior só leitura e reencrypt do TOTP; limpeza dos pacotes de exportação vencidos (72 h + 24 h); `scripts/evolution-webhooks.mjs --regravar`; `.env.example` completo; `HEALTHCHECK` em `/api/ready`; termos sem o perfil do autor (a página pública cita o projeto de Matheus Mongarde sem a palavra Pulso, pelo teste de marca). Merge da `saas/m10` (`03dc444`) em `2accf09`. Portões: unit 534 (529 passam, 5 pulados, 0 falham) e e2e 43/4/0, duas rodadas.
 - 2026-12-06 · integração (M10x e M11a) · concluída · `saas/m10` (`925d4b9` merge da `saas/m10x` c57fe8a, `9e8b811` merge da `saas/m11a` e99ad3a, `ca54302` testes de tempo por estado/relógio do banco) · migração 6000 no retrato; testes 562 (557 passam, 5 pulados), isolamento 193/193 e fronteiras com allowlist de 13; go/no-go 1.1 a 1.5, 4.1 e 4.8 atualizados.
 - 2026-12-06 · M11-REV (correções: dados, contas, público) · concluída · `saas/m11-rev` (`5a74701` … `9e04505`, 19 commits) · C1, I-1 e I-2 de dados, I1 de contas, I-1 a I-3 de público e os menores combinados; migração 7000 (`appointments.triage_json`) no retrato; testes 593 (588 passam, 5 pulados), e2e 43 passam e 4 pulados, isolamento e fronteiras 34/34, typecheck, build, schema-diff 0, legal-html e stateless (in-process e `--processos`) verdes, duas rodadas. Pendente: fixar as actions do CI por SHA (sem rede).
+- 2026-12-06 · integração (M11-REV) · concluída · `saas/m10` (`1cf6d0c` fast-forward da `saas/m11-rev`, `bc6730d` merge da `saas/m11-rev-filas` com a migração do batimento renomeada para `20261206T7001`) · testes 613 (608 passam, 5 pulados), isolamento 193/193 e fronteiras com allowlist de 13; go/no-go 1.1 a 1.4 e 1.8 atualizados.
