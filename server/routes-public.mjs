@@ -14,6 +14,7 @@ import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { createLimitePublico } from "./limite-publico.mjs";
+import { promotePatientStage } from "./funil.mjs";
 
 const TZ_OFFSET = "-03:00";
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;
@@ -1551,22 +1552,16 @@ ${noteLine}` : noteLine;
           WHERE id = ?
         `, [acceptedAt, pix?.txid || "", pix?.payload || "", nowIso, row.id]);
 
-        const atualPac = await tx.one(`SELECT stage, stage_history_json FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [row.patient_id]);
-        const history = safeJsonParse(atualPac ? atualPac.stage_history_json : row.patient_stage_history, []);
-        if ((atualPac ? atualPac.stage : row.patient_stage) !== "active_patient") {
-          history.push({
-            stage: "active_patient",
-            at: nowIso,
-            note: `Aceitou proposta "${row.title}"`,
-          });
+        // DUVIDAS Q31 (revisao M11): mesma etapa e mesma regra do aceite pelo painel
+        // ('em_tratamento', so promove, passagem no historico). Antes gravava 'active_patient',
+        // fora do funil, e o paciente sumia das colunas do CRM.
+        const promovido = await promotePatientStage(tx, row.patient_id, "em_tratamento", `Proposta aceita: ${row.title}`, "paciente (link)");
+        if (promovido) {
           await tx.run(`
             UPDATE patients
-            SET stage = 'active_patient',
-                estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
-                stage_history_json = ?,
-                updated_at = ?
+            SET estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END
             WHERE id = ?
-          `, [row.final_cents, row.final_cents, JSON.stringify(history), nowIso, row.patient_id]);
+          `, [row.final_cents, row.final_cents, row.patient_id]);
         }
 
         const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? AND clinic_id = ? LIMIT 1", [row.id, row.clinic_id]);

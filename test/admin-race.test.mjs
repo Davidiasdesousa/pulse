@@ -285,19 +285,20 @@ test("admin: PATCH só da duração não desfaz a remarcação pública em paral
   assert.equal(row.duration_min, 60);
 });
 
-test("admin: PATCH que devolve a etapa atual fora do funil (active_patient) continua valido; etapa nova invalida da 400", async () => {
+test("admin: PATCH que devolve a etapa atual fora do funil (scheduled) continua valido; etapa nova invalida da 400", async () => {
   const r = await fetch(`${base}/api/admin/patients`, { method: "POST", headers, body: JSON.stringify({ name: "Etapa Aceite", phone: "11977123431" }) });
   const id = (await r.json()).patient.id;
-  // O aceite publico de proposta grava 'active_patient', que nao esta em PATIENT_STAGES.
-  await bruto.run("UPDATE patients SET stage = 'active_patient' WHERE id = ?", [id]);
-  const igual = await fetch(`${base}/api/admin/patients/${id}`, { method: "PATCH", headers, body: JSON.stringify({ name: "Etapa Aceite 2", stage: "active_patient" }) });
+  // O agendamento pelo site grava 'scheduled', que nao esta em PATIENT_STAGES (o 'active_patient'
+  // do aceite publico de proposta saiu na Q31).
+  await bruto.run("UPDATE patients SET stage = 'scheduled' WHERE id = ?", [id]);
+  const igual = await fetch(`${base}/api/admin/patients/${id}`, { method: "PATCH", headers, body: JSON.stringify({ name: "Etapa Aceite 2", stage: "scheduled" }) });
   assert.equal(igual.status, 200, JSON.stringify(await igual.clone().json()));
   const invalida = await fetch(`${base}/api/admin/patients/${id}`, { method: "PATCH", headers, body: JSON.stringify({ stage: "inexistente" }) });
   assert.equal(invalida.status, 400);
   assert.equal((await invalida.json()).code, "INVALID_STAGE");
   const row = await db.one("SELECT name, stage FROM patients WHERE id = ?", [id]);
   assert.equal(row.name, "Etapa Aceite 2");
-  assert.equal(row.stage, "active_patient");
+  assert.equal(row.stage, "scheduled");
 });
 
 // Deadlock da FK (revisao M2-T5): INSERT de uma consulta de P pega FOR KEY SHARE em P. Se a

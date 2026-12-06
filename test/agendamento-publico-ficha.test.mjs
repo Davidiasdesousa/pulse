@@ -34,7 +34,7 @@ before(async () => {
   ctx = { clinicId: info.clinic.id, service, prof, livres };
   await S.db.run(
     `INSERT INTO patients (id, clinic_id, name, phone, email, allergies, medications, chief_complaint, triage_json, stage, created_at, updated_at)
-     VALUES ('pat_vitima', ?, 'Maria Sigilosa da Silva', '(11) 98888-7777', '', 'Dipirona', 'Losartana', '', '{"origem":"consultorio"}', 'active_patient', ?, ?)`,
+     VALUES ('pat_vitima', ?, 'Maria Sigilosa da Silva', '(11) 98888-7777', '', 'Dipirona', 'Losartana', '', '{"origem":"consultorio"}', 'em_tratamento', ?, ?)`,
     [ctx.clinicId, new Date().toISOString(), new Date().toISOString()],
   );
 });
