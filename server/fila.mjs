@@ -1022,25 +1022,29 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       }
       let professionalId = null;
       let professionalCreated = false;
+      let auditarCriado = false;
       if (list.includes("profissional")) {
         const nome = (await tx.one("SELECT name FROM users WHERE id = ?", [req.params.userId]))?.name;
         const lig = await ligarProfissional(req, { ...(req.body || {}), userId: req.params.userId, name: nome, keepId: m.professional_id }, tx);
         if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
         professionalId = lig.id;
         professionalCreated = lig.created;
+        auditarCriado = lig.created;
       } else if (req.body?.professionalId) {
         // Sem Consultório o vínculo é opcional (ex.: dono que também aparece na agenda).
         const lig = await ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId }, tx);
         if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
         professionalId = lig.id;
+        // So para a auditoria: a resposta continua com professionalCreated=false neste ramo.
+        auditarCriado = lig.created;
       }
       // Atendente passa a ser so um nome antigo para "recepcao"; o papel fica coerente com a gestao.
       const role = m.role === "owner" ? "owner" : list.includes("gestao") ? "admin" : "atendente";
       await tx.run("UPDATE clinic_members SET accesses = ?, professional_id = ?, role = ? WHERE user_id = ? AND clinic_id = ?", [list.join(","), professionalId, role, req.params.userId, req.clinic.id]);
-      return { status: 200, list, professionalId, professionalCreated, role };
+      return { status: 200, list, professionalId, professionalCreated, auditarCriado, role };
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
-    if (out.professionalCreated) await audit(db, req, "professional.created_with_staff", { meta: { professionalId: out.professionalId, userId: req.params.userId } });
+    if (out.auditarCriado) await audit(db, req, "professional.created_with_staff", { meta: { professionalId: out.professionalId, userId: req.params.userId } });
     await audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: out.list } });
     return res.json({ ok: true, accesses: out.list, professionalId: out.professionalId, professionalCreated: out.professionalCreated, role: out.role });
   });

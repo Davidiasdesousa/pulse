@@ -1614,6 +1614,15 @@ try {
     await db.run("DELETE FROM professionals WHERE id = ?", [autoProf.id]);
     assert.equal((await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"], professionalId: prof.id }) })).status, 200);
     assert.equal((await httpJson(`/api/admin/acessos/${liaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["enfermagem"] }) })).status, 200);
+    // Sem "profissional", professionalId "new" cria o cadastro da agenda: a resposta nao muda, mas a auditoria registra.
+    const semConsultorio = await httpJson(`/api/admin/acessos/${ritaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"], professionalId: "new" }) });
+    assert.equal(semConsultorio.status, 200, JSON.stringify(semConsultorio.json));
+    assert.equal(semConsultorio.json.professionalCreated, false);
+    assert.ok(semConsultorio.json.professionalId);
+    const evCriado = await db.all("SELECT meta_json FROM audit_log WHERE action = 'professional.created_with_staff' AND clinic_id = ?", [clinicA.id]);
+    assert.ok(evCriado.some((e) => JSON.parse(e.meta_json).professionalId === semConsultorio.json.professionalId && JSON.parse(e.meta_json).userId === ritaId), "auditoria do cadastro criado sem Consultorio");
+    assert.equal((await httpJson(`/api/admin/acessos/${ritaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"] }) })).status, 200);
+    await db.run("DELETE FROM professionals WHERE id = ?", [semConsultorio.json.professionalId]);
     const ownerId = (await db.one("SELECT id FROM users WHERE email = ?", [owner.email])).id;
     assert.equal((await httpJson(`/api/admin/acessos/${ownerId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"] }) })).status, 400);
 
