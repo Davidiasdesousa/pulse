@@ -277,9 +277,9 @@ Branch `saas/m2`. Detalhar em `docs/superpowers/plans/AAAA-MM-DD-pulso-saas-m2.m
 
 ## M11: Go-live (piloto)
 
-- [ ] **M11-T1: itens do upstream.** Remover da UI do SaaS o Pedágio e os links pessoais do autor original, mantendo `LICENSE` e créditos (DUVIDAS Q20). Reescrever o `README.md` para o produto Bio Leitura. (A marca já entrou na M0-T4.)
-- [ ] **M11-T2: runbooks.** Restauração, incidente, rotação de chaves, Evolution travado, fila acumulada, disco cheio e rollback, em `docs/saas/runbooks/`.
-- [ ] **M11-T3: checklist go/no-go.** Todos os portões verdes, restauração testada nos últimos 30 dias, k6 aprovado, textos legais aprovados, monitor ativo e canal de suporte definido.
+- [x] **M11-T1: itens do upstream.** (`b93a71b`, `saas/m11a`) Remover da UI do SaaS o Pedágio e os links pessoais do autor original, mantendo `LICENSE` e créditos (DUVIDAS Q20). Reescrever o `README.md` para o produto Bio Leitura. (A marca já entrou na M0-T4.)
+- [x] **M11-T2: runbooks.** (`4745ab0`, `saas/m11a`; trechos que dependem do Coolify marcados `[a confirmar na M9]`) Restauração, incidente, rotação de chaves, Evolution travado, fila acumulada, disco cheio e rollback, em `docs/saas/runbooks/`.
+- [x] **M11-T3: checklist go/no-go.** (`docs/saas/go-no-go.md`, `saas/m11a`; o documento está pronto, os itens dependem da M9 e do Davi, estado em 06/12/2026: NO-GO) Todos os portões verdes, restauração testada nos últimos 30 dias, k6 aprovado, textos legais aprovados, monitor ativo e canal de suporte definido.
 - [ ] **M11-T4: piloto.** Colocar as primeiras clínicas (DUVIDAS Q26), coletar feedback e registrar incidentes.
 - [ ] **M11-REV:** `/code-review high` + `/security-review` do branch inteiro antes de abrir ao público.
 
@@ -421,6 +421,9 @@ Formato: `AAAA-MM-DD · tarefa · Decisão: <o que> · Por quê: <motivo> · Cus
 - 2026-12-06 · M10 integração · Decisão: a limpeza de hora em hora reenfileira o e-mail `pending` com mais de 10 min, menos de 10 tentativas, sem concessão viva e sem job `email.send` vivo para o id · Por quê: e-mail cujo enfileiramento falhou não fica parado para sempre · Custo se errado: baixo (no pior caso, uma entrega a mais, o que já é a regra pelo menos uma vez).
 - 2026-12-06 · M10y · Decisão: migrações da M10y usam o prefixo `20261206T5xxx_` · Por quê: depois da integração (T3xxx) e das outras frentes · Custo se errado: nenhum.
 - 2026-12-06 · integração (merge da M10y) · Decisão: no `PATCH` de status da plataforma, a repetição do cancelamento (revisão M8, menor 6: cancelada de novo tenta outra vez cancelar no Asaas) vem antes do bloqueio `PURGE_IN_PROGRESS` da M10-T4; qualquer outra mudança com o purge começado continua 409 · Por quê: repetir o cancelamento não traz a conta de volta, só garante que o Asaas pare de cobrar · Custo se errado: baixo.
+- 2026-12-06 · M11-T1 · Decisão: a tela Pedágio sai inteira (página, `src/lib/pedagio.ts`, CSS, item do menu, seção do roteador e do espaço da gestão); `/admin/pedagio` cai no painel pelo fallback do roteador. O crédito ao projeto original fica no README ("fork do Pulso, de Matheus Mongarde, MIT") e no `LICENSE`; DESIGN.md e MODULOS-E-TELAS.md perdem a linha da tela; os registros históricos (ROADMAP.json, SPRINT-LOG.md, PRODUCT-HORMOZI.md, docs/VISAO-DO-PRODUTO.md, docs/CONTEXTO-E-HISTORICO.md) ficam como estão. O link de dúvidas para o perfil do autor em `public/termos-de-uso.html` e `TERMOS-DE-USO.md` não foi tocado (textos legais são da M10-T7, que redireciona a página) · Por quê: DUVIDAS Q20 e a fronteira com a M10x · Custo se errado: baixo.
+- 2026-12-06 · M11-T2 · Decisão: os runbooks usam só comandos que existem (scripts do repositório, SQL conferido num banco de dev migrado, API do pg-boss por `createJobs({ consume: false })`, `pg_dump`/`pg_restore`, Docker); o que depende do Coolify ou da VPS fica marcado `[a confirmar na M9]`. A rotação da chave mestra é documentada como ela é hoje: o código lê uma só chave, então trocar a `PULSO_SECRET_KEY` invalida os segredos cifrados (TOTP do superadmin e credenciais das clínicas são cadastrados de novo) · Por quê: brief da M11a (nada inventado) · Custo se errado: baixo; a chave anterior só para leitura fica como pendência.
+- 2026-12-06 · M11-T3 · Decisão: o go/no-go separa código, infra, operação e comercial/legal, com "como verificar", dono e estado; qualquer item bloqueante fora de OK é no-go. Estado inicial: NO-GO · Por quê: brief da M11a · Custo se errado: nenhum.
 
 ## Log de execução
 
@@ -477,3 +480,6 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-06 · M10-T3 · concluída · `806e05b` `4d771ea` `2675696` · `tenant.export`, link de 72 h por e-mail, Minha conta e superadmin; `test/exportacao.test.mjs` (pacote de A sem `MARCA_B_`), isolamento com a rota nova.
 - 2026-12-06 · M10-T4 · concluída · `4dbc9c2` `0f5226b` · aviso D-7, exportação obrigatória, `tenant.purge` em ensaio e real com relógio injetado; `test/offboarding.test.mjs`.
 - 2026-12-06 · integração (M10y) · concluída · `saas/m10` (`bb727c5` merge da `saas/m10y` 1006069, `96e5056` `wa-inbound-fila` conferido pelo banco, sem cronômetro) · migrações 5000 e 5001 no retrato; testes 513 (508 passam, 5 pulados), isolamento 193/193.
+- 2026-12-06 · M11-T1 · concluída · `b93a71b` · Pedágio e links do autor fora da UI; README do Bio Leitura (arquitetura, dev com o compose, testes, `PULSO_ROLE`, variáveis, links).
+- 2026-12-06 · M11-T2 · concluída · `4745ab0` · runbooks de restauração, incidente, rotação de chaves, Evolution travada, fila acumulada, disco cheio e rollback.
+- 2026-12-06 · M11-T3 · concluída (documento) · `docs/saas/go-no-go.md` · estado inicial NO-GO; os itens dependem da M9 e do Davi.
