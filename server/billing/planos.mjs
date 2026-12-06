@@ -2,7 +2,7 @@
 // assinatura ativa (ou em uso por alguma conta) nao se apaga: so se desativa.
 import { forNoKeyUpdate, forUpdate } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
-import { FEATURES, INTERVALOS, LIMITES, lerFeatures, lerLimites } from "./catalogo.mjs";
+import { FEATURES, INTERVALOS, LIMITES, lerFeatures, lerLimites, planoPadrao } from "./catalogo.mjs";
 
 export { lerFeatures, lerLimites };
 
@@ -41,6 +41,19 @@ export function formatPlano(r) {
 export async function planoExiste(db, planId) {
   if (!planId) return false;
   return Boolean(await db.one(`SELECT id FROM plans WHERE id = ?${FOR_KEY_SHARE}`, [String(planId)]));
+}
+
+/**
+ * Boot do SaaS (revisao M7a, I5): o plano padrao (`PULSO_PLANO_PADRAO`) precisa existir, senao
+ * toda conta sem plano cairia em 503 (direitos fail-closed) sem aviso. Fora do SaaS, nada.
+ * @param {import("../data/types.mjs").Db} db
+ */
+export async function validarPlanoPadrao(db, env = process.env) {
+  if (env.PULSO_SAAS !== "1") return;
+  const id = planoPadrao(env);
+  if (!(await db.one("SELECT id FROM plans WHERE id = ?", [id]))) {
+    throw new Error(`PULSO_PLANO_PADRAO=${id}: o plano nao existe no catalogo (plans). Crie o plano ou corrija a variavel.`);
+  }
 }
 
 /**
@@ -214,6 +227,10 @@ export function montarRotasPlanos(router, db, { soDono, motivoDe }) {
       .tx(async (tx) => {
         const plano = await tx.one(`SELECT * FROM plans WHERE id = ?${forUpdate(tx)}`, [id]);
         if (!plano) return { erro: [404, "Plano não encontrado.", "NOT_FOUND"] };
+        // Revisao M7a (I5): o plano padrao (contas sem plano no SaaS) nao se apaga.
+        if (id === planoPadrao()) {
+          return { erro: [409, "Este é o plano padrão das contas sem plano (PULSO_PLANO_PADRAO): troque a variável antes de apagar.", "PLAN_IS_DEFAULT"] };
+        }
         const ativas = await tx.one("SELECT COUNT(*) AS n FROM subscriptions WHERE plan_id = ? AND status IN ('active', 'overdue', 'pending')", [id]);
         if (Number(ativas.n) > 0) {
           return { erro: [409, "Este plano tem assinatura ativa: desative em vez de apagar.", "PLAN_HAS_ACTIVE_SUBSCRIPTION"] };

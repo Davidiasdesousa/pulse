@@ -24,6 +24,7 @@ import { createMailer } from "./email/index.mjs"; // [trilha B]
 import { createPlatformRouter } from "./platform/routes.mjs"; // [trilha B]
 import { validarConfigSaas } from "./contas.mjs"; // [trilha B]
 import { createMinhaContaRouter } from "./minha-conta.mjs"; // [trilha B]
+import { validarPlanoPadrao } from "./billing/planos.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -119,6 +120,7 @@ export async function createApp({
       await seedDatabase(db, { withDemoUser: isDemoEnabled() });
     }
     await backfillClinicMembers(db);
+    await validarPlanoPadrao(db); // [trilha B] M7: o plano padrao do SaaS existe
     await hardenInstallation(db, { log });
     wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
     ai = createAiService(db, wa, { log });

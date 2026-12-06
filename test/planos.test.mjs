@@ -3,6 +3,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { PLANOS_SEED } from "../server/billing/catalogo.mjs";
+import { validarPlanoPadrao } from "../server/billing/planos.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
 let A, dono, suporte;
@@ -136,4 +137,15 @@ test("trocar plano da conta valida no catalogo; MRR soma o preco mensal das cont
   const ov = await req("GET", "/api/platform/overview");
   assert.equal(ov.status, 200);
   assert.deepEqual(ov.json.mrr, { cents: 10000 + 10000, accounts: 2 }, "trial fora; anual / 12");
+});
+
+test("revisao M7a I5: o plano padrao nao se apaga (409) e o boot do SaaS exige que ele exista", async () => {
+  await A.db.run("UPDATE accounts SET plan_id = 'essencial' WHERE plan_id = 'agencia'");
+  const r = await req("DELETE", "/api/platform/plans/agencia", { reason: "limpeza" });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, "PLAN_IS_DEFAULT");
+  assert.ok(await A.db.one("SELECT id FROM plans WHERE id = 'agencia'"));
+  await validarPlanoPadrao(A.db, { PULSO_SAAS: "1" });
+  await validarPlanoPadrao(A.db, { PULSO_SAAS: "0", PULSO_PLANO_PADRAO: "sumido" });
+  await assert.rejects(validarPlanoPadrao(A.db, { PULSO_SAAS: "1", PULSO_PLANO_PADRAO: "sumido" }), /PULSO_PLANO_PADRAO=sumido/);
 });
