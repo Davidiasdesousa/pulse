@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expirarPendentes } from "./dominios.mjs";
 import { dominioValido } from "./hosts.mjs";
 
 export const ARQUIVO_TRAEFIK = "bioleitura-dominios.yaml";
@@ -132,6 +133,9 @@ export function configTraefik(env = process.env) {
  * @returns {Promise<{gravado: boolean, dominios: number, motivo?: string}>}
  */
 export async function sincronizarDominios(db, { env = process.env, log = console } = {}) {
+  // Housekeeping (revisao M8, I-1): pendente ha mais de 7 dias sai, mesmo sem o diretorio.
+  const expirados = await expirarPendentes(db);
+  if (expirados) log?.info?.(`[dominios] ${expirados} dominio(s) pendente(s) expirado(s)`);
   const cfg = configTraefik(env);
   if (!cfg) return { gravado: false, dominios: 0, motivo: "sem PULSO_TRAEFIK_DYNAMIC_DIR" };
   const rows = await db.all("SELECT domain FROM clinic_domains WHERE status = 'active' ORDER BY domain");

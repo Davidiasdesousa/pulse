@@ -235,15 +235,18 @@
       "domain": {"tipo":"text","notnull":true,"def":null},
       "last_check_at": {"tipo":"text","notnull":false,"def":null},
       "last_error": {"tipo":"text","notnull":false,"def":null},
+      "pending_since": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"pending"},
       "updated_at": {"tipo":"text","notnull":true,"def":null},
       "verification_token": {"tipo":"text","notnull":true,"def":null},
       "verified_at": {"tipo":"text","notnull":false,"def":null}
     },
     "indices": {
-      "(pk)": {"cols":"domain","unico":true,"pred":null},
+      "(pk)": {"cols":"domain,clinic_id","unico":true,"pred":null},
       "idx_clinic_domains_clinic": {"cols":"clinic_id,status","unico":false,"pred":null},
-      "idx_clinic_domains_status": {"cols":"status","unico":false,"pred":null}
+      "idx_clinic_domains_pendente": {"cols":"pending_since","unico":false,"pred":"status = 'pending'::text"},
+      "idx_clinic_domains_status": {"cols":"status","unico":false,"pred":null},
+      "ux_clinic_domains_ativo": {"cols":"domain","unico":true,"pred":"status = 'active'::text"}
     },
     "fks": [
       "clinic_id -> clinics.id ON DELETE CASCADE"

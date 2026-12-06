@@ -6,6 +6,7 @@ const MOTIVO: Record<string, string> = {
   TXT_NOT_FOUND: "Ainda não encontramos o registro TXT. A propagação do DNS pode levar algumas horas.",
   TXT_MISMATCH: "Encontramos um registro TXT, mas com outro valor. Confira se copiou o código inteiro.",
   DNS_ERROR: "O DNS não respondeu agora. Tente de novo em alguns minutos.",
+  DOMAIN_TAKEN: "Esse domínio já foi verificado por outra conta. Se ele é seu, fale com o suporte.",
 };
 
 function Copiar({ valor }: { valor: string }) {

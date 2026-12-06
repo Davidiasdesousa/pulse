@@ -55,11 +55,62 @@ test("cadastro: valida o nome, recusa a raiz da plataforma e devolve as instruco
   assert.equal(lista.json.enabled, true);
   assert.equal(lista.json.subdomain, "dom-a.localhost");
   assert.deepEqual(lista.json.domains.map((d) => d.domain), ["www.clinicaa.com.br"]);
-  // Mesmo dominio de novo: 409 na mesma clinica e em outra.
+  // Mesmo dominio de novo na mesma clinica: 409.
   assert.equal((await A.http("POST", "/api/admin/domains", { cookie: donaA, body: { domain: "www.clinicaa.com.br" } })).json.code, "DOMAIN_EXISTS");
-  assert.equal((await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "www.clinicaa.com.br" } })).json.code, "DOMAIN_TAKEN");
-  // A outra clinica nao ve.
+  // A outra clinica nao ve o pendente de A.
   assert.deepEqual((await A.http("GET", "/api/admin/domains", { cookie: donaB })).json.domains, []);
+});
+
+test("pendente nao bloqueia o dono (revisao M8, I-1): outra clinica cadastra o mesmo nome; o primeiro a verificar vence", async () => {
+  // B cadastra antes um dominio que e do dono A (squatting): A cadastra e verifica normalmente.
+  const host = "squat.com.br";
+  assert.equal((await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: host } })).status, 201);
+  const ra = await A.http("POST", "/api/admin/domains", { cookie: donaA, body: { domain: host } });
+  assert.equal(ra.status, 201, JSON.stringify(ra.json));
+  const tokenA = ra.json.domain.dns.txt.value;
+  const tokenB = (await A.http("GET", "/api/admin/domains", { cookie: donaB })).json.domains.find((d) => d.domain === host).dns.txt.value;
+  assert.notEqual(tokenA, tokenB);
+  // Os dois tokens publicados (o pior caso): verificacoes ao mesmo tempo ativam uma so.
+  dnsFalso.set(`_pulso.${host}`, [[tokenA], [tokenB]]);
+  const vs = await Promise.all([donaA, donaB, donaA, donaB].map((cookie) => A.http("POST", `/api/admin/domains/${host}/verify`, { cookie })));
+  assert.ok(vs.every((v) => v.status === 200), vs.map((v) => v.status).join(","));
+  const ativos = await A.db.all("SELECT clinic_id FROM clinic_domains WHERE domain = ? AND status = 'active'", [host]);
+  assert.equal(ativos.length, 1);
+  const perdedor = ativos[0].clinic_id === "cli_dom_a" ? donaB : donaA;
+  const v = await A.http("POST", `/api/admin/domains/${host}/verify`, { cookie: perdedor });
+  assert.deepEqual([v.json.verified, v.json.reason], [false, "DOMAIN_TAKEN"]);
+  // Ativo em outra clinica: cadastro novo de terceiros da 409 DOMAIN_TAKEN.
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = ? AND status = 'pending'", [host]);
+  const dona = ativos[0].clinic_id === "cli_dom_a" ? donaB : donaA;
+  assert.equal((await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: host } })).json.code, "DOMAIN_TAKEN");
+  // A unicidade do ativo tambem vale no banco (indice unico parcial).
+  await assert.rejects(
+    A.db.run("INSERT INTO clinic_domains (domain, clinic_id, status, verification_token, created_at, updated_at) VALUES (?, ?, 'active', 'x', '2026-01-01', '2026-01-01')", [host, ativos[0].clinic_id === "cli_dom_a" ? "cli_dom_b" : "cli_dom_a"]),
+  );
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = ?", [host]);
+  dnsFalso.delete(`_pulso.${host}`);
+});
+
+test("pendente expira em 7 dias: o housekeeping do domains.sync apaga; verificar um vencido responde 404 DOMAIN_EXPIRED", async () => {
+  const { expirarPendentes, PENDENTE_DIAS } = await import("../server/dominios.mjs");
+  assert.equal(PENDENTE_DIAS, 7);
+  await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho.com.br" } });
+  await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "novo.com.br" } });
+  const oitoDias = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho.com.br'", [oitoDias]);
+  const v = await A.http("POST", "/api/admin/domains/velho.com.br/verify", { cookie: donaB });
+  assert.deepEqual([v.status, v.json.code], [404, "DOMAIN_EXPIRED"]);
+  await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho2.com.br" } });
+  await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho2.com.br'", [oitoDias]);
+  assert.equal(await expirarPendentes(A.db), 1);
+  // O cron domains.sync faz o housekeeping mesmo sem o diretorio do Traefik (na API).
+  await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho3.com.br" } });
+  await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho3.com.br'", [oitoDias]);
+  const { sincronizarDominios } = await import("../server/dominios-traefik.mjs");
+  await sincronizarDominios(A.db, { env: {}, log: null });
+  const restam = (await A.db.all("SELECT domain FROM clinic_domains WHERE clinic_id = 'cli_dom_b' ORDER BY domain")).map((r) => r.domain);
+  assert.deepEqual(restam, ["novo.com.br"]);
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'novo.com.br'");
 });
 
 test("verificacao: sem TXT ou com token errado fica pendente e o host nao serve; com o token, ativa e serve", async () => {
@@ -91,7 +142,7 @@ test("verificacao: sem TXT ou com token errado fica pendente e o host nao serve;
   const antes = consultas;
   assert.equal((await A.http("POST", `/api/admin/domains/${host}/verify`, { cookie: donaA })).json.verified, true);
   assert.equal(consultas, antes);
-  const audit = await A.db.all("SELECT action FROM audit_log WHERE action LIKE 'domain.%' ORDER BY created_at");
+  const audit = await A.db.all("SELECT action FROM audit_log WHERE action LIKE 'domain.%' AND meta_json LIKE '%www.clinicaa.com.br%' ORDER BY created_at");
   assert.deepEqual(audit.map((a) => a.action), ["domain.add", "domain.verify"]);
 });
 
@@ -105,13 +156,14 @@ test("remocao: o host deixa de servir; so a gestao mexe em dominio", async () =>
   assert.equal((await A.http("DELETE", `/api/admin/domains/${host}`, { cookie: donaA })).status, 404);
 });
 
-test("limite por clinica e corrida: o mesmo dominio cadastrado ao mesmo tempo por duas clinicas fica com uma so", async () => {
+test("limite por clinica e corrida: o mesmo dominio cadastrado ao mesmo tempo fica uma vez por clinica", async () => {
   const rs = await Promise.all(
     Array.from({ length: 8 }, (_, i) => A.http("POST", "/api/admin/domains", { cookie: i % 2 ? donaA : donaB, body: { domain: "disputado.com.br" } })),
   );
-  assert.deepEqual(rs.map((r) => r.status).filter((s) => s === 201).length, 1, rs.map((r) => r.status).join(","));
-  const row = await A.db.all("SELECT clinic_id FROM clinic_domains WHERE domain = 'disputado.com.br'");
-  assert.equal(row.length, 1);
+  assert.deepEqual(rs.map((r) => r.status).filter((s) => s === 201).length, 2, rs.map((r) => r.status).join(","));
+  assert.ok(rs.filter((r) => r.status !== 201).every((r) => r.json.code === "DOMAIN_EXISTS"));
+  const row = await A.db.all("SELECT clinic_id FROM clinic_domains WHERE domain = 'disputado.com.br' ORDER BY clinic_id");
+  assert.deepEqual(row.map((r) => r.clinic_id), ["cli_dom_a", "cli_dom_b"]);
   // Limite: 3 por clinica.
   const dona = row[0].clinic_id === "cli_dom_a" ? donaA : donaB;
   await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: "dois.com.br" } });
