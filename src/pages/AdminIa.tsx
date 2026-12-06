@@ -13,6 +13,7 @@ import {
   type WaAgent,
   type WaDepartment,
 } from "../lib/api";
+import { centavosDe, dinheiroDeCentavos, mascaraDinheiro } from "../lib/mascaras";
 import "../styles/ia-clinica.css";
 
 type Dados = { provider: AiProviderConfig; settings: AiSettings; agents: WaAgent[]; gastos: GastosIa; modeloPadrao: string; catalogo: ModeloIa[] };
@@ -425,11 +426,16 @@ export const AdminIa: React.FC = () => {
             <span>Teto por mês (R$, 0 = sem teto)</span>
             <input
               className="input"
-              type="number"
-              step="10"
-              min={0}
-              defaultValue={s.custos.tetoMensalReais}
-              onBlur={(e) => Number(e.target.value) !== s.custos.tetoMensalReais && void salvar({ custos: { ...s.custos, tetoMensalReais: Number(e.target.value) } }, "Teto salvo. Ao chegar nele, a IA para até o mês virar.")}
+              inputMode="decimal"
+              placeholder="0,00"
+              defaultValue={dinheiroDeCentavos(Math.round((s.custos.tetoMensalReais || 0) * 100))}
+              onChange={(e) => {
+                e.currentTarget.value = mascaraDinheiro(e.currentTarget.value);
+              }}
+              onBlur={(e) => {
+                const reais = centavosDe(e.target.value) / 100;
+                if (reais !== s.custos.tetoMensalReais) void salvar({ custos: { ...s.custos, tetoMensalReais: reais } }, "Teto salvo. Ao chegar nele, a IA para até o mês virar.");
+              }}
             />
           </label>
         </div>

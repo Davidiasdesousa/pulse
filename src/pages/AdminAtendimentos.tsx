@@ -36,6 +36,7 @@ import {
   type TarefaRecepcao,
 } from "../lib/api";
 import { navigate, useRoute } from "../lib/router";
+import { centavosDe, dinheiroDeCentavos, formataTelefone, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
 import { nomeDaForma } from "../lib/pagamento";
 import { SPACES, canSeeClinical, type Access } from "../lib/spaces";
 import { ClinicStat } from "../components/ClinicStat";
@@ -799,7 +800,7 @@ const AddFilaModal: React.FC<{ context: AdminContextResponse; onClose: () => voi
                   <li key={p.id}>
                     <button type="button" onClick={() => setPicked({ id: p.id, name: p.name })}>
                       <strong>{p.name}</strong>
-                      <span className="mono">{p.phone}</span>
+                      <span className="mono">{formataTelefone(p.phone)}</span>
                     </button>
                   </li>
                 ))}
@@ -812,7 +813,7 @@ const AddFilaModal: React.FC<{ context: AdminContextResponse; onClose: () => voi
                 </span>
                 <div className="at-two">
                   <input className="input" placeholder="Nome completo" value={novo.name || q} onChange={(e) => setNovo({ ...novo, name: e.target.value })} />
-                  <input className="input mono" placeholder="(11) 99999-9999" inputMode="tel" value={novo.phone} onChange={(e) => setNovo({ ...novo, phone: e.target.value })} />
+                  <input className="input mono" placeholder="(11) 99999-9999" inputMode="tel" value={novo.phone} onChange={(e) => setNovo({ ...novo, phone: mascaraTelefone(e.target.value) })} />
                 </div>
               </div>
             )}
@@ -973,16 +974,15 @@ const PagamentoModal: React.FC<{ item: FilaItem | null; task: TarefaRecepcao | n
   onDone,
 }) => {
   const [method, setMethod] = useState("");
-  const [valor, setValor] = useState((amountCents / 100).toFixed(2).replace(".", ","));
+  const [valor, setValor] = useState(dinheiroDeCentavos(amountCents));
   const [recebido, setRecebido] = useState("");
   const [pix, setPix] = useState<{ transactionId: string; payload: string; qrDataUrl: string; amountCents: number } | null>(null);
   const [copiado, setCopiado] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const apptId = task?.appointmentId || item?.id || "";
-  const paraCentavos = (t: string) => Math.round(parseFloat(t.replace(/\./g, "").replace(",", ".")) * 100) || 0;
-  const cents = paraCentavos(valor);
-  const recebidoCents = paraCentavos(recebido);
+  const cents = centavosDe(valor);
+  const recebidoCents = centavosDe(recebido);
   const troco = method === "dinheiro" && recebidoCents > cents ? recebidoCents - cents : 0;
   // Mudou valor ou forma depois de gerar o QR: o QR antigo não vale mais.
   useEffect(() => setPix((p) => (p && (method !== "pix" || p.amountCents !== cents) ? null : p)), [method, cents]);
@@ -1041,7 +1041,7 @@ const PagamentoModal: React.FC<{ item: FilaItem | null; task: TarefaRecepcao | n
         <label className="field-label" htmlFor="pg-v">
           Valor da consulta (R$)
         </label>
-        <input id="pg-v" className="input mono at-money" inputMode="decimal" value={valor} onChange={(e) => setValor(e.target.value)} />
+        <input id="pg-v" className="input mono at-money" inputMode="decimal" value={valor} placeholder="0,00" onChange={(e) => setValor(mascaraDinheiro(e.target.value))} />
         {item && (item.paidCents || 0) > 0 && <p className="at-hint">Já entrou {formatCurrency(item.paidCents || 0)} (sinal ou parte paga). O valor acima é o que falta.</p>}
 
         {method === "dinheiro" && (
@@ -1049,7 +1049,7 @@ const PagamentoModal: React.FC<{ item: FilaItem | null; task: TarefaRecepcao | n
             <label className="field-label" htmlFor="pg-r">
               Paciente entregou (R$)
             </label>
-            <input id="pg-r" className="input mono" inputMode="decimal" placeholder="opcional, para calcular o troco" value={recebido} onChange={(e) => setRecebido(e.target.value)} />
+            <input id="pg-r" className="input mono" inputMode="decimal" placeholder="opcional, para calcular o troco" value={recebido} onChange={(e) => setRecebido(mascaraDinheiro(e.target.value))} />
             {troco > 0 && (
               <p className="pg-troco-valor">
                 Troco: <strong className="mono">{formatCurrency(troco)}</strong>

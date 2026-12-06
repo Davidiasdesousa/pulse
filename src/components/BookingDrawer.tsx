@@ -38,6 +38,7 @@ import {
   type PublicSlotDay,
   type ServiceItem,
 } from "../lib/api";
+import { mascaraCpf, mascaraTelefone, soDigitos } from "../lib/mascaras";
 import { navigate } from "../lib/router";
 
 export interface BookingDrawerProps {
@@ -115,24 +116,6 @@ function formatFriendlyDateTime(startsAt: string): string {
 function formatFriendlyDateLong(dateStr: string): string {
   const dow = WEEKDAY_LONG[getDayOfWeek(dateStr)] || "";
   return `${dow}, ${formatDateBr(dateStr)}`;
-}
-
-function formatPhoneMask(raw: string): string {
-  const digits = raw.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 2) return digits.length ? `(${digits}` : "";
-  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
-  if (digits.length <= 10) {
-    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
-  }
-  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
-}
-
-function formatCpfMask(raw: string): string {
-  const digits = raw.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
-  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
 }
 
 function readUtmParams(): { utmSource?: string; utmCampaign?: string } {
@@ -450,8 +433,8 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
     setFormError("");
 
     const cleanName = patientName.trim();
-    const phoneDigits = patientPhone.replace(/\D/g, "");
-    const cpfDigits = patientCpf.replace(/\D/g, "");
+    const phoneDigits = soDigitos(patientPhone);
+    const cpfDigits = soDigitos(patientCpf);
 
     if (cleanName.length < 2) {
       setFormError("Informe seu nome completo para registrar a consulta.");
@@ -1065,7 +1048,7 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
                       autoComplete="tel"
                       placeholder="(11) 99999-9999"
                       value={patientPhone}
-                      onChange={(e) => setPatientPhone(formatPhoneMask(e.target.value))}
+                      onChange={(e) => setPatientPhone(mascaraTelefone(e.target.value))}
                     />
                   </div>
 
@@ -1077,7 +1060,7 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
                       inputMode="numeric"
                       placeholder="000.000.000-00"
                       value={patientCpf}
-                      onChange={(e) => setPatientCpf(formatCpfMask(e.target.value))}
+                      onChange={(e) => setPatientCpf(mascaraCpf(e.target.value))}
                     />
                   </div>
                 </div>

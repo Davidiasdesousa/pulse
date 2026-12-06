@@ -32,6 +32,13 @@ import {
   type PublicSlotDay,
 } from "../lib/api";
 import { navigate } from "../lib/router";
+import { formataTelefone, telefoneValido } from "../lib/mascaras";
+
+/** Telefone da clínica é texto livre: formata quando é um número só, senão mostra como foi escrito. */
+function telefoneDaClinica(v?: string | null): string {
+  const t = String(v || "");
+  return telefoneValido(t) ? formataTelefone(t) : t;
+}
 
 interface ConfirmPageProps {
   token: string;
@@ -1092,7 +1099,7 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
                       <span>
                         <span style={{ display: "block" }}>Falar com a recepção no WhatsApp</span>
                         <span className="cl-pt-hint" style={{ fontWeight: 500 }}>
-                          {clinic.phone || clinic.whatsapp}
+                          {telefoneDaClinica(clinic.phone || clinic.whatsapp)}
                         </span>
                       </span>
                     </span>

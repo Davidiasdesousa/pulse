@@ -42,6 +42,7 @@ import {
   type WaTeam,
 } from "../lib/api";
 import { navigate } from "../lib/router";
+import { centavosDe, formataTelefone, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
 import { accessesOf } from "../lib/spaces";
 import { PatientDrawer360 } from "../components/PatientDrawer360";
 import {
@@ -74,16 +75,9 @@ interface PatientOption {
   phone: string;
 }
 
+/** Exibição de telefone salvo; delega para o formato único de src/lib/mascaras. */
 export function formatPhoneBr(digits: string): string {
-  const d = String(digits || "").replace(/\D/g, "");
-  if (d.startsWith("55") && (d.length === 12 || d.length === 13)) {
-    const ddd = d.slice(2, 4);
-    const rest = d.slice(4);
-    return rest.length === 9
-      ? `+55 (${ddd}) ${rest.slice(0, 5)}-${rest.slice(5)}`
-      : `+55 (${ddd}) ${rest.slice(0, 4)}-${rest.slice(4)}`;
-  }
-  return d ? `+${d}` : "";
+  return formataTelefone(digits);
 }
 
 function horaCurta(iso: string | null): string {
@@ -465,7 +459,7 @@ export const AdminConversas: React.FC<{ context: AdminContextResponse }> = ({ co
   async function handlePix(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) return;
-    const cents = Math.round(Number(pixValue.replace(/\./g, "").replace(",", ".")) * 100);
+    const cents = centavosDe(pixValue);
     if (!cents || cents < 100) {
       flash("err", "Informe um valor a partir de R$ 1,00.");
       return;
@@ -730,10 +724,10 @@ export const AdminConversas: React.FC<{ context: AdminContextResponse }> = ({ co
                   <input className="input" placeholder="Nome" value={newName} onChange={(e) => setNewName(e.target.value)} />
                   <input
                     className="input"
-                    placeholder="(11) 98888-7777"
+                    placeholder="(11) 99999-9999"
                     inputMode="tel"
                     value={newPhone}
-                    onChange={(e) => setNewPhone(e.target.value)}
+                    onChange={(e) => setNewPhone(mascaraTelefone(e.target.value))}
                   />
                 </>
               )}
@@ -1209,7 +1203,7 @@ export const AdminConversas: React.FC<{ context: AdminContextResponse }> = ({ co
                         inputMode="decimal"
                         placeholder="150,00"
                         value={pixValue}
-                        onChange={(e) => setPixValue(e.target.value)}
+                        onChange={(e) => setPixValue(mascaraDinheiro(e.target.value))}
                       />
                     </div>
                     <div className="field wa-grow">

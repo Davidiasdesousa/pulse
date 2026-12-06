@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, ApiError, formatCurrency, formatDateBr, type AdminContextResponse, type FinancePainel } from "../lib/api";
-import { reaisToCents } from "../lib/money";
+import { centavosDe, mascaraDinheiro } from "../lib/mascaras";
 
 const hoje = () => new Date().toISOString().slice(0, 10);
 
@@ -135,7 +135,7 @@ export const AdminFinance: React.FC<{
 
   const handleCreateTx = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amountCents = reaisToCents(txAmount);
+    const amountCents = centavosDe(txAmount);
     if (!txDesc.trim()) return;
     if (amountCents <= 0) {
       setNotice({ tone: "err", text: "Digite o valor, por exemplo 250,00." });
@@ -163,7 +163,7 @@ export const AdminFinance: React.FC<{
 
   const handleGeneratePix = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amountCents = reaisToCents(pixAmount);
+    const amountCents = centavosDe(pixAmount);
     if (amountCents <= 0) {
       setNotice({ tone: "err", text: "Digite o valor da cobrança, por exemplo 150,00." });
       return;
@@ -247,9 +247,10 @@ export const AdminFinance: React.FC<{
               <label className="field-label">Valor (R$)</label>
               <input
                 className="input mono"
+                inputMode="decimal"
                 placeholder="250,00"
                 value={txAmount}
-                onChange={(e) => setTxAmount(e.target.value)}
+                onChange={(e) => setTxAmount(mascaraDinheiro(e.target.value))}
                 required
               />
             </div>
@@ -430,8 +431,10 @@ export const AdminFinance: React.FC<{
               <label className="field-label">Valor (R$)</label>
               <input
                 className="input mono"
+                inputMode="decimal"
+                placeholder="0,00"
                 value={pixAmount}
-                onChange={(e) => setPixAmount(e.target.value)}
+                onChange={(e) => setPixAmount(mascaraDinheiro(e.target.value))}
                 required
               />
             </div>

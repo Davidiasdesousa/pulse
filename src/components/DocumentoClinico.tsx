@@ -1,7 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { Printer, X } from "lucide-react";
 import { bodyMarkSummary, type BodyMark } from "./BodyMap";
+import { formataTelefone, mascaraCpfCnpj, soDigitos, telefoneValido } from "../lib/mascaras";
 import "../styles/documento-clinico.css";
+
+/** Telefone da clínica é texto livre: só formata quando é um número só. */
+const telefoneDaClinica = (v: string) => (telefoneValido(v) ? formataTelefone(v) : v);
+/** CPF salvo pode vir cru ou digitado: formata quando tem 11 ou 14 dígitos. */
+const cpfLegivel = (v: string) => ([11, 14].includes(soDigitos(v).length) ? mascaraCpfCnpj(v) : v);
 
 export type DocKind = "receita" | "atestado" | "guia" | "relatorio";
 
@@ -108,7 +114,7 @@ export const DocumentoClinico: React.FC<{
   const cid = note.cidCode ? `${note.cidCode}${note.cidLabel ? ` · ${note.cidLabel}` : ""}` : "";
   const inicioData = new Date(`${inicio}T12:00:00`);
   const fimData = somaDias(inicioData, Math.max(1, dias) - 1);
-  const cpf = patient.cpf ? `, CPF ${patient.cpf},` : "";
+  const cpf = patient.cpf ? `, CPF ${cpfLegivel(patient.cpf)},` : "";
 
   const textoAtestado = (() => {
     if (tipo === "comparecimento")
@@ -256,7 +262,7 @@ export const DocumentoClinico: React.FC<{
                   {clinic.state ? `/${clinic.state}` : ""}
                 </span>
               )}
-              {clinic?.phone && <span>{clinic.phone}</span>}
+              {clinic?.phone && <span>{telefoneDaClinica(clinic.phone)}</span>}
               {clinic?.email && <span>{clinic.email}</span>}
             </div>
           </header>
@@ -272,7 +278,7 @@ export const DocumentoClinico: React.FC<{
               {patient.cpf && (
                 <div>
                   <dt>CPF</dt>
-                  <dd>{patient.cpf}</dd>
+                  <dd>{cpfLegivel(patient.cpf)}</dd>
                 </div>
               )}
               {idade !== null && (

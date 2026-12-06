@@ -12,6 +12,7 @@ import {
   type Limite,
   type Plano,
 } from "../../lib/api-platform";
+import { centavosDe, dinheiroDeCentavos, mascaraDinheiro } from "../../lib/mascaras";
 import { Cabecalho, Carregando, Erro, useCarregar, useSuperadmin } from "../comum";
 
 /** Planos (M7-T1): catálogo com preço, recursos e limites; o dono da plataforma cria e edita. */
@@ -104,7 +105,7 @@ const FormPlano: React.FC<{ plano?: Plano; onCancelar: () => void; onFeito: () =
   const [code, setCode] = useState(plano?.code || "");
   const [name, setName] = useState(plano?.name || "");
   const [description, setDescription] = useState(plano?.description || "");
-  const [preco, setPreco] = useState(plano ? (plano.priceCents / 100).toFixed(2).replace(".", ",") : "0,00");
+  const [preco, setPreco] = useState(dinheiroDeCentavos(plano?.priceCents ?? 0, { zeroVazio: false }));
   const [ciclo, setCiclo] = useState<"month" | "year">(plano?.billingInterval || "month");
   const [features, setFeatures] = useState<Set<Feature>>(() => new Set(plano?.features || []));
   const [limites, setLimites] = useState<Record<Limite, string>>(
@@ -118,7 +119,7 @@ const FormPlano: React.FC<{ plano?: Plano; onCancelar: () => void; onFeito: () =
   const pre = plano ? `pl-${plano.id}` : "pl-novo";
 
   function corpo() {
-    const centavos = Math.round(Number(preco.replace(/\./g, "").replace(",", ".")) * 100);
+    const centavos = centavosDe(preco);
     if (!Number.isFinite(centavos) || centavos < 0) throw new Error("Preço inválido.");
     const limits: Partial<Record<Limite, number | null>> = {};
     for (const l of LIMITES) {
@@ -198,7 +199,7 @@ const FormPlano: React.FC<{ plano?: Plano; onCancelar: () => void; onFeito: () =
       <div className="sa-form-botoes">
         <div className="sa-limite">
           <label className="field-label" htmlFor={`${pre}-preco`}>Preço (R$)</label>
-          <input id={`${pre}-preco`} className="input sa-mono" inputMode="decimal" value={preco} onChange={(e) => setPreco(e.target.value)} />
+          <input id={`${pre}-preco`} className="input sa-mono" inputMode="decimal" placeholder="0,00" value={preco} onChange={(e) => setPreco(mascaraDinheiro(e.target.value))} />
         </div>
         <div className="sa-limite">
           <label className="field-label" htmlFor={`${pre}-ciclo`}>Ciclo</label>

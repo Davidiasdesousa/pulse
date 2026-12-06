@@ -5,6 +5,11 @@
  */
 import type { ContractDetail } from "./api";
 import { escapeHtml, openHtmlPrintWindow } from "./a4-print";
+import { formataTelefone, mascaraCpfCnpj, soDigitos, telefoneValido } from "./mascaras";
+
+/** Telefone e documento salvos como texto livre: só formata quando é um número reconhecível. */
+const tel = (v: string) => (telefoneValido(v) ? formataTelefone(v) : v);
+const doc = (v: string) => ([11, 14].includes(soDigitos(v).length) ? mascaraCpfCnpj(v) : v);
 
 type ClinicInfo = { name: string; address?: string; city?: string; state?: string; phone?: string; email?: string } | null;
 
@@ -115,8 +120,8 @@ export function buildContractHtml(c: ContractDetail, clinic: ClinicInfo): string
   const emitido = new Date().toLocaleDateString("pt-BR");
 
   const contratanteTxt = isPatient
-    ? `<strong>CONTRATANTE:</strong> ${e(contratante)}${c.patient?.cpf ? `, inscrito(a) no CPF sob o nº ${e(c.patient.cpf)}` : ""}${c.patient?.phone ? `, telefone ${e(c.patient.phone)}` : ""}${c.patient?.email ? `, e-mail ${e(c.patient.email)}` : ""}.`
-    : `<strong>CONTRATANTE:</strong> ${e(contratante)} (${e(CLIENT_LABEL[c.clientType] || "")})${c.clientDoc ? `, inscrito(a) no CNPJ/CPF sob o nº ${e(c.clientDoc)}` : ""}${c.clientContact ? `, neste ato representado(a) por ${e(c.clientContact)}` : ""}${c.clientEmail ? `, e-mail ${e(c.clientEmail)}` : ""}${c.clientPhone ? `, telefone ${e(c.clientPhone)}` : ""}.`;
+    ? `<strong>CONTRATANTE:</strong> ${e(contratante)}${c.patient?.cpf ? `, inscrito(a) no CPF sob o nº ${e(doc(c.patient.cpf))}` : ""}${c.patient?.phone ? `, telefone ${e(tel(c.patient.phone))}` : ""}${c.patient?.email ? `, e-mail ${e(c.patient.email)}` : ""}.`
+    : `<strong>CONTRATANTE:</strong> ${e(contratante)} (${e(CLIENT_LABEL[c.clientType] || "")})${c.clientDoc ? `, inscrito(a) no CNPJ/CPF sob o nº ${e(doc(c.clientDoc))}` : ""}${c.clientContact ? `, neste ato representado(a) por ${e(c.clientContact)}` : ""}${c.clientEmail ? `, e-mail ${e(c.clientEmail)}` : ""}${c.clientPhone ? `, telefone ${e(tel(c.clientPhone))}` : ""}.`;
 
   const extra = c.terms.trim()
     ? `<h3>Cláusula 8ª — Disposições Adicionais</h3>${c.terms
@@ -187,7 +192,7 @@ export function buildContractHtml(c: ContractDetail, clinic: ClinicInfo): string
       <div class="a4-meta-card"><span>${isPatient ? "Valor acordado" : "Valor"}</span><strong>${e(valor)}</strong></div>
     </div>
     <div class="a4-callout">
-      <p><strong>CONTRATADA:</strong> ${e(clinicName)}${clinicAddr ? `, com sede em ${e(clinicAddr)}` : ""}${clinic?.phone ? `, telefone ${e(clinic.phone)}` : ""}${clinic?.email ? `, e-mail ${e(clinic.email)}` : ""}.</p>
+      <p><strong>CONTRATADA:</strong> ${e(clinicName)}${clinicAddr ? `, com sede em ${e(clinicAddr)}` : ""}${clinic?.phone ? `, telefone ${e(tel(clinic.phone))}` : ""}${clinic?.email ? `, e-mail ${e(clinic.email)}` : ""}.</p>
       <p>${contratanteTxt}</p>
     </div>
     <p>As partes acima qualificadas têm, entre si, justo e contratado o presente instrumento, que se regerá pelas cláusulas a seguir.</p>
