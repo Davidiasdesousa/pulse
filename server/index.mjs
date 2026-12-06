@@ -147,7 +147,7 @@ export async function createApp({
     ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
   }
   await hardenInstallation(db, { log });
-  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
+  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage }); // [trilha A] midia no storage (M4)
   const ai = createAiService(db, wa, { log, jobs });
   const team = createAtendimentoService(db, wa, { ai });
   registrarHandlers(jobs, { db, wa, ai, log, susDbPath, datasusDir }); // [trilha A]

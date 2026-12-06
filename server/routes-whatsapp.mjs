@@ -5,7 +5,8 @@ import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
-import { parseWebhookMessages } from "./whatsapp.mjs";
+import { MEDIA_FILE_RE, parseWebhookMessages } from "./whatsapp.mjs";
+import { pipeToResponse } from "./storage/index.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
@@ -690,9 +691,9 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     }
   });
 
+  // Midia da conversa (M4-T4): nome conferido, acesso a conversa conferido, depois stream do storage.
   router.get("/media/:file", async (req, res) => {
-    const full = wa.mediaFilePath(req.clinic.id, req.params.file);
-    if (!full) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
+    if (!MEDIA_FILE_RE.test(String(req.params.file || ""))) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
     if (!seesAll(req)) {
       // Arquivo de conversa de outro setor: nao existe para quem nao ve a conversa.
       const scope = conversationScope(req);
@@ -715,10 +716,19 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
       });
       if (!ok) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
     }
-    const inline = /\.(ogg|mp3|m4a|jpg|png|webp)$/.test(full);
+    let obj;
+    try {
+      obj = await wa.openMedia(req.clinic.id, req.params.file);
+    } catch {
+      return res.status(503).json({ error: "O arquivo não está disponível agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" });
+    }
+    if (!obj) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
+    const inline = /\.(ogg|mp3|m4a|jpg|png|webp)$/.test(String(req.params.file));
+    res.setHeader("Content-Type", obj.contentType);
     res.setHeader("Content-Disposition", inline ? "inline" : "attachment");
     res.setHeader("Cache-Control", "private, no-store");
-    res.sendFile(full);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return pipeToResponse(res, obj, { head: req.method === "HEAD" });
   });
 
   return router;

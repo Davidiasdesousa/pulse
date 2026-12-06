@@ -38,6 +38,7 @@ import { backfillClinicMembers, hashPassword, ordemMensagem } from "../server/db
 import { PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
 import { origemPublica } from "../server/security.mjs";
+import { storageKey } from "../server/storage/index.mjs";
 import crypto from "node:crypto";
 
 let passed = 0;
@@ -240,8 +241,10 @@ let app;
 let db;
 /** @type {import("../server/jobs/boss.mjs").Jobs} */
 let jobs;
+/** @type {import("../server/storage/common.mjs").Storage} */
+let storage;
 try {
-  ({ app, db, jobs } = await createApp({
+  ({ app, db, jobs, storage } = await createApp({
     ...(bancoPg ? { databaseUrl: bancoPg.url } : { dbPath: tmpDb }),
     silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
     // M4: arquivos no storage (local numa pasta do teste; com PULSO_STORAGE=s3 no ambiente, o MinIO).
@@ -1503,12 +1506,15 @@ try {
       assert.equal(anaTeam.seesAll, false);
       assert.ok(!anaTeam.visibleDepartmentIds.includes(fin.id));
       // Foto mandada numa conversa do Financeiro: Ana nao baixa; a dona sim.
-      const mediaDirA = path.join(tmpWaDir, "media", clinicA.id.replace(/[^\w-]/g, ""));
-      fs.mkdirSync(mediaDirA, { recursive: true });
-      fs.writeFileSync(path.join(mediaDirA, "wa_setor-teste.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      // M4-T4: a midia recebida mora no storage (clinics/<clinica>/whatsapp/).
+      await storage.put(storageKey(clinicA.id, "whatsapp", "wa_setor-teste.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]), { contentType: "image/jpeg" });
       await db.run("INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'in', '', '📷 Imagem', ?, 'received', ?)", ["wam_setor_foto", clinicA.id, c1.id, JSON.stringify({ media: { kind: "image", file: "wa_setor-teste.jpg", mimetype: "image/jpeg" } }), new Date().toISOString()]);
       assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: anaCookie } })).status, 404, "Arquivo de outro setor");
-      assert.equal((await httpJson("/api/admin/whatsapp/media/wa_setor-teste.jpg", { headers: { Cookie: ownerCookie } })).status, 200);
+      const fotoDona = await fetch(`${BASE}/api/admin/whatsapp/media/wa_setor-teste.jpg`, { headers: { Cookie: ownerCookie } });
+      assert.equal(fotoDona.status, 200);
+      assert.equal(fotoDona.headers.get("content-type"), "image/jpeg");
+      assert.equal(fotoDona.headers.get("x-content-type-options"), "nosniff");
+      assert.ok(Buffer.from(await fotoDona.arrayBuffer()).equals(Buffer.from([0xff, 0xd8, 0xff, 0xd9])));
       // Setor sem ninguem fixo: toda a recepcao ve. Conversa que esta com a Ana: ela ve em qualquer setor.
       const pos = (await httpJson("/api/admin/whatsapp/departments", { method: "POST", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [] }) })).json.departments.find((d) => d.name === "Pós-consulta");
       const c2 = await contactByPhone("5511933331111");

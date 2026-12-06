@@ -16,6 +16,7 @@ import { makeId, normalizePhoneDigits } from "./db.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
+import { createStorage, isNotFound, storageKey } from "./storage/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, "..", "data", "whatsapp");
@@ -85,6 +86,8 @@ const MEDIA_EXT = {
   "application/pdf": "pdf",
 };
 export const MEDIA_FILE_RE = /^wa_[\w-]{1,80}\.(ogg|mp3|m4a|jpg|png|webp|pdf|bin)$/;
+/** Tipo entregue pela rota de midia: pela extensao do nome (que o servidor gerou), nunca adivinhado. */
+export const MEDIA_TYPE_BY_EXT = Object.fromEntries([...Object.entries(MEDIA_EXT).map(([mime, ext]) => [ext, mime]), ["bin", "application/octet-stream"]]);
 
 // Fila anti-bloqueio do QR: uma mensagem por vez por conversa, com "digitando..." e intervalo.
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 45_000;
@@ -133,7 +136,11 @@ async function gatewayFetch(url, init) {
   return res;
 }
 
-export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console } = {}) {
+/**
+ * `storage`: midia recebida do WhatsApp (M4-T4), na chave `clinics/<clinica>/whatsapp/wa_<id>.<ext>`.
+ * `dataDir`: sessoes do Baileys (saem no M5) e leitura da midia gravada em disco antes do M4.
+ */
+export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP_DIR || DEFAULT_DATA_DIR, log = console, storage = createStorage() } = {}) {
   const sessions = new Map(); // clinicId -> estado do Baileys
   let baileysLib = null;
   const hooks = { onInbound: [], onHumanReply: [] };
@@ -643,10 +650,14 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const buffer = await downloadMediaMessage(m, "buffer", {});
     // Estourou o timeout enquanto baixava: o chamador ja seguiu sem midia, nao deixa arquivo orfao.
     if (controle.cancelado) return null;
-    const dir = mediaDir(clinicId);
-    fs.mkdirSync(dir, { recursive: true });
     const file = `wa_${String(m.key.id).replace(/[^\w-]/g, "").slice(0, 80)}.${MEDIA_EXT[mimetype] || "bin"}`;
-    fs.writeFileSync(path.join(dir, file), buffer, { mode: 0o600 });
+    const key = storageKey(clinicId, "whatsapp", file);
+    await storage.put(key, buffer, { contentType: MEDIA_EXT[mimetype] ? mimetype : "application/octet-stream" });
+    if (controle.cancelado) {
+      // O timeout venceu durante o envio ao storage: a mensagem ja entrou sem midia.
+      await storage.del(key).catch(() => {});
+      return null;
+    }
     const caption = String(part.caption || "").trim();
     if (kind === "audio") return { text: "🎤 Áudio", meta: { media: { kind, file, mimetype } } };
     if (kind === "image") return { text: caption || "📷 Imagem", meta: { media: { kind, file, mimetype, caption } } };
@@ -844,10 +855,27 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     sessions.clear();
   }
 
-  function mediaFilePath(clinicId, file) {
-    if (!MEDIA_FILE_RE.test(String(file || ""))) return null;
-    const full = path.join(mediaDir(clinicId), file);
-    return fs.existsSync(full) ? full : null;
+  /**
+   * Midia recebida (M4-T4): do storage, ou do disco se foi gravada antes do M4. null = nao existe
+   * (ou nome invalido). Quem chama confere o acesso a conversa antes.
+   * @returns {Promise<{ stream: import("node:stream").Readable, contentType: string, size: number } | null>}
+   */
+  async function openMedia(clinicId, file) {
+    const nome = String(file || "");
+    if (!MEDIA_FILE_RE.test(nome)) return null;
+    const contentType = MEDIA_TYPE_BY_EXT[nome.split(".").pop()];
+    try {
+      return { ...(await storage.getStream(storageKey(clinicId, "whatsapp", nome))), contentType };
+    } catch (err) {
+      if (!isNotFound(err)) throw err;
+    }
+    const full = path.join(mediaDir(clinicId), nome);
+    try {
+      const st = await fs.promises.stat(full);
+      return st.isFile() ? { stream: fs.createReadStream(full), contentType, size: st.size } : null;
+    } catch {
+      return null;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -911,7 +939,8 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     insertMessage,
     handleInbound,
     sendText,
-    mediaFilePath,
+    openMedia,
+    readIncomingMedia, // exposto para o teste da midia no storage (M4-T4)
     checkWebhookAuth,
     verifyMetaChallenge,
     parseWebhookMessages,
