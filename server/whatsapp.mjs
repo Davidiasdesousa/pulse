@@ -739,12 +739,41 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return { contactId: contact.id, messageId: message.id };
   }
 
-  /** Resposta que o atendente mandou direto do celular: entra na conversa (so de contato que ja existe). */
+  /** Janela em que o eco `fromMe` de um envio do Pulso ainda casa com a mensagem sem wa_id. */
+  const ECO_JANELA_MS = 10 * 60_000;
+
+  /**
+   * Resposta que o atendente mandou direto do celular: entra na conversa (so de contato que ja
+   * existe). Revisao do M5a (I-2): o eco `fromMe` de uma mensagem que o PROPRIO Pulso enviou pode
+   * chegar antes de o envio gravar o wa_id. Casa com a saida do mesmo contato e mesmo texto, sem
+   * wa_id, dos ultimos minutos (enviando, nao enviada, incerta ou enviada): grava o wa_id nela, sem
+   * duplicar e sem o gancho `onHumanReply` (que tiraria a IA da conversa).
+   */
   async function recordOutgoingFromPhone(clinicId, { phone, text, waId }) {
     const body = String(text || "").trim();
     if (!body || (await isDuplicate(clinicId, waId))) return null;
     const contact = await findContactByPhone(clinicId, phone);
     if (!contact) return null;
+    if (waId) {
+      const eco = await db.tx(async (tx) => {
+        await lockResources(tx, [
+          ["wa-contato-tel", chaveContato(clinicId, contact.phone)],
+          ["wa-msg", `${clinicId}:${waId}`],
+        ]);
+        if (await isDuplicate(clinicId, waId, tx)) return { duplicada: true };
+        const desde = new Date(Date.now() - ECO_JANELA_MS).toISOString();
+        const alvo = await tx.one(
+          `SELECT id FROM wa_messages WHERE contact_id = ? AND direction = 'out' AND wa_id IS NULL AND body = ?
+             AND status IN ('queued', 'failed', 'uncertain', 'sent') AND author <> 'Celular' AND created_at >= ?
+           ORDER BY created_at, seq LIMIT 1${forNoKeyUpdate(tx)}`,
+          [contact.id, body, desde],
+        );
+        if (!alvo) return null;
+        await tx.run("UPDATE wa_messages SET wa_id = ?, status = 'sent', error = NULL WHERE id = ?", [waId, alvo.id]);
+        return { eco: alvo.id };
+      });
+      if (eco) return null;
+    }
     await fireHook("onHumanReply", { clinicId, contactId: contact.id });
     return await insertMessage(clinicId, contact.id, {
       direction: "out",

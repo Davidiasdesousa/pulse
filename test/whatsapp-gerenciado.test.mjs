@@ -352,3 +352,37 @@ test("M5-T4: 3 tentativas; a última falha marca a mensagem como não enviada, c
   assert.deepEqual(await handler({ clinicId: CLI, messageId: msg.id }, { retryCount: 0 }), { ignorada: true });
   assert.equal(evo.ctl.falhasDeEnvio, 0);
 });
+
+// ---------------------------------------------------------------- revisão do M5a
+const ecoDe = (texto, id) => {
+  const f = fixture("messages-upsert-from-me");
+  f.data.key.id = id;
+  f.data.message.conversation = texto;
+  return f;
+};
+
+test("revisão do M5a, I-2: eco fromMe de envio do Pulso chegando antes do wa_id não duplica nem tira a IA da conversa", async () => {
+  const contato = await conversaAberta();
+  const humano = [];
+  app.wa.setHooks({ onHumanReply: (p) => humano.push(p) });
+  // Envio do Pulso ainda sem wa_id (a resposta da Evolution não voltou; ou a última tentativa falhou).
+  for (const [status, texto] of [["queued", "Eco enquanto envia"], ["failed", "Eco depois da falha"], ["uncertain", "Eco depois do timeout"]]) {
+    const m = await app.db.one(
+      "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'out', 'IA', ?, '{}', ?, ?) RETURNING id",
+      [`wam_eco_${status}_${Date.now()}`, CLI, contato, texto, status, new Date().toISOString()],
+    );
+    const waId = `3EB0ECO${status.toUpperCase()}`;
+    assert.equal((await postarFixture(ecoDe(texto, waId))).status, 200);
+    await drenar();
+    const linhas = await app.db.all("SELECT id, status, wa_id, author FROM wa_messages WHERE contact_id = ? AND body = ?", [contato, texto]);
+    assert.equal(linhas.length, 1, `${status}: sem duplicar`);
+    assert.deepEqual({ ...linhas[0] }, { id: m.id, status: "sent", wa_id: waId, author: "IA" });
+  }
+  assert.equal(humano.length, 0, "o eco não é resposta humana");
+  // O mesmo texto mandado de verdade pelo celular (sem saída pendente igual) entra e é humano.
+  assert.equal((await postarFixture(ecoDe("Eco enquanto envia", "3EB0CELULAR01"))).status, 200);
+  await drenar();
+  const celular = await app.db.one("SELECT author FROM wa_messages WHERE wa_id = '3EB0CELULAR01'");
+  assert.equal(celular.author, "Celular");
+  assert.equal(humano.length, 1);
+});
