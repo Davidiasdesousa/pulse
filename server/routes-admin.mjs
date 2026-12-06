@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { createActiveClinicMiddleware, createRequireAuth, hasClinicalAccess, listClinicsForUser } from "./auth.mjs";
+import { createActiveClinicMiddleware, createRequireAuth, hasClinicalAccess, listClinicsForSession } from "./auth.mjs";
 import { CLINICAL_PATIENT_BODY_FIELDS } from "./fila.mjs";
 import {
   makeId,
@@ -686,7 +686,7 @@ export function createAdminRouter(db) {
    */
   router.get("/context", async (req, res) => {
     const clinic = req.clinic;
-    const clinics = await listClinicsForUser(db, req.user.id);
+    const clinics = await listClinicsForSession(db, req);
 
     const professionals = (await db.all("SELECT * FROM professionals WHERE clinic_id = ? ORDER BY active DESC, created_at ASC", [clinic.id]))
       .map(formatProfessional);

@@ -1,0 +1,211 @@
+// M6-T6: TOTP (RFC 6238) e autenticacao da plataforma.
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { base32Decode, base32Encode, otpauthUri, totpGenerate, totpVerify } from "../server/platform/totp.mjs";
+import { PG_TEST_URL, criarDbDeTeste } from "./helpers/pg.mjs";
+import { subirApp } from "./helpers/plataforma.mjs";
+
+// RFC 6238, apendice B (SHA1, segredo ASCII "12345678901234567890", 8 digitos).
+const RFC = [
+  [59, "94287082"],
+  [1111111109, "07081804"],
+  [1111111111, "14050471"],
+  [1234567890, "89005924"],
+  [2000000000, "69279037"],
+  [20000000000, "65353130"],
+];
+const SEGREDO_RFC = Buffer.from("12345678901234567890", "ascii");
+
+test("totpGenerate bate com os vetores do RFC 6238 (SHA1)", () => {
+  for (const [t, esperado] of RFC) {
+    assert.equal(totpGenerate(SEGREDO_RFC, t * 1000, { digitos: 8 }), esperado, `t=${t}`);
+    // O mesmo segredo em base32 (como o app autenticador recebe).
+    assert.equal(totpGenerate(base32Encode(SEGREDO_RFC), t * 1000, { digitos: 8 }), esperado);
+  }
+});
+
+test("base32 (RFC 4648) ida e volta", () => {
+  assert.equal(base32Encode(Buffer.from("foobar")), "MZXW6YTBOI");
+  assert.equal(base32Encode(Buffer.from("f")), "MY");
+  assert.equal(base32Decode("mzxw6ytboi").toString(), "foobar");
+  assert.equal(base32Decode("MZXW 6YTB OI==").toString(), "foobar");
+  assert.equal(base32Encode(SEGREDO_RFC), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+  assert.throws(() => base32Decode("MZ1W"), /base32/);
+});
+
+test("totpVerify aceita 1 passo de folga e devolve o passo; recusa fora da janela e lixo", () => {
+  const t = 1_700_000_000_000;
+  const codigo = totpGenerate(SEGREDO_RFC, t);
+  const passo = Math.floor(t / 30000);
+  assert.equal(totpVerify(SEGREDO_RFC, codigo, 1, { t }), passo);
+  assert.equal(totpVerify(SEGREDO_RFC, codigo, 1, { t: t + 30_000 }), passo, "celular 30 s atrasado");
+  assert.equal(totpVerify(SEGREDO_RFC, codigo, 1, { t: t - 30_000 }), passo, "celular 30 s adiantado");
+  assert.equal(totpVerify(SEGREDO_RFC, codigo, 1, { t: t + 90_000 }), null);
+  assert.equal(totpVerify(SEGREDO_RFC, codigo, 0, { t: t + 30_000 }), null);
+  assert.equal(totpVerify(SEGREDO_RFC, "abc123", 1, { t }), null);
+  assert.equal(totpVerify(SEGREDO_RFC, "", 1, { t }), null);
+  assert.equal(totpVerify("!!", codigo, 1, { t }), null);
+});
+
+test("otpauthUri leva emissor, conta e segredo", () => {
+  const uri = otpauthUri({ secret: "ABC234", conta: "davi@pulso.app" });
+  assert.match(uri, /^otpauth:\/\/totp\/Pulso:davi%40pulso\.app\?/);
+  assert.match(uri, /secret=ABC234/);
+  assert.match(uri, /issuer=Pulso/);
+});
+
+let A;
+before(async () => {
+  A = await subirApp("plat-auth");
+});
+after(async () => {
+  await A?.fechar();
+});
+
+test("rota de plataforma: sem login 401, membro de clinica 403, admin sem 2FA 401", async () => {
+  assert.equal((await A.http("GET", "/api/platform/me")).status, 401);
+
+  const membro = await A.criarUsuario("membro@clinica.com");
+  await A.criarClinicaComDono("cli_membro", membro);
+  const cMembro = await A.login("membro@clinica.com");
+  const r403 = await A.http("GET", "/api/platform/me", { cookie: cMembro });
+  assert.equal(r403.status, 403);
+  assert.equal(r403.json.code, "PLATFORM_FORBIDDEN");
+  assert.equal((await A.http("GET", "/api/platform/auth/status", { cookie: cMembro })).status, 403);
+
+  const adminId = await A.criarUsuario("sem2fa@pulso.app");
+  await A.db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, 'owner', ?)", [adminId, new Date().toISOString()]);
+  const cAdmin = await A.login("sem2fa@pulso.app");
+  const r401 = await A.http("GET", "/api/platform/me", { cookie: cAdmin });
+  assert.equal(r401.status, 401);
+  assert.equal(r401.json.code, "MFA_REQUIRED");
+  assert.equal(r401.json.totpEnabled, false);
+  const st = await A.http("GET", "/api/platform/auth/status", { cookie: cAdmin });
+  assert.equal(st.status, 200);
+  assert.deepEqual([st.json.totpEnabled, st.json.mfaValid, st.json.role], [false, false, "owner"]);
+});
+
+test("primeiro acesso: cadastra o TOTP cifrado, confirma e a sessao ganha platform_mfa_at", async () => {
+  const userId = await A.criarUsuario("novo@pulso.app");
+  await A.db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, 'support', ?)", [userId, new Date().toISOString()]);
+  const cookie = await A.login("novo@pulso.app");
+
+  const setup = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} });
+  assert.equal(setup.status, 200);
+  assert.match(setup.json.secret, /^[A-Z2-7]{32}$/);
+  assert.match(setup.json.uri, /^otpauth:\/\/totp\//);
+  assert.match(setup.json.qrDataUrl, /^data:image\/png;base64,/);
+  const linha = await A.db.one("SELECT * FROM platform_admins WHERE user_id = ?", [userId]);
+  assert.match(linha.totp_secret_enc, /^enc1:/, "segredo cifrado no cofre");
+  assert.ok(!linha.totp_secret_enc.includes(setup.json.secret));
+  assert.equal(linha.totp_enabled_at, null);
+
+  const errado = await A.http("POST", "/api/platform/auth/totp/confirm", { cookie, body: { code: "000000" } });
+  assert.equal(errado.status, 400);
+  const ok = await A.http("POST", "/api/platform/auth/totp/confirm", { cookie, body: { code: totpGenerate(setup.json.secret) } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const ses = await A.db.one("SELECT platform_mfa_at FROM sessions WHERE user_id = ? AND platform_mfa_at IS NOT NULL", [userId]);
+  assert.ok(ses?.platform_mfa_at);
+
+  const me = await A.http("GET", "/api/platform/me", { cookie });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.role, "support");
+  // Depois de ativo, nao da para trocar o segredo pela web (so pela CLI).
+  assert.equal((await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} })).status, 409);
+
+  const acoes = (await A.db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at", [userId])).map((r) => r.action);
+  assert.deepEqual(acoes, ["mfa.setup", "mfa.enroll_failed", "mfa.enroll"]);
+});
+
+test("login novo pede o codigo de novo; codigo reusado e recusado; 2FA vence em 12 h", async () => {
+  const { userId, secret } = await A.superadmin("dono@pulso.app", "owner");
+  const cookie = await A.login("dono@pulso.app");
+  assert.equal((await A.http("GET", "/api/platform/me", { cookie })).status, 401, "sessao nova sem 2FA");
+
+  // O codigo do cadastro (mesmo passo) nao vale de novo.
+  const reuso = await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: totpGenerate(secret) } });
+  assert.equal(reuso.status, 400);
+  const proximo = totpGenerate(secret, Date.now() + 30_000);
+  const ok = await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: proximo } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal((await A.http("GET", "/api/platform/me", { cookie })).status, 200);
+
+  const treze = new Date(Date.now() - 13 * 3_600_000).toISOString();
+  await A.db.run("UPDATE sessions SET platform_mfa_at = ? WHERE user_id = ? AND platform_mfa_at IS NOT NULL", [treze, userId]);
+  const vencido = await A.http("GET", "/api/platform/me", { cookie });
+  assert.equal(vencido.status, 401);
+  assert.equal(vencido.json.code, "MFA_REQUIRED");
+});
+
+test("codigo errado em sequencia: 429 depois de 6 tentativas", async () => {
+  await A.superadmin("chute@pulso.app", "support");
+  const cookie = await A.login("chute@pulso.app");
+  const status = [];
+  for (let i = 0; i < 8; i += 1) {
+    status.push((await A.http("POST", "/api/platform/auth/mfa", { cookie, body: { code: "123456" } })).status);
+  }
+  assert.deepEqual(status, [400, 400, 400, 400, 400, 400, 429, 429]);
+});
+
+test("CSRF: POST de outra origem e bloqueado em /api/platform", async () => {
+  const r = await A.http("POST", "/api/platform/auth/mfa", { body: { code: "123456" }, headers: { Origin: "https://malicioso.example" } });
+  assert.equal(r.status, 403);
+  assert.equal(r.json.code, "CSRF_BLOCKED");
+});
+
+test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove", async () => {
+  const run = promisify(execFile);
+  const script = path.resolve("scripts/superadmin.mjs");
+  let env;
+  let abrir;
+  let limpar = async () => {};
+  if (PG_TEST_URL) {
+    const t = await criarDbDeTeste({ max: 2 });
+    env = { ...process.env, DATABASE_URL: t.url };
+    abrir = async () => t.db;
+    limpar = t.drop;
+  } else {
+    const arquivo = path.join(A.tmpDir, "cli.sqlite");
+    env = { ...process.env, DATABASE_URL: "", PULSO_DB_PATH: arquivo };
+    abrir = async () => {
+      const { openDatabase } = await import("../server/db.mjs");
+      const { wrapSqlite } = await import("../server/data/db.mjs");
+      return wrapSqlite(openDatabase(arquivo));
+    };
+  }
+  try {
+    await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "owner", "--senha", "senha-bem-forte-123"], { env });
+    let db = await abrir();
+    const u = await db.one("SELECT id FROM users WHERE email = 'cli@pulso.app'");
+    assert.equal((await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [u.id])).role, "owner");
+    if (!PG_TEST_URL) await db.close();
+
+    await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "support"], { env });
+    db = await abrir();
+    assert.equal((await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [u.id])).role, "support");
+    await db.run("UPDATE platform_admins SET totp_secret_enc = 'enc1:x', totp_enabled_at = 'x' WHERE user_id = ?", [u.id]);
+    if (!PG_TEST_URL) await db.close();
+
+    await run(process.execPath, [script, "--email", "cli@pulso.app", "--reset-totp"], { env });
+    db = await abrir();
+    const pa = await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [u.id]);
+    assert.deepEqual([pa.totp_secret_enc, pa.totp_enabled_at], [null, null]);
+    if (!PG_TEST_URL) await db.close();
+
+    await run(process.execPath, [script, "--email", "cli@pulso.app", "--remover"], { env });
+    db = await abrir();
+    assert.equal(await db.one("SELECT 1 AS x FROM platform_admins WHERE user_id = ?", [u.id]), undefined);
+    const acoes = (await db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at", [u.id])).map((r) => r.action);
+    assert.deepEqual(acoes, ["admin.create", "admin.role", "admin.reset_totp", "admin.remove"]);
+    if (!PG_TEST_URL) await db.close();
+
+    await assert.rejects(run(process.execPath, [script, "--email", "naoexiste@pulso.app"], { env }));
+  } finally {
+    await limpar();
+    if (!PG_TEST_URL) fs.rmSync(path.join(A.tmpDir, "cli.sqlite"), { force: true });
+  }
+});

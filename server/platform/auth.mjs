@@ -1,0 +1,209 @@
+// Autenticacao da plataforma (M6-T6, D12): superadmin = usuario em platform_admins, com TOTP
+// obrigatorio. Login normal (/api/auth/login) + codigo TOTP; a sessao ganha platform_mfa_at,
+// que vale 12 h. O segredo TOTP fica cifrado no cofre (server/secrets.mjs).
+import express from "express";
+import QRCode from "qrcode";
+import { createRateLimiter, getSessionUser } from "../auth.mjs";
+import { decryptSecret, encryptSecret } from "../secrets.mjs";
+import { getClientIp } from "../security.mjs";
+import { auditarPlataforma } from "./audit.mjs";
+import { novoSegredoTotp, otpauthUri, totpVerify } from "./totp.mjs";
+
+export const PLATFORM_MFA_HORAS = 12;
+export const PLATFORM_ROLES = ["owner", "support"];
+
+/** @param {import("../data/db.mjs").Db} db */
+export async function getPlatformAdmin(db, userId) {
+  if (!userId) return null;
+  return (await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [userId])) || null;
+}
+
+/** O 2FA desta sessao ainda vale? */
+export function mfaValido(platformMfaAt, agora = Date.now()) {
+  const t = platformMfaAt ? new Date(platformMfaAt).getTime() : NaN;
+  return Number.isFinite(t) && agora - t < PLATFORM_MFA_HORAS * 3_600_000 && t <= agora + 60_000;
+}
+
+function mfaExpiraEm(platformMfaAt) {
+  return platformMfaAt ? new Date(new Date(platformMfaAt).getTime() + PLATFORM_MFA_HORAS * 3_600_000).toISOString() : null;
+}
+
+/**
+ * Le sessao + admin sem exigir MFA. Devolve `{session, admin}` ou `{erro: [status, corpo]}`.
+ * Sessao de suporte (impersonacao) nunca conta: a rota de plataforma le so a sessao normal.
+ */
+async function lerAdmin(db, req) {
+  const session = await getSessionUser(db, req, { suporte: false });
+  if (!session) return { erro: [401, { error: "Faça login para continuar.", code: "UNAUTHORIZED" }] };
+  const admin = await getPlatformAdmin(db, session.user.id);
+  if (!admin) return { erro: [403, { error: "Área restrita à equipe da plataforma.", code: "PLATFORM_FORBIDDEN" }] };
+  return { session, admin };
+}
+
+/**
+ * Middleware das rotas /api/platform: sessao (401), admin da plataforma (403), 2FA valido
+ * nesta sessao (401 MFA_REQUIRED) e, se pedido, o papel (`owner` > `support`, 403).
+ * @param {import("../data/db.mjs").Db} db
+ * @param {'owner'|'support'} [role]
+ */
+export function requirePlatformAdmin(db, role) {
+  return async function platformAdmin(req, res, next) {
+    const r = await lerAdmin(db, req);
+    if (r.erro) return res.status(r.erro[0]).json(r.erro[1]);
+    if (!r.admin.totp_enabled_at || !mfaValido(r.session.platformMfaAt)) {
+      return res.status(401).json({
+        error: "Confirme o código do autenticador para continuar.",
+        code: "MFA_REQUIRED",
+        totpEnabled: Boolean(r.admin.totp_enabled_at),
+      });
+    }
+    if (role === "owner" && r.admin.role !== "owner") {
+      return res.status(403).json({ error: "Só o dono da plataforma faz isso.", code: "PLATFORM_ROLE_FORBIDDEN" });
+    }
+    req.user = r.session.user;
+    req.sessionId = r.session.sessionId;
+    req.platformAdmin = { userId: r.admin.user_id, role: r.admin.role };
+    return next();
+  };
+}
+
+/**
+ * /api/platform/auth: estado, cadastro do TOTP no primeiro acesso e confirmacao do codigo.
+ * Exige sessao de admin, nao o 2FA (e aqui que ele e feito).
+ * @param {import("../data/db.mjs").Db} db
+ */
+export function createPlatformAuthRouter(
+  db,
+  { mfaLimiter = createRateLimiter({ maxAttempts: 6 }), ipLimiter = createRateLimiter({ maxAttempts: 30 }) } = {},
+) {
+  const router = express.Router();
+
+  async function comAdmin(req, res) {
+    const r = await lerAdmin(db, req);
+    if (r.erro) {
+      res.status(r.erro[0]).json(r.erro[1]);
+      return null;
+    }
+    return r;
+  }
+
+  async function marcarMfa(sessionId) {
+    const agora = new Date().toISOString();
+    await db.run("UPDATE sessions SET platform_mfa_at = ? WHERE id = ?", [agora, sessionId]);
+    return agora;
+  }
+
+  /** Confere o codigo e grava o passo aceito so se for maior que o ultimo (um codigo vale uma vez). */
+  async function aceitarCodigo(admin, segredo, codigo) {
+    const passo = totpVerify(segredo, codigo, 1);
+    if (passo === null) return false;
+    const r = await db.run(
+      "UPDATE platform_admins SET totp_last_step = ? WHERE user_id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+      [passo, admin.user_id, passo],
+    );
+    return r.changes === 1;
+  }
+
+  /**
+   * Reserva a tentativa (take sincrono: numa rajada paralela so `maxAttempts` passam). Erro
+   * conta; acerto zera as chaves. Devolve as chaves ou null (ja respondeu 429).
+   */
+  function limite(req, res, userId) {
+    // 6 erros por admin e 30 por IP a cada 15 min.
+    const pares = [
+      [mfaLimiter, `mfa-user:${userId}`],
+      [ipLimiter, `mfa-ip:${getClientIp(req)}`],
+    ];
+    const tomadas = [];
+    for (const [lim, k] of pares) {
+      const g = lim.take(k);
+      if (!g.allowed) {
+        for (const t of tomadas) t.lim.release(t.k, t.token);
+        res.set("Retry-After", String(g.retryAfterSec));
+        res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos.", code: "RATE_LIMITED", retryAfterSec: g.retryAfterSec });
+        return null;
+      }
+      tomadas.push({ lim, k, token: g.token });
+    }
+    return {
+      // Acerto nao conta: zera o admin e devolve a tentativa do IP.
+      acertou() {
+        mfaLimiter.reset(tomadas[0].k);
+        ipLimiter.release(tomadas[1].k, tomadas[1].token);
+      },
+    };
+  }
+
+  router.get("/status", async (req, res) => {
+    const r = await comAdmin(req, res);
+    if (!r) return;
+    const valido = Boolean(r.admin.totp_enabled_at) && mfaValido(r.session.platformMfaAt);
+    return res.json({
+      user: r.session.user,
+      role: r.admin.role,
+      totpEnabled: Boolean(r.admin.totp_enabled_at),
+      mfaValid: valido,
+      mfaExpiresAt: valido ? mfaExpiraEm(r.session.platformMfaAt) : null,
+    });
+  });
+
+  // Primeiro acesso: gera (ou troca) o segredo pendente. Depois de ativado, so a CLI reinicia.
+  router.post("/totp/setup", async (req, res) => {
+    const r = await comAdmin(req, res);
+    if (!r) return;
+    if (r.admin.totp_enabled_at) {
+      return res.status(409).json({ error: "O autenticador já está ativo nesta conta.", code: "TOTP_ALREADY_ENABLED" });
+    }
+    const secret = novoSegredoTotp();
+    await db.run("UPDATE platform_admins SET totp_secret_enc = ?, totp_last_step = NULL WHERE user_id = ? AND totp_enabled_at IS NULL", [
+      encryptSecret(secret),
+      r.admin.user_id,
+    ]);
+    const uri = otpauthUri({ secret, conta: r.session.user.email, emissor: "Pulso" });
+    const qrDataUrl = await QRCode.toDataURL(uri, { margin: 1, width: 220 }).catch(() => "");
+    await auditarPlataforma(db, req, { action: "mfa.setup", targetType: "admin", targetId: r.admin.user_id });
+    return res.json({ secret, uri, qrDataUrl });
+  });
+
+  router.post("/totp/confirm", async (req, res) => {
+    const r = await comAdmin(req, res);
+    if (!r) return;
+    if (r.admin.totp_enabled_at) {
+      return res.status(409).json({ error: "O autenticador já está ativo nesta conta.", code: "TOTP_ALREADY_ENABLED" });
+    }
+    const chaves = limite(req, res, r.admin.user_id);
+    if (!chaves) return;
+    const segredo = decryptSecret(r.admin.totp_secret_enc);
+    if (!segredo) return res.status(409).json({ error: "Gere o código do autenticador primeiro.", code: "TOTP_NOT_STARTED" });
+    if (!(await aceitarCodigo(r.admin, segredo, req.body?.code))) {
+      await auditarPlataforma(db, req, { action: "mfa.enroll_failed", targetType: "admin", targetId: r.admin.user_id });
+      return res.status(400).json({ error: "Código incorreto. Confira o relógio do celular e tente de novo.", code: "MFA_INVALID" });
+    }
+    chaves.acertou();
+    await db.run("UPDATE platform_admins SET totp_enabled_at = ? WHERE user_id = ?", [new Date().toISOString(), r.admin.user_id]);
+    const em = await marcarMfa(r.session.sessionId);
+    await auditarPlataforma(db, req, { action: "mfa.enroll", targetType: "admin", targetId: r.admin.user_id });
+    return res.json({ ok: true, mfaValid: true, mfaExpiresAt: mfaExpiraEm(em) });
+  });
+
+  router.post("/mfa", async (req, res) => {
+    const r = await comAdmin(req, res);
+    if (!r) return;
+    if (!r.admin.totp_enabled_at) {
+      return res.status(409).json({ error: "Ative o autenticador primeiro.", code: "TOTP_NOT_ENABLED" });
+    }
+    const chaves = limite(req, res, r.admin.user_id);
+    if (!chaves) return;
+    const segredo = decryptSecret(r.admin.totp_secret_enc);
+    if (!segredo || !(await aceitarCodigo(r.admin, segredo, req.body?.code))) {
+      await auditarPlataforma(db, req, { action: "mfa.failed", targetType: "admin", targetId: r.admin.user_id });
+      return res.status(400).json({ error: "Código incorreto ou já usado.", code: "MFA_INVALID" });
+    }
+    chaves.acertou();
+    const em = await marcarMfa(r.session.sessionId);
+    await auditarPlataforma(db, req, { action: "mfa.ok", targetType: "admin", targetId: r.admin.user_id });
+    return res.json({ ok: true, mfaValid: true, mfaExpiresAt: mfaExpiraEm(em) });
+  });
+
+  return router;
+}

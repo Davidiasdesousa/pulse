@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { ensureDemoDay } from "./demo-day.mjs";
 import express from "express";
 import { isSaasMode, metaConta } from "./contas.mjs";
+import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao } from "./platform/impersonacao.mjs";
 import {
   getDummyPasswordHash,
   hashPassword,
@@ -30,6 +31,8 @@ import {
 export { getClientIp } from "./security.mjs";
 
 export const SESSION_COOKIE_NAME = "pulso_session";
+/** Sessao de impersonacao de suporte (M6-T9): cookie proprio, a sessao do superadmin fica intacta. */
+export const SUPORTE_COOKIE_NAME = SUPORTE_COOKIE;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 min
 const RATE_LIMIT_MAX_ATTEMPTS = 12;
 const LOGIN_MAX_FAILS_PER_ACCOUNT = 8; // por conta, de qualquer IP
@@ -175,21 +178,39 @@ export async function listClinicsForUser(db, userId) {
       JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
       ORDER BY c.is_demo DESC, c.created_at ASC
     `, [userId]);
-  return rows.map((c) => ({
-      id: c.id,
-      slug: c.slug,
-      name: c.name,
-      specialty: c.specialty,
-      logoUrl: c.logo_url || "",
-      palette: c.palette,
-      primaryColor: c.primary_color,
-      city: c.city,
-      state: c.state,
-      isDemo: Boolean(c.is_demo),
-      role: c.member_role,
-      accesses: [...parseAccesses(c.member_accesses, c.member_role, c.member_professional_id)],
-      professionalId: c.member_professional_id || null,
-    }));
+  return rows.map((c) => clinicBrief(c, c.member_role, [...parseAccesses(c.member_accesses, c.member_role, c.member_professional_id)], c.member_professional_id));
+}
+
+function clinicBrief(c, role, accesses, professionalId) {
+  return {
+    id: c.id,
+    slug: c.slug,
+    name: c.name,
+    specialty: c.specialty,
+    logoUrl: c.logo_url || "",
+    palette: c.palette,
+    primaryColor: c.primary_color,
+    city: c.city,
+    state: c.state,
+    isDemo: Boolean(c.is_demo),
+    role,
+    accesses,
+    professionalId: professionalId || null,
+  };
+}
+
+/**
+ * Clinicas da sessao: as do usuario ou, na impersonacao de suporte (M6-T9), so a clinica
+ * acessada, com acesso de recepcao.
+ * @param {{user: {id: string}, impersonation?: {clinicId: string}|null}} sessao
+ */
+export async function listClinicsForSession(db, sessao) {
+  if (!sessao?.impersonation) return listClinicsForUser(db, sessao?.user?.id);
+  const c = await db.one(
+    "SELECT id, slug, name, specialty, logo_url, palette, primary_color, city, state, is_demo FROM clinics WHERE id = ?",
+    [sessao.impersonation.clinicId],
+  );
+  return c ? [clinicBrief(c, "atendente", ["recepcao"], null)] : [];
 }
 
 function pickDefaultClinicId(db, user, clinics) {
@@ -376,6 +397,17 @@ async function applyVerComo(db, req) {
 export function createActiveClinicMiddleware(db) {
   return async function activeClinic(req, res, next) {
     if (req.clinic) return roleGuard(db, req, res, next);
+    if (req.impersonation) {
+      // Suporte (M6-T9): so a clinica da impersonacao, com acesso de recepcao. O redator
+      // clinico tira prontuario, notas e exames das respostas.
+      const clinic = await db.one("SELECT * FROM clinics WHERE id = ?", [req.impersonation.clinicId]);
+      if (!clinic) return res.status(404).json({ error: "Clínica não encontrada.", code: "CLINIC_NOT_FOUND" });
+      req.clinic = clinic;
+      req.clinicRole = "atendente";
+      req.clinicAccesses = new Set(["recepcao"]);
+      req.professionalId = null;
+      return roleGuard(db, req, res, next);
+    }
     const result = await resolveClinicForUser(db, req);
     if (result.clinic) {
       req.clinic = result.clinic;
@@ -440,8 +472,14 @@ export async function createSession(db, userId, req) {
   return { rawToken, expiresAt };
 }
 
-export async function getSessionUser(db, req) {
+/**
+ * Sessao da requisicao. Com o cookie de suporte (M6-T9) e `suporte` ligado, devolve a sessao
+ * de impersonacao (ou null se ela acabou), sem cair na sessao normal do superadmin.
+ * `suporte: false` (rotas /api/platform) le so a sessao normal.
+ */
+export async function getSessionUser(db, req, { suporte = true } = {}) {
   const cookies = parseCookies(req);
+  if (suporte && cookies[SUPORTE_COOKIE_NAME]) return getSuporteSession(db, cookies[SUPORTE_COOKIE_NAME]);
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) return null;
 
@@ -452,10 +490,11 @@ export async function getSessionUser(db, req) {
         s.expires_at,
         s.last_seen_at,
         s.created_at AS session_created_at,
+        s.platform_mfa_at,
         u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ?
+      WHERE s.token_hash = ? AND s.impersonation_id IS NULL
       LIMIT 1
     `, [tokenHash]);
 
@@ -475,6 +514,33 @@ export async function getSessionUser(db, req) {
   return {
     sessionId: row.session_id,
     user: sanitizeUser(row),
+    platformMfaAt: row.platform_mfa_at || null,
+  };
+}
+
+/** Sessao de impersonacao: vale enquanto a impersonacao nao acabou nem expirou e o admin existe. */
+async function getSuporteSession(db, rawToken) {
+  const row = await db.one(`
+      SELECT s.id AS session_id, s.impersonation_id, i.clinic_id AS imp_clinic_id, i.expires_at AS imp_expires_at,
+             i.ended_at AS imp_ended_at,
+             u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at
+        FROM sessions s
+        JOIN impersonations i ON i.id = s.impersonation_id
+        JOIN platform_admins pa ON pa.user_id = s.user_id
+        JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.impersonation_id IS NOT NULL
+       LIMIT 1
+    `, [hashSecret(rawToken)]);
+  if (!row || !row.active) return null;
+  if (row.imp_ended_at || new Date(row.imp_expires_at).getTime() <= Date.now()) {
+    await db.run("DELETE FROM sessions WHERE id = ?", [row.session_id]);
+    return null;
+  }
+  return {
+    sessionId: row.session_id,
+    user: { ...sanitizeUser(row), defaultClinicId: row.imp_clinic_id },
+    platformMfaAt: null,
+    impersonation: { id: row.impersonation_id, clinicId: row.imp_clinic_id, expiresAt: row.imp_expires_at },
   };
 }
 
@@ -527,6 +593,7 @@ export function createRequireAuth(db) {
     if (session) {
       req.user = session.user;
       req.sessionId = session.sessionId;
+      req.impersonation = session.impersonation || null;
       return next();
     }
     return res.status(401).json({
@@ -657,6 +724,8 @@ function tooMany(res, retryAfterSec, message) {
   });
 }
 
+const SUPORTE_NEGADO = { error: "Acesso de suporte: encerre o acesso para mexer na sua conta.", code: "SUPPORT_SESSION" };
+
 export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {}) {
   const router = express.Router();
   const accountLimiter = createRateLimiter({ maxAttempts: LOGIN_MAX_FAILS_PER_ACCOUNT });
@@ -704,12 +773,15 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!session) {
       return res.json({ authenticated: false, user: null, ...meta });
     }
-    const clinics = await listClinicsForUser(db, session.user.id);
+    const clinics = await listClinicsForSession(db, session);
     return res.json({
       authenticated: true,
       user: session.user,
       clinics,
       activeClinicId: pickDefaultClinicId(db, session.user, clinics),
+      ...(session.impersonation
+        ? { impersonation: { ...session.impersonation, clinicName: clinics[0]?.name || "" } }
+        : {}),
       ...meta,
     });
   });
@@ -914,6 +986,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     if (!session) {
       return res.status(401).json({ error: "Faca login para continuar.", code: "UNAUTHORIZED" });
     }
+    if (session.impersonation) return res.status(403).json(SUPORTE_NEGADO);
     const current = String(req.body?.currentPassword || "").slice(0, 256);
     const next = String(req.body?.newPassword || "");
     const accountKey = `login-acct:${String(session.user.email).toLowerCase()}`;
@@ -951,16 +1024,22 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const cookies = parseCookies(req);
     const rawToken = cookies[SESSION_COOKIE_NAME];
     if (rawToken) {
-      const session = await getSessionUser(db, req);
+      const session = await getSessionUser(db, req, { suporte: false });
       await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashSecret(rawToken)]);
       if (session) await audit(db, req, "auth.logout", { userId: session.user.id, status: 200 });
     }
     clearSessionCookie(req, res);
+    // Sair durante o acesso de suporte (M6-T9) encerra a impersonacao tambem.
+    if (cookies[SUPORTE_COOKIE_NAME]) {
+      await encerrarImpersonacao(db, req, cookies[SUPORTE_COOKIE_NAME]);
+      clearSuporteCookie(req, res);
+    }
     return res.json({ ok: true, authenticated: false });
   });
 
   router.post("/logout-all", async (req, res) => {
     const session = await getSessionUser(db, req);
+    if (session?.impersonation) return res.status(403).json(SUPORTE_NEGADO);
     if (session) {
       const removed = await db.run("DELETE FROM sessions WHERE user_id = ?", [session.user.id]);
       await audit(db, req, "auth.logout_all", {

@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+/**
+ * Superadmin da plataforma (M6-T6). O primeiro superadmin so nasce por aqui (o /setup fica
+ * desligado no SaaS).
+ *
+ *   node scripts/superadmin.mjs --email voce@pulso.app --role owner [--nome "Davi"] [--senha 'SenhaForte!2026']
+ *   node scripts/superadmin.mjs --email voce@pulso.app --reset-totp   (celular perdido: novo cadastro do TOTP)
+ *   node scripts/superadmin.mjs --email voce@pulso.app --remover
+ *
+ * O usuario precisa existir (cadastro ou scripts/usuario.mjs) ou ser criado com --senha.
+ * No primeiro acesso a /superadmin ele cadastra o TOTP no app autenticador.
+ * Banco: DATABASE_URL (Postgres) ou PULSO_DB_PATH/arquivo padrao (SQLite).
+ */
+import { getDb, hashPassword, makeId } from "../server/db.mjs";
+import { PLATFORM_ROLES } from "../server/platform/auth.mjs";
+
+function arg(name) {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > -1 ? process.argv[i + 1] : undefined;
+}
+const tem = (name) => process.argv.includes(`--${name}`);
+
+const USO = "Uso: node scripts/superadmin.mjs --email <login> [--role owner|support] [--nome <nome>] [--senha <senha>] [--reset-totp] [--remover]";
+if (tem("help") || process.argv.includes("-h")) {
+  console.log(USO);
+  process.exit(0);
+}
+const email = String(arg("email") || "").trim().toLowerCase();
+const role = String(arg("role") || "support");
+if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  console.error(USO);
+  process.exit(1);
+}
+if (!PLATFORM_ROLES.includes(role)) {
+  console.error(`--role precisa ser ${PLATFORM_ROLES.join(" ou ")}.`);
+  process.exit(1);
+}
+
+const db = process.env.DATABASE_URL
+  ? (await import("../server/data/pg.mjs")).createPgDb(process.env.DATABASE_URL, { max: 2 })
+  : getDb(); // M2-T7: remover ramo sqlite
+
+async function auditar(action, userId, meta = {}) {
+  await db.run(
+    `INSERT INTO platform_audit (id, admin_user_id, action, target_type, target_id, reason, meta_json, ip, created_at)
+     VALUES (?, NULL, ?, 'admin', ?, 'cli', ?, 'cli', ?)`,
+    [makeId("pau"), action, userId, JSON.stringify(meta), new Date().toISOString()],
+  );
+}
+
+try {
+  const agora = new Date().toISOString();
+  let user = await db.one("SELECT id, name FROM users WHERE lower(email) = ?", [email]);
+
+  if (tem("remover")) {
+    if (!user) throw new Error("Usuario nao encontrado.");
+    await db.run("DELETE FROM platform_admins WHERE user_id = ?", [user.id]);
+    await db.run("UPDATE sessions SET platform_mfa_at = NULL WHERE user_id = ?", [user.id]);
+    await db.run("DELETE FROM sessions WHERE user_id = ? AND impersonation_id IS NOT NULL", [user.id]);
+    await auditar("admin.remove", user.id);
+    console.log(`${email} nao e mais superadmin.`);
+  } else if (tem("reset-totp")) {
+    if (!user) throw new Error("Usuario nao encontrado.");
+    const r = await db.run(
+      "UPDATE platform_admins SET totp_secret_enc = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE user_id = ?",
+      [user.id],
+    );
+    if (!r.changes) throw new Error(`${email} nao e superadmin.`);
+    await db.run("UPDATE sessions SET platform_mfa_at = NULL WHERE user_id = ?", [user.id]);
+    await auditar("admin.reset_totp", user.id);
+    console.log(`TOTP de ${email} reiniciado: no proximo acesso a /superadmin ele cadastra de novo.`);
+  } else {
+    if (!user) {
+      const senha = String(arg("senha") || "");
+      if (senha.length < 10) throw new Error("Usuario nao existe: informe --senha (10+ caracteres) para criar.");
+      const id = makeId("usr");
+      await db.run(
+        `INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at, email_verified_at)
+         VALUES (?, ?, ?, ?, 'owner', NULL, 1, ?, ?)`,
+        [id, String(arg("nome") || email).slice(0, 120), email, hashPassword(senha), agora, agora],
+      );
+      user = { id, name: email };
+      console.log(`Usuario ${email} criado.`);
+    }
+    const existe = await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [user.id]);
+    if (existe) {
+      await db.run("UPDATE platform_admins SET role = ? WHERE user_id = ?", [role, user.id]);
+    } else {
+      await db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, ?, ?)", [user.id, role, agora]);
+    }
+    await auditar(existe ? "admin.role" : "admin.create", user.id, { role });
+    console.log(`${email} e superadmin (${role}). Entre em /superadmin para cadastrar o TOTP.`);
+  }
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e);
+  process.exitCode = 1;
+} finally {
+  await db.close?.();
+}

@@ -88,6 +88,10 @@ export function ensureContasSchemaSqlite(raw) {
     raw.exec("ALTER TABLE clinics ADD COLUMN account_id TEXT DEFAULT NULL REFERENCES accounts(id)");
   }
   raw.exec("CREATE INDEX IF NOT EXISTS idx_clinics_account ON clinics(account_id)");
+  // 20261206T2002_plataforma_sessao (M6-T6/T9)
+  if (!colunas("sessions").includes("platform_mfa_at")) raw.exec("ALTER TABLE sessions ADD COLUMN platform_mfa_at TEXT DEFAULT NULL");
+  if (!colunas("sessions").includes("impersonation_id")) raw.exec("ALTER TABLE sessions ADD COLUMN impersonation_id TEXT DEFAULT NULL");
+  if (!colunas("platform_admins").includes("totp_last_step")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_last_step INTEGER DEFAULT NULL");
   backfillContasSqlite(raw);
 }
 

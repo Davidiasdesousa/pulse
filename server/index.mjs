@@ -22,6 +22,7 @@ import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
 import { createContaAuthRouter } from "./auth-conta.mjs"; // [trilha B]
 import { createMailer } from "./email/index.mjs"; // [trilha B]
+import { createPlatformRouter } from "./platform/routes.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import { ensureProblemSchema } from "./problemas.mjs";
 import {
@@ -163,6 +164,9 @@ export async function createApp({
   // [trilha B] contas, e-mail e cadastro (M6). Antes do router de auth: desliga o /setup no SaaS.
   const mailer = createMailer(db, { log });
   app.use("/api/auth", createContaAuthRouter(db, { mailer, log }));
+  // Superadmin (M6-T6..T9): login normal + TOTP; CSRF como no resto da API com cookie.
+  app.use("/api/platform", csrfGuard);
+  app.use("/api/platform", createPlatformRouter(db, { log }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas
