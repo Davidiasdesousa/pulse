@@ -3,8 +3,9 @@
 // regra do WhatsApp) confere aqui. Fail-closed como as rotas: erro ao ler os direitos = nao roda.
 //
 // Decisao (BACKLOG): em somente leitura nada automatico sai para o paciente (nem a IA nem as
-// regras); o envio humano ja e barrado pela rota (423). Mensagem que ja estava na fila `wa.send`
-// antes do somente leitura sai (foi aceita quando a conta podia gravar).
+// regras); o envio humano ja e barrado pela rota (423). M10y: o `wa.send` (recurso `whatsapp`) e o
+// `webhook.deliver` (recurso `api`) tambem conferem; mensagem que estava na fila quando a conta
+// ficou somente leitura vira "nao enviada" com o motivo, e o webhook nao entrega (motivo no log).
 import { getEntitlements } from "./entitlements.mjs";
 
 /**

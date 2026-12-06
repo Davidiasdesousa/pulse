@@ -99,3 +99,39 @@ test("com a fila vinculada ao db, o smtp sai pelo job email.send e a falha tempo
     await jobs.stop();
   }
 });
+
+test("e-mail pending órfão (processo caiu entre o INSERT e o enqueue): o housekeeping reenfileira e sai uma vez", async () => {
+  const { createHousekeepingHandler } = await import("../server/jobs/handlers/housekeeping.mjs");
+  const { PENDENTE_ORFAO_MS } = await import("../server/email/index.mjs");
+  const jobs = await createJobs({ databaseUrl: banco.url, pollingIntervalSeconds: 0.5, log: {} });
+  try {
+    vincularJobs(banco.db, jobs);
+    const transporte = transporteFalso();
+    const mailer = createMailer(banco.db, { driver: createSmtpDriver({ host: "smtp.exemplo.com", transport: transporte }), log: {} });
+    jobs.handle(QUEUES.EMAIL_SEND, createEmailSendHandler(mailer));
+    const velho = new Date(Date.now() - PENDENTE_ORFAO_MS - 60_000).toISOString();
+    const inserir = (id, campos = {}) =>
+      banco.db.run(
+        "INSERT INTO email_outbox (id, to_email, template, subject, payload_json, status, attempts, sending_until, created_at) VALUES (?, 'orfao@exemplo.com', 'redefinir-senha', 'x', ?, 'pending', ?, ?, ?)",
+        [id, JSON.stringify(DADOS), campos.attempts ?? 0, campos.sendingUntil ?? null, campos.createdAt ?? velho],
+      );
+    await inserir("eml_orfao");
+    await inserir("eml_novo", { createdAt: new Date().toISOString() }); // recente: o despacho normal pode estar a caminho
+    await inserir("eml_concessao", { sendingUntil: Date.now() + 60_000 }); // entrega em andamento
+    await inserir("eml_com_job");
+    await jobs.enqueue(QUEUES.EMAIL_SEND, { id: "eml_com_job" }, { startAfter: 3600 }); // job vivo: não duplica
+    const hk = createHousekeepingHandler({ db: banco.db, mailer, log: {} });
+    const r1 = await hk();
+    assert.equal(r1.emails_reenfileirados, 1);
+    // O job com startAfter de 1 h continua na fila (sem drain); o órfão sai pelo worker.
+    for (let i = 0; i < 200 && (await banco.db.one("SELECT status FROM email_outbox WHERE id = 'eml_orfao'")).status !== "sent"; i += 1) await new Promise((ok) => setTimeout(ok, 50));
+    assert.deepEqual(transporte.enviados.map((m) => m.to), ["orfao@exemplo.com"]);
+    assert.equal((await banco.db.one("SELECT status FROM email_outbox WHERE id = 'eml_orfao'")).status, "sent");
+    // Segunda limpeza: o órfão já saiu; os outros continuam como estavam.
+    assert.equal((await hk()).emails_reenfileirados, 0);
+    const vivos = await banco.db.all("SELECT data->>'id' AS id FROM pgboss.job WHERE name = ? AND state IN ('created', 'retry', 'active') ORDER BY 1", [QUEUES.EMAIL_SEND]);
+    assert.deepEqual(vivos.map((v) => v.id), ["eml_com_job"]);
+  } finally {
+    await jobs.stop();
+  }
+});

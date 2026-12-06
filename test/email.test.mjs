@@ -25,6 +25,8 @@ const DADOS = {
   "trial-acabando": { nome: "Ana", dias: 3, dataFim: "09/12/2026", link: "https://app.exemplo.com/admin/assinatura" },
   "pagamento-atrasado": { nome: "Ana", valor: "R$ 199,00", vencimento: "01/12/2026", carenciaAte: "08/12/2026", link: "https://pay.exemplo.com/f/1" },
   "somente-leitura": { nome: "Ana", link: "https://app.exemplo.com/admin/assinatura" },
+  "exportacao-pronta": { nome: "Ana", clinica: "Clínica Sol", validade: "09/12/2026 10:00", link: "https://app.exemplo.com/api/public/exportacao/exp_1?ass=x" },
+  "aviso-exclusao": { nome: "Ana", dataExclusao: "13/12/2026", link: "https://app.exemplo.com/admin/conta" },
 };
 
 test("cada template renderiza assunto, texto e HTML com a marca e o link", () => {

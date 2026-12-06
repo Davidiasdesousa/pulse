@@ -53,8 +53,8 @@ test("/system: pendentes, ativas, falhas, fila de falhas do wa.inbound e sus.syn
   // sus.sync que terminou com a importação falhando (M3-T7: completed com { falhou }).
   const susId = await boss.send(QUEUES.SUS_SYNC, { source: "local" }, { startAfter: 3600 });
   await A.db.run("UPDATE pgboss.job SET state = 'completed', output = ?::jsonb, completed_on = now() WHERE id = ?::uuid", [JSON.stringify({ falhou: true, message: "sem pacote" }), susId]);
-  // tenant.purge sem handler (M10): fica pendente.
-  await A.jobs.enqueue(QUEUES.TENANT_PURGE, { accountId: "acc_x", dryRun: true });
+  // tenant.purge agendado (M10-T4: o real sai com startAfter): fica pendente.
+  await A.jobs.enqueue(QUEUES.TENANT_PURGE, { accountId: "acc_x", dryRun: true }, { startAfter: 3600 });
   const r = await A.http("GET", "/api/platform/system", { cookie: dono.cookie });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const filas = new Map(r.json.queues.queues.map((q) => [q.name, q]));

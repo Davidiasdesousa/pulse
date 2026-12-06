@@ -96,6 +96,9 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
       // Revisao M8 (menor 6): cancelada de novo = tentar de novo o cancelamento no Asaas.
       if (conta.status === status && status === "cancelled") return { repetir: true };
+      // M10-T4: com o purge comecado (storage ja sendo apagado) a conta nao volta. [integracao] A
+      // repeticao do cancelamento (acima) continua valendo: so tenta de novo cancelar no Asaas.
+      if (conta.purge_started_at || conta.purged_at) return { erro: [409, "A exclusão dos dados desta conta já começou.", "PURGE_IN_PROGRESS"] };
       if (conta.status === status) return { erro: [409, "A conta já está nesse status.", "SAME_STATUS"] };
       const agora = new Date();
       const iso = agora.toISOString();

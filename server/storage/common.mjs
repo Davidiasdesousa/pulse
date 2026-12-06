@@ -17,6 +17,8 @@ import { pipeline } from "node:stream/promises";
  * @property {(key: string) => Promise<void>} del  idempotente: apagar o que nao existe nao e erro
  * @property {(key: string) => Promise<boolean>} exists
  * @property {() => Promise<void>} [check]  storage alcancavel (bucket/pasta); lanca com a causa
+ * @property {(prefix: string) => Promise<Array<{key: string, size: number}>>} list  objetos sob o
+ *   prefixo (`clinics/<id>/`), em ordem de chave (M10-T3/T4: exportacao e purge da clinica)
  */
 
 export const NOT_FOUND = "STORAGE_NOT_FOUND";
@@ -31,8 +33,11 @@ export class StorageNotFoundError extends Error {
 
 export const isNotFound = (err) => err?.code === NOT_FOUND;
 
-/** Áreas de arquivo de uma clinica. `site/` e o unico prefixo lido sem login (fotos do site). */
-export const AREAS = new Set(["exames", "anexos", "site", "whatsapp"]);
+/**
+ * Áreas de arquivo de uma clinica. `site/` e o unico prefixo lido sem login (fotos do site).
+ * `exports/` (M10-T3): pacotes da exportacao total, baixados so pelo link assinado.
+ */
+export const AREAS = new Set(["exames", "anexos", "site", "whatsapp", "exports"]);
 
 const KEY_RE = /^[\w.-]+(\/[\w.-]+)*$/;
 
@@ -47,6 +52,24 @@ export function assertKey(key) {
     throw new TypeError(`Chave de storage invalida: ${JSON.stringify(k).slice(0, 80)}`);
   }
   return k;
+}
+
+/**
+ * Prefixo valido para `list`: chave valida terminada em `/` (ex.: `clinics/<id>/`).
+ * @param {string} prefix
+ */
+export function assertPrefix(prefix) {
+  const p = String(prefix ?? "");
+  if (!p.endsWith("/")) throw new TypeError("Prefixo de storage precisa terminar em /.");
+  assertKey(p.slice(0, -1));
+  return p;
+}
+
+/** Prefixo de todos os arquivos de uma clinica: `clinics/<id>/`. */
+export function prefixoDaClinica(clinicId) {
+  const pasta = String(clinicId || "").replace(/[^\w-]/g, "");
+  if (!pasta) throw new TypeError("Clinica sem id para o prefixo de storage.");
+  return assertPrefix(`clinics/${pasta}/`);
 }
 
 /** `clinics/<clinicId>/<area>/<nome>`; o id da clinica perde o que nao for `[\w-]`. */

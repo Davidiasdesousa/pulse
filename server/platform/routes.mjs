@@ -11,6 +11,8 @@ import { clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, lerCooki
 import { LIMITES, estimarMrr, lerEvolution, lerFilas, planoExiste } from "./sistema.mjs";
 import { montarRotasPlanos } from "../billing/planos.mjs";
 import { montarRotasCobranca } from "../billing/plataforma.mjs";
+import { formatarExportacao } from "../lgpd/exportacao.mjs";
+import { montarRotasExportacaoPlataforma } from "../lgpd/rotas.mjs";
 
 const STATUS = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const POR_PAGINA = 25;
@@ -59,10 +61,11 @@ const SELECT_CONTA = `
 
 /**
  * @param {import("../data/types.mjs").Db} db
- * @param {{log?: any, mfaLimiter?: any, asaas?: any, evolution?: any}} [opts]
+ * @param {{log?: any, mfaLimiter?: any, asaas?: any, evolution?: any, jobs?: any}} [opts]
  *   evolution: cliente da Evolution da plataforma (M5), para o estado ao vivo no /system.
+ *   jobs: fila do app (M10-T3: exportacao total pedida pelo superadmin).
  */
-export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution = null, log = console } = {}) {
+export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution = null, jobs = null, log = console } = {}) {
   const router = express.Router();
   router.use("/auth", createPlatformAuthRouter(db, mfaLimiter ? { mfaLimiter } : {}));
 
@@ -165,8 +168,16 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
           ids,
         )
       : [];
+    // M10-T3: exportacoes da conta (estado; o link so vai para o dono da conta).
+    const exportacoes = await db.all(
+      `SELECT e.*, c.name AS clinic_name FROM tenant_exports e LEFT JOIN clinics c ON c.id = e.clinic_id
+        WHERE e.account_id = ? ORDER BY e.created_at DESC, e.id LIMIT 20`,
+      [id],
+    );
     await ver(req, "view.account", "account", id);
     return res.json({
+      exports: exportacoes.map((e) => formatarExportacao(e)),
+      purge: { startedAt: conta.purge_started_at || null, purgedAt: conta.purged_at || null, cancelledAt: conta.cancelled_at || null },
       account: formatConta(conta),
       subscription: {
         planId: conta.plan_id || null,
@@ -218,6 +229,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
           await lockResource(tx, "billing-account", id);
           const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
           if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
+          // M10-T4: com o purge comecado (storage ja sendo apagado) a conta nao muda mais.
+          if (conta.purge_started_at || conta.purged_at) return { erro: [409, "A exclusão dos dados desta conta já começou.", "PURGE_IN_PROGRESS"] };
           const r = await fn(tx, conta, req);
           if (r.erro) return r;
           const set = { ...r.set, updated_at: new Date().toISOString() };
@@ -317,6 +330,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
   montarRotasPlanos(router, db, { soDono, motivoDe });
   // Cobranca (M7-T8): painel e forcar status.
   montarRotasCobranca(router, db, { soDono, motivoDe, asaas, log });
+  // Exportacao total da conta (M10-T3): motivo obrigatorio, link so para o dono da conta.
+  montarRotasExportacaoPlataforma(router, db, { soDono, motivoDe, jobs });
 
   // Impersonacao de suporte (M6-T9, Q17): 30 min, acesso de recepcao, prontuario redigido.
   router.post("/impersonate", async (req, res) => {

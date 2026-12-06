@@ -72,6 +72,8 @@ export interface MinhaConta {
     trialEndsAt: string | null;
     graceUntil: string | null;
     createdAt: string;
+    /** M10-T4: conta cancelada lê e exporta até esta data; depois os dados são apagados. */
+    purgeAt?: string | null;
   };
   owner: { name: string; email: string; emailVerified: boolean };
   clinics: Array<{ id: string; slug: string; name: string; city: string; state: string; isDemo: boolean; createdAt: string; members: number }>;

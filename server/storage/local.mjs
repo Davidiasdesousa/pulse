@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { StorageNotFoundError, assertKey, contentTypeFromKey } from "./common.mjs";
+import { StorageNotFoundError, assertKey, assertPrefix, contentTypeFromKey } from "./common.mjs";
 
 /** @returns {import("./common.mjs").Storage} */
 export function createLocalStorage({ dir }) {
@@ -57,6 +57,32 @@ export function createLocalStorage({ dir }) {
     async check() {
       await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
       await fs.promises.access(root, fs.constants.R_OK | fs.constants.W_OK);
+    },
+
+    /** Objetos sob o prefixo (arquivos temporarios da gravacao atomica ficam de fora). */
+    async list(prefix) {
+      const p = assertPrefix(prefix);
+      const base = caminho(p.slice(0, -1));
+      const out = [];
+      async function andar(dir, rel) {
+        let itens;
+        try {
+          itens = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (err) {
+          if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return;
+          throw err;
+        }
+        for (const it of itens) {
+          const r = `${rel}${it.name}`;
+          if (it.isDirectory()) await andar(path.join(dir, it.name), `${r}/`);
+          else if (it.isFile() && !/\.tmp-[0-9a-f]+$/.test(it.name)) {
+            const st = await fs.promises.stat(path.join(dir, it.name));
+            out.push({ key: `${p}${r}`, size: st.size });
+          }
+        }
+      }
+      await andar(base, "");
+      return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     },
 
     async exists(key) {

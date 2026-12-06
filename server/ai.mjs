@@ -362,7 +362,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   }
 
   async function lerProviderConfig(clinicId) {
-    return decryptJson((await getRow(clinicId)).config_enc, {});
+    return decryptJson((await getRow(clinicId)).config_enc, {}, { clinicId });
   }
 
   async function getPublicProviderConfig(clinicId) {
@@ -420,7 +420,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
       await travarRow(tx, clinicId);
       const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
       await tx.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
-        encryptJson(next),
+        encryptJson(next, { clinicId }),
         new Date().toISOString(),
         clinicId,
       ]);
