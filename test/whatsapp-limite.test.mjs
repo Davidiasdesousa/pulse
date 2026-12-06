@@ -128,3 +128,46 @@ test("M5-T6: erro no limite desfaz o que a tx gravou (o limite roda dentro dela)
   await assert.rejects(marcador.connectManaged("cli_lim_e", { webhookBase: "http://127.0.0.1:1", accountId: "conta1" }));
   assert.notEqual((await conexao("cli_lim_e")).managed_error, "marca-da-tx");
 });
+
+test("revisão do M5a, menor 5: o provider só vira o gerenciado depois da Evolution; falha deixa a clínica como estava", async () => {
+  const now = new Date().toISOString();
+  await banco.db.run("INSERT INTO clinics (id, slug, name, specialty, created_at, updated_at) VALUES ('cli_lim_f', 'cli_lim_f', 'F', 'geral', ?, ?)", [now, now]);
+  const quebrada = createWhatsAppService(banco.db, {
+    dataDir: tmpDir,
+    log: { error: () => {} },
+    storage: createLocalStorage({ dir: path.join(tmpDir, "storage") }),
+    evolution: createEvolutionClient({ baseUrl: evo.url, apiKey: "chave-errada" }),
+    env: {},
+    limite: limiteFalso,
+  });
+  const antes = (await quebrada.getConnection("cli_lim_f")).provider;
+  await assert.rejects(quebrada.connectManaged("cli_lim_f", { webhookBase: "http://127.0.0.1:1" }), (e) => e.status === 502);
+  const c = await conexao("cli_lim_f");
+  assert.equal(c.provider, antes, "continua no provedor de antes");
+  assert.equal(c.config_enc, "", "a marca deste connect saiu (não ocupa número)");
+  assert.equal(c.managed_connect_until, null);
+});
+
+test("revisão do M5a, menor 5: sair do gerenciado faz logout e remove a instância (e libera o número)", async () => {
+  await conectar("cli_lim_f", null);
+  assert.equal((await conexao("cli_lim_f")).provider, "evolution_managed");
+  assert.ok(evo.instancias.has("pulso_cli_lim_f"));
+  await wa.setActiveProvider("cli_lim_f", "meta");
+  assert.equal(evo.instancias.has("pulso_cli_lim_f"), false);
+  const c = await conexao("cli_lim_f");
+  assert.equal(c.provider, "meta");
+  assert.equal(c.config_enc, "");
+  assert.equal(c.managed_token_hash, null);
+  // Evolution fora do ar ao sair: a troca acontece mesmo assim (melhor esforço).
+  await conectar("cli_lim_f", null);
+  const semEvo = createWhatsAppService(banco.db, {
+    dataDir: tmpDir,
+    log: { error: () => {} },
+    storage: createLocalStorage({ dir: path.join(tmpDir, "storage") }),
+    evolution: createEvolutionClient({ baseUrl: "http://127.0.0.1:9", apiKey: "x", timeoutMs: 500 }),
+    env: {},
+    limite: limiteFalso,
+  });
+  await semEvo.saveConfig("cli_lim_f", "meta", { phoneNumberId: "1", token: "t" });
+  assert.equal((await conexao("cli_lim_f")).provider, "meta");
+});

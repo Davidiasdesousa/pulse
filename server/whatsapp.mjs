@@ -276,7 +276,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     const def = WA_PROVIDERS[provider];
     if (!def) throw Object.assign(new Error("Provedor de WhatsApp desconhecido."), { status: 400 });
     conferirPermitido(provider);
-    await getConnection(clinicId);
+    const antes = (await getConnection(clinicId)).provider;
     // Le-mescla-grava: dentro de tx para duas gravacoes simultaneas nao perderem campos.
     await db.tx(async (tx) => {
     // Trava consultiva do limite (dentro do assertLimit) antes da trava da linha.
@@ -318,18 +318,20 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       clinicId,
     ]);
     });
+    if (antes === MANAGED && provider !== MANAGED) await sairDoGerenciado(clinicId);
     return await getPublicConfig(clinicId);
   }
 
   async function setActiveProvider(clinicId, provider) {
     if (!WA_PROVIDERS[provider]) throw Object.assign(new Error("Provedor desconhecido."), { status: 400 });
     conferirPermitido(provider);
-    await getConnection(clinicId);
+    const antes = (await getConnection(clinicId)).provider;
     await db.run("UPDATE wa_connections SET provider = ?, updated_at = ? WHERE clinic_id = ?", [
       provider,
       new Date().toISOString(),
       clinicId,
     ]);
+    if (antes === MANAGED && provider !== MANAGED) await sairDoGerenciado(clinicId);
   }
 
   async function rotateWebhookToken(clinicId) {
@@ -471,6 +473,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     // Revisao do M5a (I-4): um connect por clinica por vez (concessao em managed_connect_until; o
     // segundo recebe 409), senao o hash gravado e o webhook da Evolution podiam ficar de connects
     // diferentes. O hash anterior vale mais 5 min (eventos ja na fila da Evolution).
+    // Revisao do M5a (menor 5): o provider so vira o gerenciado depois que a Evolution respondeu;
+    // se ela falha, a clinica fica no que tinha e a marca que este connect pos em config_enc sai.
+    let marcaNova = false;
     await db.tx(async (tx) => {
       await limite(tx, accountId, "whatsapp_numbers", { clinicId });
       const conn = await tx.one(
@@ -479,15 +484,21 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
       );
       if (!conn) throw Object.assign(new Error("Já tem uma conexão em andamento. Aguarde o QR aparecer."), { status: 409, code: "WA_CONNECT_IN_PROGRESS" });
       const all = decryptJson(conn.config_enc, {});
+      marcaNova = !all[MANAGED];
       all[MANAGED] = { instancia: nome };
       await tx.run(
-        `UPDATE wa_connections SET provider = ?, config_enc = ?, managed_token_hash = ?, managed_token_hash_prev = ?, managed_token_prev_until = CASE WHEN ?::text IS NULL THEN NULL ELSE ${AGORA_MS} + ? END,
+        `UPDATE wa_connections SET config_enc = ?, managed_token_hash = ?, managed_token_hash_prev = ?, managed_token_prev_until = CASE WHEN ?::text IS NULL THEN NULL ELSE ${AGORA_MS} + ? END,
            managed_state = 'connecting', managed_state_at = ?, managed_qr = NULL, managed_qr_at = NULL, managed_error = NULL, updated_at = ? WHERE clinic_id = ?`,
-        [MANAGED, encryptJson(all), hashDoToken(token), conn.managed_token_hash || null, conn.managed_token_hash || null, TOKEN_ANTERIOR_MS, agoraIso(), agoraIso(), clinicId],
+        [encryptJson(all), hashDoToken(token), conn.managed_token_hash || null, conn.managed_token_hash || null, TOKEN_ANTERIOR_MS, agoraIso(), agoraIso(), clinicId],
       );
     });
     try {
-      return await falarComEvolutionNoConnect(clinicId, nome, token, webhookBase);
+      const out = await falarComEvolutionNoConnect(clinicId, nome, token, webhookBase);
+      await db.run("UPDATE wa_connections SET provider = ?, updated_at = ? WHERE clinic_id = ?", [MANAGED, agoraIso(), clinicId]);
+      return out;
+    } catch (err) {
+      if (marcaNova) await tirarMarcaDoGerenciado(clinicId).catch((e) => log.error?.(`[whatsapp] marca do gerenciado: ${e?.message || e}`));
+      throw err;
     } finally {
       await db.run("UPDATE wa_connections SET managed_connect_until = NULL WHERE clinic_id = ?", [clinicId]).catch((e) => log.error?.(`[whatsapp] concessao do connect: ${e?.message || e}`));
     }
@@ -543,6 +554,34 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return statusGerenciado(conn);
   }
 
+  /**
+   * Tira a marca do gerenciado de config_enc (o numero deixa de contar no plano, M5-T6); sem outro
+   * provedor configurado, config_enc volta a ''. `token`: apaga tambem os hashes do webhook.
+   */
+  async function tirarMarcaDoGerenciado(clinicId, { token = false } = {}) {
+    await db.tx(async (tx) => {
+      const conn = await tx.one(`SELECT config_enc FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
+      const all = decryptJson(conn?.config_enc, {});
+      delete all[MANAGED];
+      await tx.run(
+        `UPDATE wa_connections SET config_enc = ?, updated_at = ?${token ? ", managed_token_hash = NULL, managed_token_hash_prev = NULL, managed_token_prev_until = NULL" : ""} WHERE clinic_id = ?`,
+        [Object.keys(all).length ? encryptJson(all) : "", agoraIso(), clinicId],
+      );
+    });
+  }
+
+  /**
+   * Saiu do gerenciado para outro provedor (revisao do M5a, menor 5): logout e remove a instancia
+   * na Evolution, fora de tx e por melhor esforco (falha vira log; a clinica ja esta no outro).
+   */
+  async function sairDoGerenciado(clinicId) {
+    try {
+      await disconnectManaged(clinicId, { wipe: true });
+    } catch (err) {
+      log.error?.(`[whatsapp] sair do gerenciado (${clinicId}): ${err?.message || err}`);
+    }
+  }
+
   /** Desconectar: logout na Evolution (`wipe`: apaga a instancia e o token). */
   async function disconnectManaged(clinicId, { wipe = false } = {}) {
     if (evolution) {
@@ -559,16 +598,7 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     if (wipe) {
       // Apagar a instancia libera o numero do plano (M5-T6): sai a marca do gerenciado em
       // config_enc; sem outro provedor configurado, config_enc volta a ''.
-      await db.tx(async (tx) => {
-        const conn = await tx.one(`SELECT config_enc FROM wa_connections WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
-        const all = decryptJson(conn?.config_enc, {});
-        delete all[MANAGED];
-        await tx.run("UPDATE wa_connections SET managed_token_hash = NULL, managed_token_hash_prev = NULL, managed_token_prev_until = NULL, config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
-          Object.keys(all).length ? encryptJson(all) : "",
-          agoraIso(),
-          clinicId,
-        ]);
-      });
+      await tirarMarcaDoGerenciado(clinicId, { token: true });
     }
     return statusGerenciado(await getConnection(clinicId));
   }
