@@ -92,6 +92,9 @@ export function ensureContasSchemaSqlite(raw) {
   if (!colunas("sessions").includes("platform_mfa_at")) raw.exec("ALTER TABLE sessions ADD COLUMN platform_mfa_at TEXT DEFAULT NULL");
   if (!colunas("sessions").includes("impersonation_id")) raw.exec("ALTER TABLE sessions ADD COLUMN impersonation_id TEXT DEFAULT NULL");
   if (!colunas("platform_admins").includes("totp_last_step")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_last_step INTEGER DEFAULT NULL");
+  // 20261206T2003_plataforma_ativacao (revisao M6b)
+  if (!colunas("platform_admins").includes("totp_activation_hash")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_activation_hash TEXT DEFAULT NULL");
+  if (!colunas("platform_admins").includes("totp_activation_expires_at")) raw.exec("ALTER TABLE platform_admins ADD COLUMN totp_activation_expires_at TEXT DEFAULT NULL");
   backfillContasSqlite(raw);
 }
 

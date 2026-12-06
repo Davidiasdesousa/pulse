@@ -1,6 +1,7 @@
 // Autenticacao da plataforma (M6-T6, D12): superadmin = usuario em platform_admins, com TOTP
 // obrigatorio. Login normal (/api/auth/login) + codigo TOTP; a sessao ganha platform_mfa_at,
 // que vale 12 h. O segredo TOTP fica cifrado no cofre (server/secrets.mjs).
+import crypto from "node:crypto";
 import express from "express";
 import QRCode from "qrcode";
 import { createRateLimiter, getSessionUser } from "../auth.mjs";
@@ -11,6 +12,39 @@ import { novoSegredoTotp, otpauthUri, totpVerify } from "./totp.mjs";
 
 export const PLATFORM_MFA_HORAS = 12;
 export const PLATFORM_ROLES = ["owner", "support"];
+
+export const ATIVACAO_HORAS = 24;
+const ALFABETO_ATIVACAO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sem 0/O, 1/I
+
+const hashAtivacao = (codigo) =>
+  crypto.createHash("sha256").update(String(codigo || "").toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+
+/**
+ * Codigo de ativacao do TOTP (revisao M6b): gerado pela CLI, uso unico, vale 24 h. So o hash
+ * fica no banco. Devolve o codigo cru (XXXX-XXXX-XXXX) ou null se o admin nao existe ou ja
+ * tem o TOTP ativo.
+ * @param {import("../data/db.mjs").Db} db
+ */
+export async function emitirCodigoAtivacao(db, userId, agora = new Date()) {
+  const bytes = crypto.randomBytes(12);
+  const cru = Array.from(bytes, (b) => ALFABETO_ATIVACAO[b % ALFABETO_ATIVACAO.length]).join("");
+  const codigo = cru.match(/.{4}/g).join("-");
+  const expira = new Date(agora.getTime() + ATIVACAO_HORAS * 3_600_000).toISOString();
+  const r = await db.run(
+    "UPDATE platform_admins SET totp_activation_hash = ?, totp_activation_expires_at = ? WHERE user_id = ? AND totp_enabled_at IS NULL",
+    [hashAtivacao(codigo), expira, userId],
+  );
+  return r.changes === 1 ? codigo : null;
+}
+
+/** O codigo de ativacao confere com o do admin e ainda vale? (comparacao em tempo constante) */
+function ativacaoValida(admin, codigo) {
+  if (!admin.totp_activation_hash || !admin.totp_activation_expires_at) return false;
+  if (new Date(admin.totp_activation_expires_at).getTime() <= Date.now()) return false;
+  const a = Buffer.from(hashAtivacao(codigo), "hex");
+  const b = Buffer.from(String(admin.totp_activation_hash), "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 /** @param {import("../data/db.mjs").Db} db */
 export async function getPlatformAdmin(db, userId) {
@@ -147,21 +181,36 @@ export function createPlatformAuthRouter(
     });
   });
 
-  // Primeiro acesso: gera (ou troca) o segredo pendente. Depois de ativado, so a CLI reinicia.
+  // Primeiro acesso: exige o codigo de ativacao da CLI (revisao M6b). Devolve o segredo pendente
+  // (o mesmo a cada chamada, para a tela recarregar sem trocar o QR) ou um novo com `novo: true`.
+  // Depois de ativado, so a CLI reinicia.
   router.post("/totp/setup", async (req, res) => {
     const r = await comAdmin(req, res);
     if (!r) return;
     if (r.admin.totp_enabled_at) {
       return res.status(409).json({ error: "O autenticador já está ativo nesta conta.", code: "TOTP_ALREADY_ENABLED" });
     }
-    const secret = novoSegredoTotp();
-    await db.run("UPDATE platform_admins SET totp_secret_enc = ?, totp_last_step = NULL WHERE user_id = ? AND totp_enabled_at IS NULL", [
-      encryptSecret(secret),
-      r.admin.user_id,
-    ]);
+    const chaves = limite(req, res, r.admin.user_id);
+    if (!chaves) return;
+    if (!ativacaoValida(r.admin, req.body?.activationCode)) {
+      await auditarPlataforma(db, req, { action: "mfa.activation_failed", targetType: "admin", targetId: r.admin.user_id });
+      return res.status(403).json({
+        error: "Código de ativação inválido ou vencido. Peça um novo para quem administra a plataforma.",
+        code: "ACTIVATION_CODE_INVALID",
+      });
+    }
+    chaves.acertou();
+    const pendente = req.body?.novo === true ? null : decryptSecret(r.admin.totp_secret_enc);
+    const secret = pendente || novoSegredoTotp();
+    if (!pendente) {
+      await db.run("UPDATE platform_admins SET totp_secret_enc = ?, totp_last_step = NULL WHERE user_id = ? AND totp_enabled_at IS NULL", [
+        encryptSecret(secret),
+        r.admin.user_id,
+      ]);
+    }
     const uri = otpauthUri({ secret, conta: r.session.user.email, emissor: "Pulso" });
     const qrDataUrl = await QRCode.toDataURL(uri, { margin: 1, width: 220 }).catch(() => "");
-    await auditarPlataforma(db, req, { action: "mfa.setup", targetType: "admin", targetId: r.admin.user_id });
+    await auditarPlataforma(db, req, { action: "mfa.setup", targetType: "admin", targetId: r.admin.user_id, meta: { novo: !pendente } });
     return res.json({ secret, uri, qrDataUrl });
   });
 
@@ -180,7 +229,16 @@ export function createPlatformAuthRouter(
       return res.status(400).json({ error: "Código incorreto. Confira o relógio do celular e tente de novo.", code: "MFA_INVALID" });
     }
     chaves.acertou();
-    await db.run("UPDATE platform_admins SET totp_enabled_at = ? WHERE user_id = ?", [new Date().toISOString(), r.admin.user_id]);
+    // Condicional: so ativa o segredo que foi conferido (um setup concorrente que trocou o
+    // segredo, ou uma ativacao paralela, nao passa). Ativar consome o codigo de ativacao.
+    const ativou = await db.run(
+      `UPDATE platform_admins SET totp_enabled_at = ?, totp_activation_hash = NULL, totp_activation_expires_at = NULL
+        WHERE user_id = ? AND totp_enabled_at IS NULL AND totp_secret_enc = ?`,
+      [new Date().toISOString(), r.admin.user_id, r.admin.totp_secret_enc],
+    );
+    if (ativou.changes !== 1) {
+      return res.status(409).json({ error: "O autenticador mudou enquanto você confirmava. Recarregue e tente de novo.", code: "TOTP_CHANGED" });
+    }
     const em = await marcarMfa(r.session.sessionId);
     await auditarPlataforma(db, req, { action: "mfa.enroll", targetType: "admin", targetId: r.admin.user_id });
     return res.json({ ok: true, mfaValid: true, mfaExpiresAt: mfaExpiraEm(em) });

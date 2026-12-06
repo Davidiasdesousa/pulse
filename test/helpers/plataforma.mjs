@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { hashPassword, makeId } from "../../server/db.mjs";
 import { totpGenerate } from "../../server/platform/totp.mjs";
+import { emitirCodigoAtivacao } from "../../server/platform/auth.mjs";
 import { definirDonoDaConta, inserirClinica } from "./contas.mjs";
 import { apagarDbsDeTeste, dbDeTeste } from "./pg.mjs";
 
@@ -79,7 +80,8 @@ export async function subirApp(prefixo) {
     const userId = await criarUsuario(email, { nome: `Admin ${role}` });
     await db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, ?, ?)", [userId, role, new Date().toISOString()]);
     const cookie = await login(email);
-    const setup = await http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} });
+    const activationCode = await emitirCodigoAtivacao(db, userId);
+    const setup = await http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode } });
     if (setup.status !== 200) throw new Error(`totp/setup: ${setup.status}`);
     const conf = await http("POST", "/api/platform/auth/totp/confirm", { cookie, body: { code: totpGenerate(setup.json.secret) } });
     if (conf.status !== 200) throw new Error(`totp/confirm: ${conf.status} ${JSON.stringify(conf.json)}`);

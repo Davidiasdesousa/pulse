@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { base32Decode, base32Encode, otpauthUri, totpGenerate, totpVerify } from "../server/platform/totp.mjs";
+import { emitirCodigoAtivacao } from "../server/platform/auth.mjs";
 import { PG_TEST_URL, criarDbDeTeste } from "./helpers/pg.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
@@ -94,8 +95,22 @@ test("primeiro acesso: cadastra o TOTP cifrado, confirma e a sessao ganha platfo
   await A.db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, 'support', ?)", [userId, new Date().toISOString()]);
   const cookie = await A.login("novo@pulso.app");
 
-  const setup = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} });
+  // Sem o codigo de ativacao da CLI, so a senha nao cadastra o autenticador (revisao M6b).
+  const semCodigo = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} });
+  assert.equal(semCodigo.status, 403);
+  assert.equal(semCodigo.json.code, "ACTIVATION_CODE_INVALID");
+  const activationCode = await emitirCodigoAtivacao(A.db, userId);
+  assert.match(activationCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal((await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode: "AAAA-BBBB-CCCC" } })).status, 403);
+
+  const setup = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode: activationCode.toLowerCase() } });
   assert.equal(setup.status, 200);
+  // A tela recarregou: o mesmo segredo pendente volta (o QR nao muda); "gerar novo" troca.
+  const deNovo = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode } });
+  assert.equal(deNovo.json.secret, setup.json.secret);
+  const novo = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode, novo: true } });
+  assert.notEqual(novo.json.secret, setup.json.secret);
+  setup.json = novo.json;
   assert.match(setup.json.secret, /^[A-Z2-7]{32}$/);
   assert.match(setup.json.uri, /^otpauth:\/\/totp\//);
   assert.match(setup.json.qrDataUrl, /^data:image\/png;base64,/);
@@ -114,11 +129,31 @@ test("primeiro acesso: cadastra o TOTP cifrado, confirma e a sessao ganha platfo
   const me = await A.http("GET", "/api/platform/me", { cookie });
   assert.equal(me.status, 200);
   assert.equal(me.json.role, "support");
-  // Depois de ativo, nao da para trocar o segredo pela web (so pela CLI).
-  assert.equal((await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: {} })).status, 409);
+  // Depois de ativo, nao da para trocar o segredo pela web (so pela CLI); o codigo foi consumido.
+  assert.equal((await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode } })).status, 409);
+  const linhaAtiva = await A.db.one("SELECT totp_activation_hash, totp_activation_expires_at FROM platform_admins WHERE user_id = ?", [userId]);
+  assert.deepEqual([linhaAtiva.totp_activation_hash, linhaAtiva.totp_activation_expires_at], [null, null]);
 
-  const acoes = (await A.db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at", [userId])).map((r) => r.action);
-  assert.deepEqual(acoes, ["mfa.setup", "mfa.enroll_failed", "mfa.enroll"]);
+  const acoes = (await A.db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at, id", [userId])).map((r) => r.action);
+  assert.equal(acoes.filter((a) => a === "mfa.activation_failed").length, 2);
+  assert.deepEqual(acoes.filter((a) => a !== "mfa.activation_failed"), ["mfa.setup", "mfa.setup", "mfa.setup", "mfa.enroll_failed", "mfa.enroll"]);
+});
+
+test("codigo de ativacao vencido e recusado; confirmar com segredo trocado no meio nao ativa", async () => {
+  const userId = await A.criarUsuario("vencido@pulso.app");
+  await A.db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, 'support', ?)", [userId, new Date().toISOString()]);
+  const cookie = await A.login("vencido@pulso.app");
+  const activationCode = await emitirCodigoAtivacao(A.db, userId, new Date(Date.now() - 25 * 3_600_000));
+  const r = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode } });
+  assert.equal(r.status, 403);
+  const valido = await emitirCodigoAtivacao(A.db, userId);
+  const a = await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode: valido } });
+  assert.equal(a.status, 200);
+  // Outro setup troca o segredo: o codigo do segredo antigo nao ativa.
+  await A.http("POST", "/api/platform/auth/totp/setup", { cookie, body: { activationCode: valido, novo: true } });
+  const velho = await A.http("POST", "/api/platform/auth/totp/confirm", { cookie, body: { code: totpGenerate(a.json.secret) } });
+  assert.equal(velho.status, 400);
+  assert.equal((await A.db.one("SELECT totp_enabled_at FROM platform_admins WHERE user_id = ?", [userId])).totp_enabled_at, null);
 });
 
 test("login novo pede o codigo de novo; codigo reusado e recusado; 2FA vence em 12 h", async () => {
@@ -178,9 +213,13 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     };
   }
   try {
-    await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "owner", "--senha", "senha-bem-forte-123"], { env });
+    const criado = await run(process.execPath, [script, "--email", "cli@pulso.app", "--role", "owner", "--senha", "senha-bem-forte-123"], { env });
+    assert.match(criado.stdout, /Codigo de ativacao .*: [A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/);
     let db = await abrir();
     const u = await db.one("SELECT id FROM users WHERE email = 'cli@pulso.app'");
+    const comCodigo = await db.one("SELECT totp_activation_hash FROM platform_admins WHERE user_id = ?", [u.id]);
+    assert.match(comCodigo.totp_activation_hash, /^[0-9a-f]{64}$/, "so o hash fica no banco");
+    assert.ok(!criado.stdout.includes(comCodigo.totp_activation_hash));
     assert.equal((await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [u.id])).role, "owner");
     if (!PG_TEST_URL) await db.close();
 
@@ -188,19 +227,30 @@ test("CLI scripts/superadmin.mjs cria, troca o papel, reinicia o TOTP e remove",
     db = await abrir();
     assert.equal((await db.one("SELECT role FROM platform_admins WHERE user_id = ?", [u.id])).role, "support");
     await db.run("UPDATE platform_admins SET totp_secret_enc = 'enc1:x', totp_enabled_at = 'x' WHERE user_id = ?", [u.id]);
+    // Sessoes abertas (comum e de plataforma) caem no reset.
+    const agoraIso = new Date().toISOString();
+    for (const id of ["ses_cli_a", "ses_cli_b"]) {
+      await db.run(
+        "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [id, u.id, `hash_${id}`, agoraIso, new Date(Date.now() + 3_600_000).toISOString(), agoraIso],
+      );
+    }
+    await assert.rejects(run(process.execPath, [script, "--email", "cli@pulso.app", "--codigo-ativacao"], { env }), "TOTP ativo: so com --reset-totp");
     if (!PG_TEST_URL) await db.close();
 
-    await run(process.execPath, [script, "--email", "cli@pulso.app", "--reset-totp"], { env });
+    const reset = await run(process.execPath, [script, "--email", "cli@pulso.app", "--reset-totp"], { env });
+    assert.match(reset.stdout, /Codigo de ativacao/);
     db = await abrir();
     const pa = await db.one("SELECT * FROM platform_admins WHERE user_id = ?", [u.id]);
     assert.deepEqual([pa.totp_secret_enc, pa.totp_enabled_at], [null, null]);
+    assert.equal((await db.one("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", [u.id])).n * 1, 0, "sessoes derrubadas");
     if (!PG_TEST_URL) await db.close();
 
     await run(process.execPath, [script, "--email", "cli@pulso.app", "--remover"], { env });
     db = await abrir();
     assert.equal(await db.one("SELECT 1 AS x FROM platform_admins WHERE user_id = ?", [u.id]), undefined);
     const acoes = (await db.all("SELECT action FROM platform_audit WHERE target_id = ? ORDER BY created_at", [u.id])).map((r) => r.action);
-    assert.deepEqual(acoes, ["admin.create", "admin.role", "admin.reset_totp", "admin.remove"]);
+    assert.deepEqual(acoes, ["admin.create", "admin.activation_code", "admin.role", "admin.activation_code", "admin.reset_totp", "admin.activation_code", "admin.remove"]);
     if (!PG_TEST_URL) await db.close();
 
     await assert.rejects(run(process.execPath, [script, "--email", "naoexiste@pulso.app"], { env }));

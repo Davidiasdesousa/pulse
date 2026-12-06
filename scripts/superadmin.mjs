@@ -5,14 +5,17 @@
  *
  *   node scripts/superadmin.mjs --email voce@pulso.app --role owner [--nome "Davi"] [--senha 'SenhaForte!2026']
  *   node scripts/superadmin.mjs --email voce@pulso.app --reset-totp   (celular perdido: novo cadastro do TOTP)
+ *   node scripts/superadmin.mjs --email voce@pulso.app --codigo-ativacao   (novo codigo, se o anterior venceu)
  *   node scripts/superadmin.mjs --email voce@pulso.app --remover
  *
  * O usuario precisa existir (cadastro ou scripts/usuario.mjs) ou ser criado com --senha.
- * No primeiro acesso a /superadmin ele cadastra o TOTP no app autenticador.
+ * No primeiro acesso a /superadmin ele cadastra o TOTP no app autenticador, com o codigo de
+ * ativacao que esta CLI imprime (uso unico, 24 h). Sem o codigo, quem tem so a senha nao
+ * consegue cadastrar o proprio autenticador.
  * Banco: DATABASE_URL (Postgres) ou PULSO_DB_PATH/arquivo padrao (SQLite).
  */
 import { getDb, hashPassword, makeId } from "../server/db.mjs";
-import { PLATFORM_ROLES } from "../server/platform/auth.mjs";
+import { ATIVACAO_HORAS, PLATFORM_ROLES, emitirCodigoAtivacao } from "../server/platform/auth.mjs";
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -20,7 +23,8 @@ function arg(name) {
 }
 const tem = (name) => process.argv.includes(`--${name}`);
 
-const USO = "Uso: node scripts/superadmin.mjs --email <login> [--role owner|support] [--nome <nome>] [--senha <senha>] [--reset-totp] [--remover]";
+const USO =
+  "Uso: node scripts/superadmin.mjs --email <login> [--role owner|support] [--nome <nome>] [--senha <senha>] [--reset-totp] [--codigo-ativacao] [--remover]";
 if (tem("help") || process.argv.includes("-h")) {
   console.log(USO);
   process.exit(0);
@@ -48,6 +52,15 @@ async function auditar(action, userId, meta = {}) {
   );
 }
 
+/** Gera o codigo de ativacao e mostra. So sai na tela: o banco guarda o hash. */
+async function mostrarCodigo(userId) {
+  const codigo = await emitirCodigoAtivacao(db, userId);
+  if (!codigo) return false;
+  await auditar("admin.activation_code", userId);
+  console.log(`Codigo de ativacao do autenticador (uso unico, vale ${ATIVACAO_HORAS} h): ${codigo}`);
+  return true;
+}
+
 try {
   const agora = new Date().toISOString();
   let user = await db.one("SELECT id, name FROM users WHERE lower(email) = ?", [email]);
@@ -66,9 +79,14 @@ try {
       [user.id],
     );
     if (!r.changes) throw new Error(`${email} nao e superadmin.`);
-    await db.run("UPDATE sessions SET platform_mfa_at = NULL WHERE user_id = ?", [user.id]);
+    // Celular perdido ou TOTP comprometido: derruba TODAS as sessoes do usuario.
+    await db.run("DELETE FROM sessions WHERE user_id = ?", [user.id]);
     await auditar("admin.reset_totp", user.id);
-    console.log(`TOTP de ${email} reiniciado: no proximo acesso a /superadmin ele cadastra de novo.`);
+    console.log(`TOTP de ${email} reiniciado e sessoes encerradas: no proximo acesso a /superadmin ele cadastra de novo.`);
+    await mostrarCodigo(user.id);
+  } else if (tem("codigo-ativacao")) {
+    if (!user) throw new Error("Usuario nao encontrado.");
+    if (!(await mostrarCodigo(user.id))) throw new Error(`${email} nao e superadmin ou ja tem o autenticador ativo (use --reset-totp).`);
   } else {
     if (!user) {
       const senha = String(arg("senha") || "");
@@ -89,7 +107,8 @@ try {
       await db.run("INSERT INTO platform_admins (user_id, role, created_at) VALUES (?, ?, ?)", [user.id, role, agora]);
     }
     await auditar(existe ? "admin.role" : "admin.create", user.id, { role });
-    console.log(`${email} e superadmin (${role}). Entre em /superadmin para cadastrar o TOTP.`);
+    console.log(`${email} e superadmin (${role}).`);
+    if (await mostrarCodigo(user.id)) console.log("Entre em /superadmin e use o codigo acima para cadastrar o TOTP.");
   }
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);
