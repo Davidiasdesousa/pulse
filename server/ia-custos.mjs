@@ -114,7 +114,7 @@ export async function resumoGastosIa(db, clinicId, { dolar = DOLAR_PADRAO, tetoC
   const anterior = await db.one("SELECT COALESCE(SUM(cost_usd_micros),0) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? AND created_at < ?", [clinicId, ant, ini]);
   const porUso = (await db.all("SELECT feature, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY feature ORDER BY u DESC", [clinicId, ini]))
     .map((r) => ({ id: r.feature, nome: NOME_USO[r.feature] || r.feature, chamadas: r.n, cents: brl(r.u) }));
-  const porModelo = (await db.all("SELECT model, provider, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY model ORDER BY u DESC", [clinicId, ini]))
+  const porModelo = (await db.all("SELECT model, MAX(provider) AS provider, COUNT(*) AS n, SUM(cost_usd_micros) AS u FROM ai_usage WHERE clinic_id = ? AND created_at >= ? GROUP BY model ORDER BY u DESC", [clinicId, ini]))
     .map((r) => ({ modelo: r.model, provedor: r.provider, chamadas: r.n, cents: brl(r.u) }));
   const meses = [];
   for (let i = -5; i <= 0; i++) {

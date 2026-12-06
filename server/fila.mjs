@@ -975,7 +975,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       String(registry || "").trim().slice(0, 80),
       nowIso(),
     ]);
-    await audit(h, req, "professional.created_with_staff", { meta: { professionalId: id, userId } });
+    // A auditoria fica a cargo de quem chama, depois da tx (um erro de SQL na auditoria derrubaria a tx no Postgres).
     return { id, created: true };
   }
 
@@ -1040,6 +1040,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       return { status: 200, list, professionalId, professionalCreated, role };
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
+    if (out.professionalCreated) await audit(db, req, "professional.created_with_staff", { meta: { professionalId: out.professionalId, userId: req.params.userId } });
     await audit(db, req, "staff.accesses_changed", { meta: { userId: req.params.userId, accesses: out.list } });
     return res.json({ ok: true, accesses: out.list, professionalId: out.professionalId, professionalCreated: out.professionalCreated, role: out.role });
   });
@@ -1115,6 +1116,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       return { status: 201, userId: user.id, professionalId, professionalCreated };
     });
     if (out.status !== 201) return res.status(out.status).json(out.body);
+    if (out.professionalCreated) await audit(db, req, "professional.created_with_staff", { meta: { professionalId: out.professionalId, userId: null } });
     await audit(db, req, "staff.created", { meta: { userId: out.userId, accesses: list } });
     return res.status(201).json({ ok: true, id: out.userId, professionalId: out.professionalId, professionalCreated: out.professionalCreated });
   });

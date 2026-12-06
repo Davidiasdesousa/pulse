@@ -2223,7 +2223,7 @@ export function createAdminRouter(db) {
           (SELECT COUNT(*) FROM proposals pr WHERE pr.patient_id = p.id AND pr.status IN ('sent', 'viewed')) AS open_proposals_count,
           (SELECT COALESCE(SUM(pr.final_cents), 0) FROM proposals pr WHERE pr.patient_id = p.id AND pr.status IN ('sent', 'viewed')) AS open_proposals_cents,
           (SELECT COALESCE(SUM(tx.amount_cents), 0) FROM transactions tx WHERE tx.patient_id = p.id AND tx.type = 'income' AND tx.status = 'paid') AS total_paid_cents,
-          (SELECT w.id FROM wa_contacts w WHERE w.patient_id = p.id AND w.clinic_id = p.clinic_id ORDER BY w.last_message_at DESC LIMIT 1) AS wa_contact_id,
+          (SELECT w.id FROM wa_contacts w WHERE w.patient_id = p.id AND w.clinic_id = p.clinic_id ORDER BY w.last_message_at DESC NULLS LAST LIMIT 1) AS wa_contact_id,
           (SELECT MAX(w.last_message_at) FROM wa_contacts w WHERE w.patient_id = p.id AND w.clinic_id = p.clinic_id) AS wa_last_message_at
         FROM patients p
         WHERE p.clinic_id = ? AND p.archived_at IS NULL
@@ -2762,13 +2762,8 @@ export function createAdminRouter(db) {
     const now = new Date().toISOString();
     // Contagem e escrita dependente (arquivar ou apagar) na mesma transacao (D20).
     const temProntuario = await db.tx(async (tx) => {
-      const conta = async (sql) => {
-        try {
-          return (await tx.one(sql, [current.id])).n;
-        } catch {
-          return 0;
-        }
-      };
+      // Sem try/catch: no Postgres um erro de SQL aborta a transação inteira. Todas as tabelas vêm da baseline.
+      const conta = async (sql) => Number((await tx.one(sql, [current.id])).n) || 0;
       const tem =
         (await conta("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?")) +
           (await conta("SELECT COUNT(*) AS n FROM exames WHERE patient_id = ?")) +

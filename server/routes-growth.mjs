@@ -86,6 +86,13 @@ const DEFAULT_OPENING_HOURS = {
   6: { enabled: true, start: "08:00", end: "13:00", lunchStart: "", lunchEnd: "" },
 };
 
+
+/** LIMIT numérico válido para o banco (o Postgres recusa NaN e fração, o SQLite aceitava). */
+function clampLimit(raw, padrao, max) {
+  const n = Math.trunc(Number(raw || padrao));
+  return Math.min(max, Math.max(1, Number.isFinite(n) ? n : padrao));
+}
+
 function formatMoneyBr(cents) {
   return (Number(cents || 0) / 100).toLocaleString("pt-BR", {
     style: "currency",
@@ -1251,12 +1258,12 @@ export function createGrowthAdminRouter(db) {
     const pend = await db.one(`
         SELECT
           COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents END), 0) AS receber,
-          COUNT(CASE WHEN type = 'income' THEN 1 END) AS nReceber,
+          COUNT(CASE WHEN type = 'income' THEN 1 END) AS "nReceber",
           COALESCE(SUM(CASE WHEN type = 'income' AND due_date < ? THEN amount_cents END), 0) AS atrasado,
-          COUNT(CASE WHEN type = 'income' AND due_date < ? THEN 1 END) AS nAtrasado,
-          COALESCE(SUM(CASE WHEN type = 'income' AND substr(due_date, 1, 7) = ? THEN amount_cents END), 0) AS receberMes,
+          COUNT(CASE WHEN type = 'income' AND due_date < ? THEN 1 END) AS "nAtrasado",
+          COALESCE(SUM(CASE WHEN type = 'income' AND substr(due_date, 1, 7) = ? THEN amount_cents END), 0) AS "receberMes",
           COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents END), 0) AS pagar,
-          COUNT(CASE WHEN type = 'expense' THEN 1 END) AS nPagar
+          COUNT(CASE WHEN type = 'expense' THEN 1 END) AS "nPagar"
         FROM transactions WHERE clinic_id = ? AND status = 'pending'
       `, [hojeStr, hojeStr, atual, cid]);
     const recMesTodo = mapa.get(atual)?.rec || 0;
@@ -1266,7 +1273,7 @@ export function createGrowthAdminRouter(db) {
         SELECT t.id, t.description, t.amount_cents, t.method, t.paid_at, p.name AS patient_name
         FROM transactions t LEFT JOIN patients p ON p.id = t.patient_id
         WHERE t.clinic_id = ? AND t.status = 'paid' AND t.type = 'income'
-        ORDER BY t.paid_at DESC LIMIT 7
+        ORDER BY t.paid_at DESC NULLS LAST LIMIT 7
       `, [cid]))
       .map((r) => ({ id: r.id, description: r.description, amountCents: r.amount_cents, method: r.method, paidAt: r.paid_at, patientName: r.patient_name || "" }));
     const pct = (a, b) => (b !== 0 ? Math.round(((a - b) / Math.abs(b)) * 1000) / 10 : null);
@@ -1583,7 +1590,9 @@ export function createGrowthAdminRouter(db) {
     const body = req.body || {};
 
     const out = await db.tx(async (tx) => {
-    let nextSlug = clinic.slug;
+    // Padrão dos campos vem da linha relida dentro da tx, não do req.clinic (que pode estar velho).
+    const cur = (await tx.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [clinic.id])) || clinic;
+    let nextSlug = cur.slug;
     if (body.slug != null && String(body.slug).trim() !== "") {
       const cleaned = slugify(body.slug);
       if (cleaned.length < 3) {
@@ -1596,37 +1605,37 @@ export function createGrowthAdminRouter(db) {
       nextSlug = cleaned;
     }
 
-    const nextPalette = body.palette != null ? String(body.palette).trim().toLowerCase() : clinic.palette;
+    const nextPalette = body.palette != null ? String(body.palette).trim().toLowerCase() : cur.palette;
     const preset = PALETTE_PRESETS.find((p) => p.key === nextPalette);
     let nextPrimaryColor =
       body.primaryColor != null
         ? String(body.primaryColor).trim()
         : preset && body.palette != null
           ? preset.primaryColor
-          : clinic.primary_color;
+          : cur.primary_color;
     if (!/^#[0-9a-fA-F]{6}$/.test(nextPrimaryColor)) {
-      nextPrimaryColor = preset?.primaryColor || clinic.primary_color || "#1a5cff";
+      nextPrimaryColor = preset?.primaryColor || cur.primary_color || "#1a5cff";
     }
 
-    const nextPixKey = body.pixKey != null ? String(body.pixKey).trim().slice(0, 140) : clinic.pix_key;
+    const nextPixKey = body.pixKey != null ? String(body.pixKey).trim().slice(0, 140) : cur.pix_key;
     const nextPixKeyType =
       body.pixKeyType != null && String(body.pixKeyType).trim()
         ? String(body.pixKeyType).trim()
         : body.pixKey != null
           ? detectPixKeyType(nextPixKey)
-          : clinic.pix_key_type;
+          : cur.pix_key_type;
 
     const nextOpeningHours =
       body.openingHours != null
-        ? JSON.stringify(sanitizeOpeningHours(body.openingHours, safeJsonParse(clinic.opening_hours_json, DEFAULT_OPENING_HOURS)))
-        : clinic.opening_hours_json;
+        ? JSON.stringify(sanitizeOpeningHours(body.openingHours, safeJsonParse(cur.opening_hours_json, DEFAULT_OPENING_HOURS)))
+        : cur.opening_hours_json;
     const nextGallery =
-      body.gallery != null ? JSON.stringify(sanitizeGallery(body.gallery)) : clinic.gallery_json;
+      body.gallery != null ? JSON.stringify(sanitizeGallery(body.gallery)) : cur.gallery_json;
     const nextTestimonials =
       body.testimonials != null
         ? JSON.stringify(sanitizeTestimonials(body.testimonials))
-        : clinic.testimonials_json;
-    const nextFaqs = body.faqs != null ? JSON.stringify(sanitizeFaqs(body.faqs)) : clinic.faqs_json;
+        : cur.testimonials_json;
+    const nextFaqs = body.faqs != null ? JSON.stringify(sanitizeFaqs(body.faqs)) : cur.faqs_json;
 
     const nowIso = new Date().toISOString();
 
@@ -1666,36 +1675,36 @@ export function createGrowthAdminRouter(db) {
         updated_at = ?
       WHERE id = ?
     `, [nextSlug,
-      body.name != null ? String(body.name).trim().slice(0, 140) || clinic.name : clinic.name,
-      body.specialty != null ? String(body.specialty).trim().slice(0, 160) : clinic.specialty,
-      body.tagline != null ? String(body.tagline).trim().slice(0, 240) : clinic.tagline,
-      body.heroHeadline != null ? String(body.heroHeadline).trim().slice(0, 240) : clinic.hero_headline,
-      body.heroSubheadline != null ? String(body.heroSubheadline).trim().slice(0, 420) : clinic.hero_subheadline,
+      body.name != null ? String(body.name).trim().slice(0, 140) || cur.name : cur.name,
+      body.specialty != null ? String(body.specialty).trim().slice(0, 160) : cur.specialty,
+      body.tagline != null ? String(body.tagline).trim().slice(0, 240) : cur.tagline,
+      body.heroHeadline != null ? String(body.heroHeadline).trim().slice(0, 240) : cur.hero_headline,
+      body.heroSubheadline != null ? String(body.heroSubheadline).trim().slice(0, 420) : cur.hero_subheadline,
       nextPalette || "azul",
       nextPrimaryColor,
-      body.phone != null ? String(body.phone).trim().slice(0, 40) : clinic.phone,
-      body.whatsapp != null ? normalizePhoneDigits(body.whatsapp) || String(body.whatsapp).trim().slice(0, 40) : clinic.whatsapp,
-      body.email != null ? String(body.email).trim().slice(0, 120) : clinic.email,
-      body.address != null ? String(body.address).trim().slice(0, 240) : clinic.address,
-      body.city != null ? String(body.city).trim().slice(0, 80) : clinic.city,
-      body.state != null ? String(body.state).trim().toUpperCase().slice(0, 2) : clinic.state,
-      body.mapsUrl != null ? String(body.mapsUrl).trim().slice(0, 400) : clinic.maps_url,
-      body.googleRating != null ? Math.min(5, Math.max(1, Number(body.googleRating) || 4.9)) : clinic.google_rating,
-      body.googleReviewsCount != null ? Math.max(0, Math.round(Number(body.googleReviewsCount) || 0)) : clinic.google_reviews_count,
+      body.phone != null ? String(body.phone).trim().slice(0, 40) : cur.phone,
+      body.whatsapp != null ? normalizePhoneDigits(body.whatsapp) || String(body.whatsapp).trim().slice(0, 40) : cur.whatsapp,
+      body.email != null ? String(body.email).trim().slice(0, 120) : cur.email,
+      body.address != null ? String(body.address).trim().slice(0, 240) : cur.address,
+      body.city != null ? String(body.city).trim().slice(0, 80) : cur.city,
+      body.state != null ? String(body.state).trim().toUpperCase().slice(0, 2) : cur.state,
+      body.mapsUrl != null ? String(body.mapsUrl).trim().slice(0, 400) : cur.maps_url,
+      body.googleRating != null ? Math.min(5, Math.max(1, Number(body.googleRating) || 4.9)) : cur.google_rating,
+      body.googleReviewsCount != null ? Math.max(0, Math.round(Number(body.googleReviewsCount) || 0)) : cur.google_reviews_count,
       nextPixKey,
       nextPixKeyType,
-      body.pixMerchantName != null ? String(body.pixMerchantName).trim().slice(0, 40) : clinic.pix_merchant_name,
-      body.pixMerchantCity != null ? String(body.pixMerchantCity).trim().slice(0, 40) : clinic.pix_merchant_city,
-      body.depositPolicy != null ? String(body.depositPolicy).trim().slice(0, 320) : clinic.deposit_policy,
-      body.depositRequired != null ? (body.depositRequired ? 1 : 0) : clinic.deposit_required,
-      body.avgTicketCents != null ? Math.max(0, Math.round(Number(body.avgTicketCents) || 0)) : clinic.avg_ticket_cents,
+      body.pixMerchantName != null ? String(body.pixMerchantName).trim().slice(0, 40) : cur.pix_merchant_name,
+      body.pixMerchantCity != null ? String(body.pixMerchantCity).trim().slice(0, 40) : cur.pix_merchant_city,
+      body.depositPolicy != null ? String(body.depositPolicy).trim().slice(0, 320) : cur.deposit_policy,
+      body.depositRequired != null ? (body.depositRequired ? 1 : 0) : cur.deposit_required,
+      body.avgTicketCents != null ? Math.max(0, Math.round(Number(body.avgTicketCents) || 0)) : cur.avg_ticket_cents,
       nextOpeningHours,
-      body.openingHoursLabel != null ? String(body.openingHoursLabel).trim().slice(0, 140) : clinic.opening_hours_label,
-      body.heroImage != null ? String(body.heroImage).trim().slice(0, 300) : clinic.hero_image,
+      body.openingHoursLabel != null ? String(body.openingHoursLabel).trim().slice(0, 140) : cur.opening_hours_label,
+      body.heroImage != null ? String(body.heroImage).trim().slice(0, 300) : cur.hero_image,
       nextGallery,
       nextTestimonials,
       nextFaqs,
-      body.tvNotice != null ? String(body.tvNotice).trim().slice(0, 300) : clinic.tv_notice,
+      body.tvNotice != null ? String(body.tvNotice).trim().slice(0, 300) : cur.tv_notice,
       nowIso,
       clinic.id]);
 
@@ -2663,13 +2672,13 @@ export function createGrowthAdminRouter(db) {
 
   async function handleUpdateWebhook(req, res) {
     const clinic = req.clinic;
-    const existing = await db.one("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
-    if (!existing) {
+    const found = await db.one("SELECT id FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    if (!found) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
 
     const body = req.body || {};
-    let nextUrl = existing.url;
+    let checkedUrl = null;
     if (body.url != null) {
       const urlCheck = validateWebhookUrl(body.url);
       if (!urlCheck.ok) {
@@ -2680,28 +2689,36 @@ export function createGrowthAdminRouter(db) {
       } catch (err) {
         return res.status(400).json({ error: err?.message || "Endereço não permitido.", code: "URL_NOT_PUBLIC" });
       }
-      nextUrl = urlCheck.url;
+      checkedUrl = urlCheck.url;
     }
 
-    const nextName = body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name;
-    const nextEvents =
-      Array.isArray(body.events) && body.events.length > 0
-        ? JSON.stringify(Array.from(new Set(body.events.map((e) => String(e).trim()).filter(Boolean))))
-        : existing.events_json;
-    const nextActive = body.active != null ? (body.active ? 1 : 0) : existing.active;
-    let nextSecret = existing.secret;
-    let rotatedSecret = null;
-    if (body.rotateSecret) {
-      nextSecret = `whsec_${crypto.randomBytes(18).toString("hex")}`;
-      rotatedSecret = nextSecret;
-    } else if (body.secret != null && String(body.secret).trim()) {
-      nextSecret = String(body.secret).trim().slice(0, 160);
-    }
-
-    await db.run(`
-      UPDATE webhooks SET name = ?, url = ?, secret = ?, events_json = ?, active = ?
-      WHERE id = ? AND clinic_id = ?
-    `, [nextName, nextUrl, nextSecret, nextEvents, nextActive, existing.id, clinic.id]);
+    // Releitura e gravação na mesma tx, depois da checagem de DNS (que é lenta e fica fora da tx).
+    const out = await db.tx(async (tx) => {
+      const existing = await tx.one("SELECT * FROM webhooks WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+      if (!existing) return null;
+      const nextUrl = checkedUrl ?? existing.url;
+      const nextName = body.name != null ? String(body.name).trim().slice(0, 120) || existing.name : existing.name;
+      const nextEvents =
+        Array.isArray(body.events) && body.events.length > 0
+          ? JSON.stringify(Array.from(new Set(body.events.map((e) => String(e).trim()).filter(Boolean))))
+          : existing.events_json;
+      const nextActive = body.active != null ? (body.active ? 1 : 0) : existing.active;
+      let nextSecret = existing.secret;
+      let rotatedSecret = null;
+      if (body.rotateSecret) {
+        nextSecret = `whsec_${crypto.randomBytes(18).toString("hex")}`;
+        rotatedSecret = nextSecret;
+      } else if (body.secret != null && String(body.secret).trim()) {
+        nextSecret = String(body.secret).trim().slice(0, 160);
+      }
+      await tx.run(`
+        UPDATE webhooks SET name = ?, url = ?, secret = ?, events_json = ?, active = ?
+        WHERE id = ? AND clinic_id = ?
+      `, [nextName, nextUrl, nextSecret, nextEvents, nextActive, existing.id, clinic.id]);
+      return { existing, nextUrl, nextName, nextEvents, nextActive, nextSecret, rotatedSecret };
+    });
+    if (!out) return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
+    const { existing, nextUrl, nextName, nextEvents, nextActive, nextSecret, rotatedSecret } = out;
 
     return res.json({
       webhook: {
@@ -2754,7 +2771,7 @@ export function createGrowthAdminRouter(db) {
   });
 
   router.get("/webhooks/logs", async (req, res) => {
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 40)));
+    const limit = clampLimit(req.query.limit, 40, 100);
     const rows = await db.all(`
         SELECT l.*, w.name AS webhook_name, w.url AS webhook_url
         FROM webhook_logs l
@@ -2788,7 +2805,7 @@ export function createGrowthAdminRouter(db) {
     if (!hook) {
       return res.status(404).json({ error: "Webhook não encontrado.", code: "NOT_FOUND" });
     }
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
+    const limit = clampLimit(req.query.limit, 30, 100);
     const rows = await db.all("SELECT * FROM webhook_logs WHERE webhook_id = ? AND clinic_id = ? ORDER BY created_at DESC LIMIT ?", [hook.id, clinic.id, limit]);
 
     return res.json({
@@ -2844,7 +2861,7 @@ export function createPublicApiV1Router(db) {
 
   router.get("/patients", requireRead, attachClinic, async (req, res) => {
     const clinic = req.clinic;
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+    const limit = clampLimit(req.query.limit, 50, 200);
     const conditions = ["clinic_id = ?", "archived_at IS NULL"];
     const params = [clinic.id];
 
