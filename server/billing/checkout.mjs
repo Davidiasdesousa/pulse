@@ -30,8 +30,12 @@ import { asaasConfigurado, cicloDoPlano, createAsaasClient } from "./asaas.mjs";
 import { lerFeatures } from "./catalogo.mjs";
 import { assinaturaAtual } from "./estado.mjs";
 
-/** Checkout reservado ha mais que isso sem id do Asaas foi abandonado (queda no meio). */
-const RESERVA_MS = 2 * 60_000;
+/**
+ * Checkout reservado ha mais que isso sem id do Asaas foi abandonado (queda no meio). Maior que o
+ * pior caso das chamadas ao Asaas num checkout (ate 8 chamadas de 15 s = 2 min; revisao M8,
+ * menor 5), para uma tentativa lenta nao ser tomada por "abandonada" no meio.
+ */
+export const RESERVA_MS = 5 * 60_000;
 const PLANO_ID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const HOJE_SP = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
 
@@ -296,7 +300,20 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
         log?.warn?.(`[cobranca] checkout da conta ${accountId}: assinatura ${assinatura.id} ja existia no Asaas (reserva ${reservaId}); adotada`);
         // Reserva reaproveitada com outro plano: o valor do Asaas acompanha o plano escolhido agora.
         if (typeof assinatura.value === "number" && Math.round(assinatura.value * 100) !== Number(plano.price_cents)) {
-          await asaasCli.updateSubscription(assinatura.id, { valueCents: Number(plano.price_cents), cycle: ciclo, description: descricao, updatePendingPayments: true });
+          try {
+            await asaasCli.updateSubscription(assinatura.id, { valueCents: Number(plano.price_cents), cycle: ciclo, description: descricao, updatePendingPayments: true });
+          } catch (e) {
+            // Revisao M8 (menor 5): a assinatura existe e esta viva no Asaas; um 4xx aqui nao pode
+            // desfazer a reserva (a viva ficaria orfa). Fica para conferir e a proxima tentativa
+            // (passado RESERVA_MS) adota de novo e tenta atualizar.
+            const code = String(/** @type {any} */ (e)?.code || "ERRO").slice(0, 60);
+            log?.error?.(`[cobranca] checkout da conta ${accountId}: assinatura ${assinatura.id} adotada, mas o valor nao foi atualizado (${code}); conferir`);
+            await db.run("UPDATE subscriptions SET last_error = ? WHERE id = ? AND asaas_subscription_id IS NULL", [
+              `conferir: assinatura ${String(assinatura.id).slice(0, 80)} adotada, valor nao atualizado (${code})`,
+              reservaId,
+            ]);
+            return erro(res, 502, "Não foi possível falar com o Asaas agora. Tente de novo em instantes.", "ASAAS_FAILED");
+          }
         }
       } else {
         try {

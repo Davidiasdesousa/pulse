@@ -51,7 +51,10 @@ before(async () => {
         const filtrar = (lista) => lista.filter((x) => Object.entries(Object.fromEntries(u.searchParams)).every(([k, v]) => ["limit", "offset"].includes(k) || String(x[k]) === v));
         if (req.method === "GET" && u.pathname === "/v3/customers") return responder(200, { hasMore: false, data: filtrar(criados.customers) });
         if (req.method === "GET" && u.pathname === "/v3/subscriptions") return responder(200, { hasMore: false, data: filtrar(criados.subscriptions) });
-        if (req.method === "PUT" && u.pathname.startsWith("/v3/subscriptions/")) return responder(200, { object: "subscription", id: u.pathname.split("/").pop() });
+        if (req.method === "PUT" && u.pathname.startsWith("/v3/subscriptions/")) {
+          if (comportamento.falharAtualizacao) return responder(400, { errors: [{ code: "invalid_action", description: "Nao permitido" }] });
+          return responder(200, { object: "subscription", id: u.pathname.split("/").pop() });
+        }
         if (req.method === "GET" && u.pathname === "/v3/payments") {
           return responder(200, { hasMore: false, totalCount: 1, limit: 1, offset: 0, data: [{ id: `pay_falso_${n}`, invoiceUrl: `https://sandbox.asaas.com/i/fatura_${n}`, dueDate: "2026-12-20", status: "PENDING" }] });
         }
@@ -271,6 +274,35 @@ test("I3 cliente: busca pela referencia (id da conta) antes de criar; rede caida
   await A.db.run("UPDATE subscriptions SET updated_at = ? WHERE id = ?", [new Date(Date.now() - 10 * 60_000).toISOString(), reserva.id]);
   assert.equal((await ir5({ planId: "essencial" })).status, 201);
   assert.deepEqual((await A.db.all("SELECT id FROM subscriptions WHERE account_id = 'acc_i3_5'")).map((x) => x.id), [reserva.id]);
+});
+
+test("menor 5 (revisao M8): na adocao, 4xx ao atualizar o valor nao desfaz a reserva da assinatura viva; marca para conferir e a proxima tentativa resolve", async () => {
+  const { RESERVA_MS } = await import("../server/billing/checkout.mjs");
+  assert.ok(RESERVA_MS >= 5 * 60_000, "reserva maior que o pior caso das chamadas ao Asaas (8 x 15 s)");
+  const ir = await contaNova(6);
+  const velho = new Date(Date.now() - 10 * 60_000).toISOString();
+  await A.db.run("UPDATE accounts SET asaas_customer_id = 'cus_i3_6' WHERE id = 'acc_i3_6'");
+  await A.db.run("INSERT INTO subscriptions (id, account_id, plan_id, status, created_at, updated_at) VALUES ('sub_reserva_m5', 'acc_i3_6', 'essencial', 'pending', ?, ?)", [velho, velho]);
+  criados.subscriptions.push({ object: "subscription", id: "sub_asaas_viva_m5", customer: "cus_i3_6", externalReference: "sub_reserva_m5", value: 99, status: "ACTIVE" });
+  comportamento.falharAtualizacao = true;
+  let r;
+  try {
+    r = await ir({ planId: "profissional" });
+  } finally {
+    comportamento.falharAtualizacao = false;
+  }
+  assert.deepEqual([r.status, r.json.code], [502, "ASAAS_FAILED"]);
+  let sub = await A.db.one("SELECT status, asaas_subscription_id, last_error, cancelled_at FROM subscriptions WHERE id = 'sub_reserva_m5'");
+  assert.equal(sub.status, "pending", "a reserva da assinatura viva nao e desfeita");
+  assert.equal(sub.cancelled_at, null);
+  assert.match(sub.last_error, /conferir/);
+  assert.match(sub.last_error, /sub_asaas_viva_m5/);
+  // Proxima tentativa (passado o prazo da reserva): adota e atualiza o valor.
+  await A.db.run("UPDATE subscriptions SET updated_at = ? WHERE id = 'sub_reserva_m5'", [velho]);
+  r = await ir({ planId: "profissional" });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  sub = await A.db.one("SELECT status, asaas_subscription_id, last_error FROM subscriptions WHERE id = 'sub_reserva_m5'");
+  assert.deepEqual([sub.asaas_subscription_id, sub.last_error], ["sub_asaas_viva_m5", null]);
 });
 
 // Revisao M7b, I4: plano publico; upgrade so no pagamento da fatura com o valor novo.
