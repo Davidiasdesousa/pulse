@@ -166,7 +166,28 @@ test("modo SaaS: /setup responde 404 e o /me nao pede instalacao", async () => {
   const me = await (await fetchReal(`${base}/api/auth/me`)).json();
   assert.equal(me.needsSetup, false);
   assert.equal(me.signupOpen, true);
-  assert.equal(me.passwordResetAvailable, true);
+  // Sem SMTP o link de redefinicao nunca chegaria: a tela nao oferece.
+  assert.equal(me.passwordResetAvailable, false);
+  process.env.PULSO_SMTP_HOST = "smtp.exemplo.com";
+  try {
+    assert.equal((await (await fetchReal(`${base}/api/auth/me`)).json()).passwordResetAvailable, true);
+  } finally {
+    delete process.env.PULSO_SMTP_HOST;
+  }
+});
+
+test("boot SaaS: Turnstile com segredo e sem chave do site falha; sem SMTP avisa alto no log", async () => {
+  const { validarConfigSaas } = await import("../server/contas.mjs");
+  const env = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test" };
+  const avisos = [];
+  const log = { error: (m) => avisos.push(m) };
+  assert.throws(() => validarConfigSaas({ ...env, PULSO_TURNSTILE_SECRET: "x" }, log), /PULSO_TURNSTILE_SITE_KEY/);
+  validarConfigSaas(env, log);
+  assert.equal(avisos.length, 1);
+  assert.match(avisos[0], /PULSO_SMTP_HOST/);
+  validarConfigSaas({ ...env, PULSO_SMTP_HOST: "smtp.x", PULSO_TURNSTILE_SECRET: "x", PULSO_TURNSTILE_SITE_KEY: "y" }, log);
+  assert.equal(avisos.length, 1, "configurado: sem aviso");
+  validarConfigSaas({}, log); // fora do SaaS nada e exigido
 });
 
 test("fora do modo SaaS o cadastro nao existe (404)", async () => {

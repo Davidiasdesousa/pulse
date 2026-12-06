@@ -84,7 +84,7 @@ export async function createApp({
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
   const log = silent ? {} : console;
-  validarConfigSaas(); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
+  validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
   const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
   let db;
   if (providedDb) {

@@ -11,8 +11,17 @@ export function isSaasMode() {
  * Configuracao obrigatoria do modo SaaS, conferida no boot. Sem PULSO_PUBLIC_URL os links dos
  * e-mails e das rotas publicas dependeriam do Host do pedido (forjavel).
  */
-export function validarConfigSaas(env = process.env) {
+export function validarConfigSaas(env = process.env, log = console) {
   if (env.PULSO_SAAS !== "1") return;
+  if (env.PULSO_TURNSTILE_SECRET && !env.PULSO_TURNSTILE_SITE_KEY) {
+    throw new Error("PULSO_TURNSTILE_SECRET sem PULSO_TURNSTILE_SITE_KEY: o cadastro ficaria sem captcha na tela e recusaria todos");
+  }
+  if (!env.PULSO_SMTP_HOST) {
+    log.error?.(
+      "[pulso] ATENCAO: PULSO_SAAS=1 sem PULSO_SMTP_HOST. Nenhum e-mail sai (verificacao, redefinicao de senha);" +
+        ' a tela de login nao oferece "Esqueci minha senha". Configure o SMTP antes de abrir o cadastro.',
+    );
+  }
   let url = null;
   try {
     url = new URL(String(env.PULSO_PUBLIC_URL || ""));
@@ -29,7 +38,8 @@ export function metaConta() {
   return {
     signupOpen: isSaasMode(),
     turnstileSiteKey: process.env.PULSO_TURNSTILE_SECRET ? process.env.PULSO_TURNSTILE_SITE_KEY || "" : "",
-    passwordResetAvailable: isSaasMode() || Boolean(process.env.PULSO_SMTP_HOST),
+    // So com SMTP: sem ele o link nunca chegaria (no SaaS o boot avisa alto).
+    passwordResetAvailable: Boolean(process.env.PULSO_SMTP_HOST),
   };
 }
 
