@@ -59,8 +59,12 @@ test("mensagens seguidas de um contato novo com agente de triagem: 1 evento 'Ate
     await wa.handleInbound(clinicId, { phone: "5511900000003", name: "C", text: `oi ${i}`, waId: `tri-${i}` });
   }
   // Os ouvintes de onInbound nao sao aguardados: espera a contagem estabilizar (teto de 3 s).
+  // So os eventos deste contato: ganchos dos testes anteriores (10 mensagens cada, um por vez
+  // na trava da conversa no Postgres) ainda podem estar rodando e, com o agente ja criado
+  // aqui, atribuir as conversas deles.
   const contarEventos = () => db.one(
-    "SELECT COUNT(*) AS n FROM wa_messages WHERE clinic_id = ? AND direction = 'event' AND body LIKE 'Atendida pelo agente%'",
+    `SELECT COUNT(*) AS n FROM wa_messages m JOIN wa_contacts c ON c.id = m.contact_id
+     WHERE m.clinic_id = ? AND c.phone = '5511900000003' AND m.direction = 'event' AND m.body LIKE 'Atendida pelo agente%'`,
     [clinicId],
   );
   let ev = await contarEventos();

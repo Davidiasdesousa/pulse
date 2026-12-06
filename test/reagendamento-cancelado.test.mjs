@@ -80,13 +80,24 @@ test("cancelamento simultâneo ao reagendamento: a consulta cancelada não é re
   const canc = postar(`/api/public/confirm/${token}`, { action: "cancel", reason: "imprevisto" });
   const [rReag, rCanc] = await Promise.all([reag, canc]);
   assert.equal(rCanc.status, 200);
-  assert.equal(rReag.status, 409, "o reagendamento nao pode reviver a consulta cancelada");
-  assert.equal((await rReag.json()).code, "ALREADY_CANCELLED");
   const row = await db.one("SELECT status, starts_at, notes FROM appointments WHERE confirm_token = ?", [token]);
-  assert.equal(row.status, "cancelled");
-  assert.equal(row.starts_at, ctx.slots[0].startsAt);
+  // O cancelamento sempre vale e nunca e desfeito, quem quer que chegue antes na tx.
+  assert.equal(row.status, "cancelled", "o reagendamento nao pode reviver a consulta cancelada");
   assert.ok(row.notes.includes("Cancelado pelo paciente"));
-  assert.ok(!row.notes.includes("Reagendado"));
+  // A ordem de disparo nao garante a ordem de chegada na tx (I/O de rede): vale qualquer um dos
+  // dois desfechos consistentes, conforme quem pegou a trava da consulta primeiro.
+  if (rReag.status === 409) {
+    // Cancelamento antes: o reagendamento e recusado e a consulta fica onde estava.
+    assert.equal((await rReag.json()).code, "ALREADY_CANCELLED");
+    assert.equal(row.starts_at, ctx.slots[0].startsAt);
+    assert.ok(!row.notes.includes("Reagendado"));
+  } else {
+    // Reagendamento antes: valeu, e o cancelamento veio depois (o horario novo fica livre).
+    assert.equal(rReag.status, 200);
+    assert.equal(row.starts_at, alvo.startsAt);
+    assert.ok(row.notes.includes("Reagendado"));
+    assert.ok(row.notes.indexOf("Reagendado") < row.notes.indexOf("Cancelado pelo paciente"));
+  }
 });
 
 // Sem corrida (chamadas em sequência). Horário próprio (slots[3]): o slots[1] é disputado pelo
