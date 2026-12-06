@@ -238,8 +238,10 @@ if (bancoPg) {
 }
 let app;
 let db;
+/** @type {import("../server/jobs/boss.mjs").Jobs} */
+let jobs;
 try {
-  ({ app, db } = await createApp({
+  ({ app, db, jobs } = await createApp({
     ...(bancoPg ? { databaseUrl: bancoPg.url } : { dbPath: tmpDb }),
     silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
   }));
@@ -2614,6 +2616,15 @@ try {
       try {
         const t = await httpJson(`/api/admin/webhooks/${wid}/test`, { method: "POST", headers: H, body: "{}" });
         assert.ok(!JSON.stringify(t.json || {}).includes("segredo-da-nuvem"), "a resposta interna não volta para a clínica");
+        // Evento de verdade vai pela fila (M3-T2): espera o job; o porteiro barra e não retenta.
+        const { dispatchWebhookEvent } = await import("../server/webhooks.mjs");
+        const { clinic_id: whClinic } = await db.one("SELECT clinic_id FROM webhooks WHERE id = ?", [wid]);
+        const ids = await dispatchWebhookEvent(db, whClinic, "appointment.created", { teste: "ssrf" });
+        assert.equal(ids.length, 1, "o evento virou um job webhook.deliver");
+        await jobs.drain({ queues: ["webhook.deliver"] });
+        const logs = await db.all("SELECT ok, request_body FROM webhook_logs WHERE webhook_id = ? AND request_body LIKE '%ssrf%'", [wid]);
+        assert.equal(logs.length, 1, "uma tentativa registrada, sem retentativa de endereço barrado");
+        assert.equal(Number(logs[0].ok), 0);
       } finally {
         if (antes === undefined) delete process.env.PULSO_ALLOW_PRIVATE_GATEWAYS;
         else process.env.PULSO_ALLOW_PRIVATE_GATEWAYS = antes;
