@@ -52,6 +52,7 @@ before(async () => {
         if (req.method === "GET" && u.pathname === "/v3/customers") return responder(200, { hasMore: false, data: filtrar(criados.customers) });
         if (req.method === "GET" && u.pathname === "/v3/subscriptions") return responder(200, { hasMore: false, data: filtrar(criados.subscriptions) });
         if (req.method === "PUT" && u.pathname.startsWith("/v3/subscriptions/")) {
+          if (comportamento.atrasoPut) return setTimeout(() => responder(200, { object: "subscription", id: u.pathname.split("/").pop() }), comportamento.atrasoPut);
           if (comportamento.falharAtualizacao) return responder(400, { errors: [{ code: "invalid_action", description: "Nao permitido" }] });
           return responder(200, { object: "subscription", id: u.pathname.split("/").pop() });
         }
@@ -374,6 +375,35 @@ test("menor 7 (revisao M8): a troca compara o preco com o plano da conta (sob me
   } finally {
     await A.db.run("UPDATE plans SET price_cents = 0 WHERE id = 'agencia'");
   }
+});
+
+test("menor 8 (revisao M8): trocas de plano ao mesmo tempo: uma so passa (as outras 409), e o Asaas e o banco ficam no mesmo plano", async () => {
+  const ir = await contaNova(8);
+  const agora = new Date().toISOString();
+  await A.db.run("UPDATE accounts SET plan_id = 'essencial' WHERE id = 'acc_i3_8'");
+  await A.db.run(
+    "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES ('sub_m8', 'acc_i3_8', 'essencial', 'active', 'sub_asaas_m8', ?, ?)",
+    [agora, agora],
+  );
+  comportamento.atrasoPut = 300;
+  const antes = pedidos.length;
+  let rs;
+  try {
+    rs = await Promise.all(["profissional", "essencial", "profissional", "essencial"].map((planId) => ir({ planId })));
+  } finally {
+    comportamento.atrasoPut = 0;
+  }
+  const ok = rs.filter((r) => r.status === 200);
+  assert.equal(ok.length, 1, rs.map((r) => `${r.status}:${r.json.code || ""}`).join(","));
+  assert.ok(rs.filter((r) => r.status !== 200).every((r) => r.json.code === "CHECKOUT_IN_PROGRESS" || r.json.code === "SAME_PLAN"));
+  const puts = pedidos.slice(antes).filter((p) => p.method === "PUT");
+  assert.equal(puts.length, 1, "uma chamada so ao Asaas");
+  const sub = await A.db.one("SELECT pending_plan_id, change_reserved_at FROM subscriptions WHERE id = 'sub_m8'");
+  assert.equal(sub.pending_plan_id, "profissional");
+  assert.equal(puts[0].body.value, 199);
+  assert.equal(sub.change_reserved_at, null, "a reserva da troca e solta no fim");
+  // Depois da primeira, a seguinte passa.
+  assert.equal((await ir({ planId: "essencial" })).status, 200);
 });
 
 test("superadmin forca cancelled: cancela a assinatura no Asaas (fora da tx); falha do Asaas vira aviso e auditoria (Minor 3)", async () => {

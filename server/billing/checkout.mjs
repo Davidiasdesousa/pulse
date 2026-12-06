@@ -18,7 +18,8 @@
 // tx 2) e reaproveitada pela proxima tentativa, com o mesmo id. A reserva so e desfeita em 4xx
 // definitivo do Asaas.
 //
-// Troca de plano (I4): so planos publicos. Upgrade (preco maior) fica em
+// Troca de plano (I4): so planos publicos. Uma por vez (revisao M8, menor 8): a tx 1 marca
+// `subscriptions.change_reserved_at` na trava `billing-account` e a tx 2 (ou a falha) solta. Upgrade (preco maior) fica em
 // `subscriptions.pending_plan_id` e so vale no PAGO de uma fatura com o valor novo (estado.mjs);
 // downgrade vale na hora.
 import express from "express";
@@ -182,11 +183,16 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
         return { modo: "criar", conta, sub: { id: atual.id } };
       }
       if (atual) {
+        // Revisao M8 (menor 8): uma troca por vez (a chamada ao Asaas roda fora da tx).
+        if (atual.change_reserved_at && quando.getTime() - new Date(atual.change_reserved_at).getTime() < RESERVA_MS) {
+          return { erro: [409, "Já existe uma troca de plano em andamento. Aguarde um instante.", "CHECKOUT_IN_PROGRESS"] };
+        }
         if (atual.pending_plan_id === planId) return { erro: [409, "Este plano já está contratado e vale no pagamento da próxima fatura.", "SAME_PLAN"] };
         if ((conta.plan_id || atual.plan_id) === planId && !atual.pending_plan_id) return { erro: [409, "A conta já está neste plano.", "SAME_PLAN"] };
         // Revisao M8 (menor 7): compara com o plano que vale na conta (pode ser o sob medida do
         // superadmin), nao com o da assinatura.
         const planoAtual = await tx.one("SELECT price_cents FROM plans WHERE id = ?", [conta.plan_id || atual.plan_id]);
+        await tx.run("UPDATE subscriptions SET change_reserved_at = ? WHERE id = ?", [quando.toISOString(), atual.id]);
         return { modo: "trocar", conta, sub: atual, upgrade: Number(plano.price_cents) > Number(planoAtual?.price_cents || 0) };
       }
       if (!conta.asaas_customer_id && !cpfCnpj) return { erro: [400, "Informe o CPF ou CNPJ de quem paga.", "CPF_CNPJ_REQUIRED"] };
@@ -214,6 +220,7 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
         });
       } catch (e) {
         log?.error?.(`[cobranca] troca de plano da conta ${accountId} falhou no Asaas: ${/** @type {any} */ (e)?.code || e}`);
+        await db.run("UPDATE subscriptions SET change_reserved_at = NULL WHERE id = ?", [r1.sub.id]);
         return erro(res, 502, "Não foi possível trocar o plano no Asaas agora. Tente de novo em instantes.", "ASAAS_FAILED");
       }
       await db.tx(async (tx) => {
@@ -222,11 +229,11 @@ export function createBillingRouter(db, { asaas = null, env = process.env, log =
         const iso = agora().toISOString();
         if (r1.upgrade) {
           // Upgrade: a conta segue no plano atual ate o PAGO de uma fatura com o valor novo.
-          await tx.run("UPDATE subscriptions SET pending_plan_id = ?, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
+          await tx.run("UPDATE subscriptions SET pending_plan_id = ?, change_reserved_at = NULL, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
           return;
         }
         // Downgrade (ou desistir de um upgrade pendente): vale na hora.
-        await tx.run("UPDATE subscriptions SET plan_id = ?, pending_plan_id = NULL, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
+        await tx.run("UPDATE subscriptions SET plan_id = ?, pending_plan_id = NULL, change_reserved_at = NULL, last_error = NULL, updated_at = ? WHERE id = ?", [planId, iso, r1.sub.id]);
         if (["active", "overdue", "read_only"].includes(conta.status) && r1.sub.status !== "pending") {
           await tx.run("UPDATE accounts SET plan_id = ?, updated_at = ? WHERE id = ?", [planId, iso, accountId]);
         }

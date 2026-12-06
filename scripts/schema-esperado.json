@@ -773,6 +773,7 @@
       "account_id": {"tipo":"text","notnull":true,"def":null},
       "asaas_subscription_id": {"tipo":"text","notnull":false,"def":null},
       "cancelled_at": {"tipo":"text","notnull":false,"def":null},
+      "change_reserved_at": {"tipo":"text","notnull":false,"def":null},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "current_period_end": {"tipo":"text","notnull":false,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
