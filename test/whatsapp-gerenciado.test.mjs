@@ -155,6 +155,9 @@ test("M5-T2: webhook só com o token da clínica; token velho para de valer ao r
   // Evento de outra instância com o token desta clínica: ignorado.
   const outra = await postar(`?token=${novo}`, { ...ev, instance: "pulso_outra" });
   assert.deepEqual(await outra.json(), { ok: true, queued: 0 });
+  // Sem `instance` (revisão do M5a, menor 3): também ignorado.
+  const { instance: _sem, ...semInstancia } = ev;
+  assert.deepEqual(await (await postar(`?token=${novo}`, semInstancia)).json(), { ok: true, queued: 0 });
   assert.deepEqual(await (await postar(`?token=${novo}`)).json(), { ok: true, queued: 1 });
   await drenar();
   const st = await (await api("/qr")).json();

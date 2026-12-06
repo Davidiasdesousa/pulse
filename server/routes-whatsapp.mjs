@@ -827,8 +827,9 @@ export function createWhatsAppWebhookRouter(db, wa, { jobs = null } = {}) {
    */
   async function webhookGerenciado(clinicId, body, res) {
     const ev = parseEvolutionEvent(body);
-    // Evento de outra instancia com o token desta clinica: ignora (nao mistura clinicas).
-    if (!ev || (body.instance && body.instance !== nomeDaInstancia(clinicId))) return res.json({ ok: true, queued: 0 });
+    // Evento de outra instancia (ou sem `instance`) com o token desta clinica: ignora (nao mistura
+    // clinicas; revisao do M5a, menor 3).
+    if (!ev || body.instance !== nomeDaInstancia(clinicId)) return res.json({ ok: true, queued: 0 });
     if (ev.tipo === "mensagens") {
       const messages = [];
       for (const m of ev.messages) messages.push(await wa.prepararMidiaEvolution(clinicId, m));
