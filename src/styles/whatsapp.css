@@ -867,6 +867,15 @@
   font-style: italic;
 }
 
+/* Revisão do M5a (I-3): envio que estourou o prazo, pode ter saído */
+.wa-uncertain {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--tinta-2);
+  font-weight: 600;
+}
+
 .wa-failed {
   display: inline-flex;
   align-items: center;

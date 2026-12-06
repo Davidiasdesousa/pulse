@@ -4,7 +4,8 @@ export const WA_SEND_TENTATIVAS = 3;
 /**
  * `wa.send` (M5-T4): uma mensagem para o WhatsApp gerenciado (Evolution). O job sai com startAfter
  * na vez reservada da instância (1 mensagem/s) e no grupo da instância (um envio por vez entre os
- * workers). Falha de rede/Evolution lança e a fila tenta de novo (3 tentativas); a última marca a
+ * workers). Instância fora do ar falha na hora; prazo estourado deixa a mensagem "incerta" sem
+ * retentar (revisão do M5a, I-3). Outra falha lança e a fila tenta de novo (3 tentativas); a última marca a
  * mensagem como não enviada, com o motivo, na conversa.
  *
  * @param {{ wa: { processarEnvio: (clinicId: string, messageId: string, opts?: object) => Promise<any> } }} deps

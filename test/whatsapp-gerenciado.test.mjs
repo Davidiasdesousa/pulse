@@ -386,3 +386,53 @@ test("revisão do M5a, I-2: eco fromMe de envio do Pulso chegando antes do wa_id
   assert.equal(celular.author, "Celular");
   assert.equal(humano.length, 1);
 });
+
+const msgNaFila = (contato, texto) =>
+  app.db.one(
+    "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, author, body, meta_json, status, created_at) VALUES (?, ?, ?, 'out', 'Equipe', ?, '{}', 'queued', ?) RETURNING id",
+    [`wam_i3_${crypto.randomBytes(4).toString("hex")}`, CLI, contato, texto, new Date().toISOString()],
+  );
+
+test("revisão do M5a, I-3: prazo estourado não retenta; a mensagem fica incerta e o eco a confirma", async () => {
+  const contato = await conversaAberta();
+  const lento = createWhatsAppService(app.db, {
+    log: { error: () => {} },
+    storage: app.storage,
+    evolution: createEvolutionClient({ baseUrl: evo.url, apiKey: evo.apiKey, sendTimeoutMs: 150 }),
+    env: {},
+    intervaloEnvioMs: 0,
+  });
+  const m = await msgNaFila(contato, "Talvez tenha ido");
+  evo.ctl.atrasoEnvioMs = 600;
+  try {
+    // Primeira tentativa (não é a última): mesmo assim não lança (lançar = a fila reenviaria).
+    const r = await lento.processarEnvio(CLI, m.id, { ultima: false });
+    assert.equal(r.incerta, true);
+  } finally {
+    evo.ctl.atrasoEnvioMs = 0;
+  }
+  let linha = await app.db.one("SELECT status, error FROM wa_messages WHERE id = ?", [m.id]);
+  assert.equal(linha.status, "uncertain");
+  assert.match(linha.error, /Confira no celular/);
+  // A Evolution enviou depois do prazo: o eco fromMe grava o wa_id e confirma.
+  await new Promise((ok) => setTimeout(ok, 700));
+  const saiu = evo.enviados.filter((e) => e.text === "Talvez tenha ido");
+  assert.equal(saiu.length, 1, "enviada uma vez só");
+  await postarFixture(ecoDe("Talvez tenha ido", "3EB0TALVEZ0001"));
+  await drenar();
+  linha = await app.db.one("SELECT status, wa_id, error FROM wa_messages WHERE id = ?", [m.id]);
+  assert.deepEqual({ ...linha }, { status: "sent", wa_id: "3EB0TALVEZ0001", error: null });
+});
+
+test("revisão do M5a, I-3: instância fora do ar falha na hora, sem chamar a Evolution", async () => {
+  const contato = await conversaAberta();
+  await app.db.run("UPDATE wa_connections SET managed_state = 'close' WHERE clinic_id = ?", [CLI]);
+  const antes = evo.chamadas.length;
+  const m = await msgNaFila(contato, "Sem conexão");
+  const r = await app.wa.processarEnvio(CLI, m.id, { ultima: false });
+  assert.equal(r.falhou, true);
+  const linha = await app.db.one("SELECT status, error FROM wa_messages WHERE id = ?", [m.id]);
+  assert.equal(linha.status, "failed");
+  assert.match(linha.error, /WhatsApp desconectado/);
+  assert.equal(evo.chamadas.slice(antes).filter((c) => c.path.startsWith("/message/")).length, 0);
+});

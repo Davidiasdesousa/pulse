@@ -68,6 +68,7 @@ export const QUEUE_OPTIONS = Object.freeze({
   [QUEUES.HOUSEKEEPING]: { retryLimit: 1, retryDelay: 300, expireInSeconds: 900, deleteAfterSeconds: 7 * 86_400 },
   // Storage fora do ar: tenta por umas horas (30 s, 1 min ... até 1 h). Payload é só a chave.
   // 3 tentativas (5 s, 10 s); a última falha marca a mensagem "não enviada" (sem fila de falhas:
+  // prazo estourado não retenta: a mensagem fica "incerta" (revisão do M5a, I-3);
   // a conversa mostra o motivo e o atendente reenvia).
   [QUEUES.WA_SEND]: { retryLimit: 2, retryDelay: 5, retryBackoff: true, retryDelayMax: 60, expireInSeconds: 120, deleteAfterSeconds: 86_400 },
   [QUEUES.STORAGE_DEL]: { retryLimit: 8, retryDelay: 30, retryBackoff: true, retryDelayMax: 3600, expireInSeconds: 120, deleteAfterSeconds: 7 * 86_400 },

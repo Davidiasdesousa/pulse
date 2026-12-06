@@ -940,35 +940,49 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
     return msg;
   }
 
+  /** Aviso da mensagem cujo envio estourou o prazo (revisao do M5a, I-3). */
+  const AVISO_INCERTA = "Pode ter sido enviada. Confira no celular antes de mandar de novo.";
+
   /**
    * Job `wa.send`: espera o intervalo desde o ultimo envio da instancia (o grupo garante um envio
    * por instancia por vez, entre workers), envia pela Evolution (fora de tx) e marca a mensagem.
-   * Falha: lanca para a fila tentar de novo; na ultima tentativa marca "nao enviada" com o motivo.
+   * Revisao do M5a (I-3):
+   *  - instancia que nao esta aberta: "nao enviada" na hora (a Evolution seguraria a requisicao
+   *    por mais de 60 s e o grupo da instancia ficaria parado);
+   *  - prazo estourado (EVOLUTION_TIMEOUT): a Evolution pode ter aceitado. Nao retenta (duplicaria):
+   *    a mensagem fica `uncertain` com o aviso, e o eco `fromMe` (I-2) grava o wa_id e a marca
+   *    como enviada se ela saiu;
+   *  - outra falha: lanca para a fila tentar de novo; na ultima tentativa marca "nao enviada".
+   * O intervalo conta do FIM do envio anterior (managed_last_send_at gravado depois da resposta):
+   * a latencia da Evolution nao encurta o espaco entre duas mensagens.
    */
   async function processarEnvio(clinicId, messageId, { ultima = true, typing = false } = {}) {
     const msg = await db.one("SELECT * FROM wa_messages WHERE id = ? AND clinic_id = ?", [messageId, clinicId]);
     if (!msg || msg.status !== "queued") return { ignorada: true };
-    const falhar = async (motivo) => {
-      await db.run("UPDATE wa_messages SET status = 'failed', error = ? WHERE id = ? AND status = 'queued'", [String(motivo).slice(0, 300), messageId]);
-      return { falhou: true, motivo };
+    const marcar = async (status, motivo) => {
+      await db.run("UPDATE wa_messages SET status = ?, error = ? WHERE id = ? AND status = 'queued'", [status, String(motivo).slice(0, 300), messageId]);
+      return status === "failed" ? { falhou: true, motivo } : { incerta: true, motivo };
     };
+    const falhar = (motivo) => marcar("failed", motivo);
     const contact = await db.one("SELECT * FROM wa_contacts WHERE id = ? AND clinic_id = ?", [msg.contact_id, clinicId]);
     const conn = await getConnection(clinicId);
     if (!contact) return await falhar("Conversa não encontrada.");
     if (!evolution || conn.provider !== MANAGED) return await falhar("WhatsApp gerenciado desligado nesta clínica.");
+    if (conn.managed_state !== "open") return await falhar("Não enviada: WhatsApp desconectado. Leia o QR em Conexões.");
     const espera = await db.one(`SELECT managed_last_send_at AS ultimo, ${AGORA_MS} AS agora FROM wa_connections WHERE clinic_id = ?`, [clinicId]);
     const falta = Number(espera?.ultimo || 0) + intervaloEnvioMs - Number(espera?.agora || 0);
     if (falta > 0) await sleep(Math.min(falta, intervaloEnvioMs));
-    await db.run(`UPDATE wa_connections SET managed_last_send_at = ${AGORA_MS} WHERE clinic_id = ?`, [clinicId]);
     try {
       const body = String(msg.body || "");
       const r = await evolution.sendText(nomeDaInstancia(clinicId), digitsOnly(contact.phone), body, typing ? { delay: Math.min(TYPING_MAX_MS, 500 + body.length * TYPING_MS_PER_CHAR) } : {});
       await db.run("UPDATE wa_messages SET status = 'sent', wa_id = COALESCE(?, wa_id), error = NULL WHERE id = ? AND status = 'queued'", [r.waId, messageId]);
       return { enviada: true, waId: r.waId };
     } catch (err) {
-      const motivo = isEvolutionError(err, "EVOLUTION_TIMEOUT") ? "O WhatsApp não respondeu a tempo." : conn.managed_state !== "open" ? "WhatsApp desconectado. Leia o QR em Conexões." : "Não foi possível enviar.";
-      if (ultima) return await falhar(motivo);
+      if (isEvolutionError(err, "EVOLUTION_TIMEOUT")) return await marcar("uncertain", AVISO_INCERTA);
+      if (ultima) return await falhar("Não foi possível enviar.");
       throw err;
+    } finally {
+      await db.run(`UPDATE wa_connections SET managed_last_send_at = ${AGORA_MS} WHERE clinic_id = ?`, [clinicId]).catch((e) => log.error?.(`[whatsapp] managed_last_send_at: ${e?.message || e}`));
     }
   }
 
