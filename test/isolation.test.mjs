@@ -1091,7 +1091,9 @@ test("regressao: o pacote da exportacao de A nao tem MARCA_B_ nem arquivo de B; 
   const contaDe = async (c) => (await db.one("SELECT account_id FROM clinics WHERE id = ?", [c])).account_id;
   const pacoteDe = async (c) => {
     const r = await exportarConta(db, { storage, log: {} }, { accountId: await contaDe(c), origem: "platform" });
-    return db.one("SELECT * FROM tenant_exports WHERE id = ? AND clinic_id = ?", [r.exportIds.find(Boolean), c]);
+    // O job tambem gera os pedidos pendentes da conta (revisao M10y, I-3): o desta clinica, o mais novo.
+    const ids = r.exportIds.filter(Boolean);
+    return db.one(`SELECT * FROM tenant_exports WHERE clinic_id = ? AND id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at DESC LIMIT 1`, [c, ...ids]);
   };
   const a = await pacoteDe(CLI_A);
   const b = await pacoteDe(CLI_B);

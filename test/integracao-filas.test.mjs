@@ -35,6 +35,7 @@ test("crons da trilha B agendados no pg-boss do app (fuso de Brasília) e filas 
   for (const q of [QUEUES.TENANT_EXPORT, QUEUES.TENANT_PURGE, QUEUES.EMAIL_SEND]) assert.ok(filas.has(q), q);
   assert.equal(filas.get(QUEUES.BILLING_DAILY)?.policy, "exclusive");
   assert.equal(filas.get(QUEUES.DOMAINS_SYNC)?.policy, "stately");
+  assert.equal(filas.get(QUEUES.TENANT_EXPORT)?.policy, "stately", "uma exportacao por conta por vez (revisao M10y, I-3)");
 });
 
 test("billing.daily pela fila: o job roda o cron de cobrança e devolve as contagens", async () => {

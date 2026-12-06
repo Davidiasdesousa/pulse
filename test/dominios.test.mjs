@@ -31,24 +31,15 @@ async function verificarHttp(dominio, token) {
 
 let A, donaA, donaB, recepcao;
 
-/** Hora do banco (para achar o job do disparo criado depois dela). */
-async function horaDoBanco() {
-  return String((await A.db.one("SELECT clock_timestamp()::text AS t")).t);
-}
-
 /**
- * [integração] Com a fila do app, cadastrar um dominio enfileira o domains.sync e o worker roda o
- * housekeeping (expira pendentes). Espera o job do disparo aparecer (ou um ja na fila, que o
- * stately deixa no lugar dele) e a fila esvaziar antes de o teste mexer em pending_since.
+ * [integração] Com a fila do app, cadastrar um dominio enfileira o domains.sync (o router espera o
+ * job entrar na fila antes de responder) e o worker roda o housekeeping (expira pendentes). Esvazia
+ * a fila antes de o teste mexer em pending_since.
  */
-async function esperarSyncDoDisparo(desde) {
-  for (let i = 0; i < 80; i++) {
-    const r = await A.db.one("SELECT COUNT(*) AS n FROM pgboss.job WHERE name = 'domains.sync' AND (created_on >= ?::timestamptz OR state IN ('created', 'retry', 'active'))", [desde]);
-    if (Number(r.n)) break;
-    await new Promise((res) => setTimeout(res, 25));
-  }
+async function esperarSyncDoDisparo() {
   await A.jobs.drain({ queues: ["domains.sync"] });
 }
+
 before(async () => {
   A = await subirApp("dominios", { hostPadrao: APP, resolverTxt, verificarHttp });
   const ua = await A.criarUsuario("dona-a@dominios.com");
@@ -125,23 +116,20 @@ test("pendente nao bloqueia o dono (revisao M8, I-1): outra clinica cadastra o m
 test("pendente expira em 7 dias: o housekeeping do domains.sync apaga; verificar um vencido responde 404 DOMAIN_EXPIRED", async () => {
   const { expirarPendentes, PENDENTE_DIAS } = await import("../server/dominios.mjs");
   assert.equal(PENDENTE_DIAS, 7);
-  let desde = await horaDoBanco();
   await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho.com.br" } });
   await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "novo.com.br" } });
-  await esperarSyncDoDisparo(desde);
+  await esperarSyncDoDisparo();
   const oitoDias = new Date(Date.now() - 8 * 86_400_000).toISOString();
   await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho.com.br'", [oitoDias]);
   const v = await A.http("POST", "/api/admin/domains/velho.com.br/verify", { cookie: donaB });
   assert.deepEqual([v.status, v.json.code], [404, "DOMAIN_EXPIRED"]);
-  desde = await horaDoBanco();
   await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho2.com.br" } });
-  await esperarSyncDoDisparo(desde);
+  await esperarSyncDoDisparo();
   await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho2.com.br'", [oitoDias]);
   assert.equal(await expirarPendentes(A.db), 1);
   // O cron domains.sync faz o housekeeping mesmo sem o diretorio do Traefik (na API).
-  desde = await horaDoBanco();
   await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: "velho3.com.br" } });
-  await esperarSyncDoDisparo(desde);
+  await esperarSyncDoDisparo();
   await A.db.run("UPDATE clinic_domains SET pending_since = ? WHERE domain = 'velho3.com.br'", [oitoDias]);
   const { sincronizarDominios } = await import("../server/dominios-traefik.mjs");
   await sincronizarDominios(A.db, { env: {}, log: null });

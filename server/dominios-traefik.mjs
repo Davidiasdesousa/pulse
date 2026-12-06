@@ -243,16 +243,17 @@ export async function sincronizarDominios(db, { env = process.env, log = console
  * Ponto unico de disparo do sync depois de ativar ou remover um dominio. Com a fila do app
  * (pg-boss da trilha A, vinculada ao db), enfileira `domains.sync` com singletonKey: so o worker
  * (que tem o volume do Traefik) grava, e a fila `stately` segura no maximo um sync esperando.
- * Sem fila (scripts), roda em segundo plano no proprio processo.
+ * Sem fila (scripts), roda em segundo plano no proprio processo. Devolve a promessa do
+ * enfileiramento (nunca rejeita): o router espera o job entrar na fila antes de responder.
  * @param {import("./data/types.mjs").Db} db
  * @param {{env?: Record<string, string|undefined>, log?: any, enfileirar?: ((fila: string, dados: object, opts?: object) => Promise<any>) | null}} [opts]
  */
 export function criarDisparoSync(db, { env = process.env, log = console, enfileirar = null } = {}) {
-  return (motivo = "") => {
+  return async (motivo = "") => {
     const fila = jobsDoDb(db);
     const mandar = enfileirar || (fila ? (f, d, o) => fila.enqueue(f, d, o) : null);
     if (mandar) {
-      mandar(FILA_DOMINIOS, { motivo: motivo || "mudanca" }, { singletonKey: FILA_DOMINIOS }).catch((e) => log?.error?.(`[dominios] ${FILA_DOMINIOS} nao entrou na fila: ${e?.message || e}`));
+      await mandar(FILA_DOMINIOS, { motivo: motivo || "mudanca" }, { singletonKey: FILA_DOMINIOS }).catch((e) => log?.error?.(`[dominios] ${FILA_DOMINIOS} nao entrou na fila: ${e?.message || e}`));
       return;
     }
     if (!configTraefik(env)) return;

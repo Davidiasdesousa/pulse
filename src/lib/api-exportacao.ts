@@ -15,6 +15,8 @@ export interface Exportacao {
   files: number | null;
   downloads: number;
   error: string | null;
+  /** Revisão M10y: `EXPORT_TOO_LARGE` (passou do teto; fale com o suporte) ou `EXPORT_FAILED`. */
+  errorCode?: "EXPORT_TOO_LARGE" | "EXPORT_FAILED" | null;
   /** Só para o dono da conta, enquanto o link vale (72 h). */
   link?: string;
 }

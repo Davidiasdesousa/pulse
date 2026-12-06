@@ -69,7 +69,7 @@ export const Conta: React.FC<{ id: string }> = ({ id }) => {
                   <li key={e.id}>
                     <span>
                       <strong>{e.clinicName || e.clinicId}</strong>
-                      <small className="sa-mudo"> · {STATUS_EXPORTACAO[e.status]} · {e.origin} · {quando(e.createdAt)}</small>
+                      <small className="sa-mudo"> · {STATUS_EXPORTACAO[e.status]} · {e.origin} · {quando(e.createdAt)}{e.errorCode === "EXPORT_TOO_LARGE" ? " · grande demais (acima do teto PULSO_EXPORT_MAX_BYTES)" : ""}</small>
                     </span>
                     <span className="sa-mudo">{e.sizeBytes != null ? tamanho(e.sizeBytes) : ""}{e.downloads ? ` · baixada ${e.downloads}x` : ""}</span>
                   </li>

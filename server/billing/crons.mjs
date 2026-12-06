@@ -16,6 +16,8 @@
 // `billing-account` antes da linha (M2-T5); e-mail e Asaas ficam fora de tx.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { makeId } from "../db.mjs";
+import { chaveDaFilaExportacao } from "../lgpd/exportacao.mjs";
+import { auditarPlataforma } from "../platform/audit.mjs";
 import { origemDoApp } from "../security.mjs";
 import { dataBr, enviarAvisoCobranca } from "./avisos.mjs";
 import { dataSp } from "./checkout.mjs";
@@ -350,9 +352,10 @@ const ESPERA_DO_PURGE_REAL_MS = DIA;
 
 /**
  * 5a. Aviso final (M10-T4, Q7/Q16): 7 dias antes do fim do prazo da conta cancelada, gera a
- * exportacao obrigatoria (o link sai por e-mail) e manda o aviso de exclusao ao dono. Uma vez por
- * cancelamento (`cron:purge:aviso:<conta>:<cancelled_at>`). Prazo menor que 7 dias: avisa no dia
- * do cancelamento.
+ * exportacao obrigatoria (o link sai por e-mail; marca `cron:purge:exportacao:`) e manda o aviso
+ * de exclusao ao dono. Uma vez por cancelamento (`cron:purge:aviso:<conta>:<cancelled_at>`), so
+ * quando o e-mail sai (revisao M10y, menor 3). Prazo menor que 7 dias: avisa no dia do
+ * cancelamento.
  * @param {import("../data/types.mjs").Db} db
  * @param {{agora?: Date, enfileirar?: ((fila: string, dados: object, opts?: object) => Promise<any>)|null, mailer?: any, env?: Record<string, string|undefined>, log?: any}} [opts]
  */
@@ -368,25 +371,47 @@ export async function avisarExclusao(db, { agora = new Date(), enfileirar = null
   for (const c of contas) {
     const eventId = `cron:purge:aviso:${c.id}:${c.cancelled_at}`;
     if (await jaMarcado(db, eventId)) continue;
-    if (enfileirar) {
+    // Exportacao obrigatoria: na fila uma vez por cancelamento (marca propria), uma por conta.
+    const marcaExportacao = `cron:purge:exportacao:${c.id}:${c.cancelled_at}`;
+    if (enfileirar && !(await jaMarcado(db, marcaExportacao))) {
       try {
-        await enfileirar("tenant.export", { accountId: c.id, origem: "offboarding", motivo: "aviso final antes da exclusão" });
+        await enfileirar(
+          "tenant.export",
+          { accountId: c.id, origem: "offboarding", motivo: "aviso final antes da exclusão" },
+          { singletonKey: chaveDaFilaExportacao(c.id) },
+        );
+        await marcar(db, { eventId: marcaExportacao, tipo: "PURGE_EXPORT_SCHEDULED", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at } });
       } catch (e) {
         log?.error?.(`[cobranca] exportacao obrigatoria da conta ${c.id} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`);
         continue;
       }
     }
+    // Revisao M10y (menor 3): o aviso so conta como dado quando o e-mail sai. Sem mailer, sem
+    // e-mail do dono ou com o envio falhando, nao marca (o purge real nao entra na fila) e a
+    // plataforma e alertada; tenta de novo no dia seguinte.
     const fim = new Date(Date.parse(c.cancelled_at) + dias * DIA).toISOString();
-    if (!(await marcar(db, { eventId, tipo: "PURGE_FINAL_NOTICE", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, purgeAt: fim, fila: Boolean(enfileirar) } }))) continue;
-    avisadas += 1;
-    if (mailer && c.email) {
+    let falha = !mailer ? "sem_mailer" : !c.email ? "dono_sem_email" : null;
+    if (!falha) {
       try {
         const origem = await origemDoApp(db);
-        await mailer.sendEmail({ to: c.email, template: "aviso-exclusao", data: { nome: c.name || "", dataExclusao: dataBr(fim), link: `${origem}/admin/conta`, origem } });
+        await mailer.sendEmail({ to: c.email, template: "aviso-exclusao", data: { nome: c.name || "", dataExclusao: dataBr(fim), link: `${origem}/admin/conta`, origem }, accountId: c.id });
       } catch (e) {
+        falha = "envio_falhou";
         log?.error?.(`[cobranca] aviso de exclusao da conta ${c.id} nao saiu: ${/** @type {any} */ (e)?.message || e}`);
       }
     }
+    if (falha) {
+      await auditarPlataforma(db, null, {
+        action: "tenant.purge.alert",
+        targetType: "account",
+        targetId: c.id,
+        reason: "aviso final de exclusão não enviado",
+        meta: { motivo: "aviso_nao_enviado", detalhe: falha, cancelledAt: c.cancelled_at, purgeAt: fim },
+        adminUserId: null,
+      }).catch((e) => log?.error?.(`[cobranca] alerta da conta ${c.id} nao gravou: ${/** @type {any} */ (e)?.message || e}`));
+      continue;
+    }
+    if (await marcar(db, { eventId, tipo: "PURGE_FINAL_NOTICE", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, purgeAt: fim, fila: Boolean(enfileirar) } })) avisadas += 1;
   }
   return avisadas;
 }
