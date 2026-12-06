@@ -191,6 +191,10 @@ test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma
   );
   assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 0);
   assert.equal(fila.length, 2, "nao enfileira de novo");
+  // A marca e a do ensaio (dry-run); a do purge real fica livre para a M10.
+  const marcas = (await A.db.all("SELECT event_id FROM billing_events WHERE account_id = ? AND event_id LIKE 'cron:purge:%'", [velha])).map((m) => m.event_id);
+  assert.equal(marcas.length, 1);
+  assert.match(marcas[0], new RegExp(`^cron:purge:dry:${velha}:`));
   assert.ok(!fila.some((f) => f.dados.accountId === nova));
   // Prazo configuravel; fila que falha nao registra (tenta no dia seguinte).
   const falhou = await agendarPurges(A.db, {

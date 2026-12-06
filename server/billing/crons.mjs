@@ -216,7 +216,9 @@ export async function agendarPurges(db, { agora = new Date(), enfileirar = null,
   const contas = await db.all("SELECT id, cancelled_at FROM accounts WHERE status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_at <= ? ORDER BY id", [limite]);
   let agendadas = 0;
   for (const c of contas) {
-    const eventId = `cron:purge:${c.id}:${c.cancelled_at}`;
+    // Revisao M7b (Minor 4): marca do dry-run separada da do purge real (cron:purge:), para que
+    // ligar o purge de verdade na M10 nao seja barrado pela marca do ensaio.
+    const eventId = `cron:purge:dry:${c.id}:${c.cancelled_at}`;
     if (await jaMarcado(db, eventId)) continue;
     if (enfileirar) {
       try {
