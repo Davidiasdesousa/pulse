@@ -46,6 +46,8 @@ test("configDeHosts: sem a raiz e null; app padrao app.<raiz>; PUBLIC_URL precis
   assert.equal(configDeHosts({ PULSO_ROOT_DOMAIN: "x.com", PULSO_APP_HOST: "painel.x.com" }).appOrigin, "https://painel.x.com");
   assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "bioleitura.com.br", PULSO_PUBLIC_URL: "https://outro.com" }), /PULSO_PUBLIC_URL/);
   assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "nao valido!" }), /PULSO_ROOT_DOMAIN/);
+  // M8-T8 pendente: host proprio do superadmin recusado no boot (fail-closed).
+  assert.throws(() => configDeHosts({ PULSO_ROOT_DOMAIN: "x.com", PULSO_PLATFORM_HOST: "admin.x.com" }), /M8-T8/);
 });
 
 test("classifyHost sem PULSO_ROOT_DOMAIN: todo host e o app (modo de sempre)", async () => {

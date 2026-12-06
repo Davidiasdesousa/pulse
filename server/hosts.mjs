@@ -76,6 +76,13 @@ export function configDeHosts(env = process.env) {
     proto = u.protocol;
     port = u.port;
   }
+  // M8-T8 (host proprio do superadmin) esta pendente: sem o cookie proprio da plataforma e a
+  // passagem da impersonacao para o app, separar o host deixaria o suporte quebrado pela metade.
+  // Fail-closed: o boot recusa a variavel ate a M8-T8 entrar. O portao (server/host-gate.mjs) ja
+  // tem as regras do host da plataforma para quando ela entrar.
+  if (platformHost) {
+    throw new Error("PULSO_PLATFORM_HOST ainda nao e suportada (M8-T8 pendente): remova a variavel; o superadmin fica em /superadmin no host do app");
+  }
   if (platformHost && (platformHost === appHost || platformHost === root)) {
     throw new Error("PULSO_PLATFORM_HOST precisa ser diferente do app e da raiz");
   }
