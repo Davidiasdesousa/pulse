@@ -26,12 +26,6 @@ function imagemDeVerdade(mime, buf) {
   return false;
 }
 
-export function ensureMidiaSchema(raw) {
-  const cols = (t) => raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
-  if (!cols("clinics").includes("logo_url")) raw.exec("ALTER TABLE clinics ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''");
-  if (!cols("users").includes("avatar_url")) raw.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
-}
-
 /** Arquivos em /midia: imagem pura, sem rodar nada. */
 export function createMidiaStatic(midiaDir) {
   fs.mkdirSync(midiaDir, { recursive: true });
@@ -52,7 +46,6 @@ export function createMidiaStatic(midiaDir) {
 }
 
 export function createMidiaRouter(db, { midiaDir }) {
-  if (db.dialect === "sqlite") ensureMidiaSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(express.json({ limit: "8mb" }));
   router.use(createRequireAuth(db));

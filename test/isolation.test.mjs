@@ -507,10 +507,7 @@ async function login(email) {
 const TABELAS_FORA = new Set(["audit_log", "schema_migrations"]);
 
 async function tabelas() {
-  const rows =
-    db.dialect === "sqlite"
-      ? await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-      : await db.all("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'");
+  const rows = await db.all("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'");
   return rows.map((r) => r.name).filter((n) => !TABELAS_FORA.has(n)).sort();
 }
 
@@ -603,7 +600,7 @@ const resultado = {
 
 before(async () => {
   await carregarHelpers();
-  db = await dbDeTeste(path.join(tmpDir, "isolamento.sqlite"));
+  db = await dbDeTeste();
   const created = await createApp({ db, autoSeed: false, silent: true, whatsappDir, examesDir, midiaDir });
   db = created.db;
   app = created.app;

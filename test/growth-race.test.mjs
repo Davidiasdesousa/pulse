@@ -19,7 +19,7 @@ const rawKey = "pls_live_growthcorridatestekey001";
 
 before(async () => {
   // Latencia entre leitura e escrita: sem o db.tx, as requisicoes se intercalam.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "growth.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: true,

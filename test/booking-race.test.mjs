@@ -18,7 +18,7 @@ let ctx; // { slug, service, prof, slots (nao sobrepostos do profissional) }
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a checagem dentro de db.tx, todas as reservas passariam.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "agenda.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: true,

@@ -9,13 +9,12 @@
  *   para a equipe quando nao sabe. Para a IA vai so o necessario (nada de prontuario).
  */
 import crypto from "node:crypto";
-import { ordemMensagem } from "./db.mjs";
 import { forNoKeyUpdate, forUpdate } from "./data/locks.mjs";
 import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
-import { DOLAR_PADRAO, MODELOS_SUGERIDOS, ensureIaUsageTable, gastoDoMesCents, precoDoModelo, registrarUso, resumoGastosIa } from "./ia-custos.mjs";
+import { DOLAR_PADRAO, MODELOS_SUGERIDOS, gastoDoMesCents, precoDoModelo, registrarUso, resumoGastosIa } from "./ia-custos.mjs";
 
 export const AI_PROVIDERS = {
   anthropic: { label: "Anthropic (Claude)", defaultModel: "claude-sonnet-5-5", needsKey: true },
@@ -141,42 +140,6 @@ function allowPrivateAiUrl() {
 }
 
 export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
-  if (db.dialect === "sqlite") {
-    // M2-T7: remover ramo sqlite (Postgres: o schema vem das migracoes)
-    db.raw.exec(`
-      CREATE TABLE IF NOT EXISTS clinic_ai (
-        clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
-        config_enc TEXT NOT NULL DEFAULT '',
-        settings_json TEXT NOT NULL DEFAULT '{}',
-        updated_at TEXT NOT NULL
-      )
-    `);
-
-    // Agentes de IA: cada um com nome, instruções e setor. Entram na distribuição como um atendente.
-    db.raw.exec(`
-      CREATE TABLE IF NOT EXISTS wa_ai_agents (
-        id TEXT PRIMARY KEY,
-        clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        instructions TEXT NOT NULL DEFAULT '',
-        department_id TEXT DEFAULT NULL,
-        active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL
-      )
-    `);
-    ensureIaUsageTable(db.raw);
-    try {
-      db.raw.prepare("SELECT model FROM wa_ai_agents LIMIT 1").get();
-    } catch {
-      db.raw.exec("ALTER TABLE wa_ai_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''");
-    }
-    try {
-      db.raw.prepare("SELECT assigned_agent_id FROM wa_contacts LIMIT 1").get();
-    } catch {
-      db.raw.exec("ALTER TABLE wa_contacts ADD COLUMN assigned_agent_id TEXT DEFAULT NULL");
-    }
-  }
-
   /** Ponte com o multiatendimento (atendimento.mjs liga isto): passar para a equipe e trocar de setor. */
   let teamBridge = { handoff: () => {}, route: () => false };
   function setTeamBridge(bridge) {
@@ -693,7 +656,7 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   async function buildHistory(contactId) {
     const rows = (
       await db.all(
-        `SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 16`,
+        `SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, seq DESC LIMIT 16`,
         [contactId],
       )
     ).reverse();

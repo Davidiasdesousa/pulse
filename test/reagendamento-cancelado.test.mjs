@@ -31,7 +31,7 @@ const comGatilho = (h) => ({
 
 before(async () => {
   // Latencia depois de cada leitura: o `row` do reagendamento fica velho quando o cancelamento chega no meio.
-  const lento = comGatilho(comLatencia(await dbDeTeste(path.join(tmpDir, "agenda.sqlite"))));
+  const lento = comGatilho(comLatencia(await dbDeTeste()));
   const created = await createApp({
     db: lento,
     autoSeed: true,

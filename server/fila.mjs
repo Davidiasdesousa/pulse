@@ -231,72 +231,7 @@ export async function tvChaveDe(db, clinicId) {
   return (await db.one("SELECT tv_token FROM clinics WHERE id = ?", [clinicId])).tv_token;
 }
 
-export function ensureFilaTables(raw) {
-  if (!raw.prepare("PRAGMA table_info(clinics)").all().some((c) => c.name === "tv_token")) {
-    raw.exec("ALTER TABLE clinics ADD COLUMN tv_token TEXT DEFAULT NULL");
-  }
-  // Paciente arquivado (pediu para sair): some das listas, o prontuário fica guardado.
-  if (!raw.prepare("PRAGMA table_info(patients)").all().some((c) => c.name === "archived_at")) {
-    raw.exec("ALTER TABLE patients ADD COLUMN archived_at TEXT DEFAULT NULL");
-  }
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS recepcao_tarefas (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      patient_id TEXT DEFAULT NULL REFERENCES patients(id) ON DELETE SET NULL,
-      appointment_id TEXT DEFAULT NULL REFERENCES appointments(id) ON DELETE SET NULL,
-      exam_id TEXT DEFAULT NULL,
-      kind TEXT NOT NULL,
-      title TEXT NOT NULL,
-      detail TEXT NOT NULL DEFAULT '',
-      due_date TEXT DEFAULT NULL,
-      amount_cents INTEGER NOT NULL DEFAULT 0,
-      created_by TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      done_at TEXT DEFAULT NULL,
-      done_by TEXT NOT NULL DEFAULT ''
-    );
-    CREATE INDEX IF NOT EXISTS idx_tarefas_open ON recepcao_tarefas(clinic_id, done_at);
-    CREATE TABLE IF NOT EXISTS exames (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      patient_id TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
-      appointment_id TEXT DEFAULT NULL REFERENCES appointments(id) ON DELETE SET NULL,
-      name TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pedido',
-      requested_by TEXT NOT NULL DEFAULT '',
-      requested_at TEXT NOT NULL,
-      arrived_at TEXT DEFAULT NULL,
-      evaluated_at TEXT DEFAULT NULL,
-      delivered_at TEXT DEFAULT NULL,
-      file_name TEXT NOT NULL DEFAULT '',
-      file_path TEXT NOT NULL DEFAULT '',
-      file_mime TEXT NOT NULL DEFAULT '',
-      result_note TEXT NOT NULL DEFAULT '',
-      recado TEXT NOT NULL DEFAULT '',
-      acao TEXT NOT NULL DEFAULT ''
-    );
-    CREATE INDEX IF NOT EXISTS idx_exames_patient ON exames(clinic_id, patient_id);
-    CREATE TABLE IF NOT EXISTS anexos (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      patient_id TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
-      appointment_id TEXT DEFAULT NULL REFERENCES appointments(id) ON DELETE SET NULL,
-      title TEXT NOT NULL DEFAULT '',
-      file_name TEXT NOT NULL,
-      file_path TEXT NOT NULL,
-      file_mime TEXT NOT NULL,
-      size_bytes INTEGER NOT NULL DEFAULT 0,
-      created_by_user TEXT NOT NULL DEFAULT '',
-      created_by TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_anexos_patient ON anexos(clinic_id, patient_id);
-  `);
-}
-
 export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai = null }) {
-  if (db.dialect === "sqlite") ensureFilaTables(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(requireAuth, activeClinic);
 

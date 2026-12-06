@@ -14,50 +14,6 @@ import { forNoKeyUpdate, forUpdate, lockResource } from "./data/locks.mjs";
  *   produção do mês (atendimentos marcados "pago por" este contrato).
  */
 
-export function ensureGestaoSchema(raw) {
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS contracts (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      number TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      title TEXT NOT NULL,
-      patient_id TEXT DEFAULT NULL REFERENCES patients(id) ON DELETE SET NULL,
-      proposal_id TEXT DEFAULT NULL REFERENCES proposals(id) ON DELETE SET NULL,
-      client_type TEXT NOT NULL DEFAULT '',
-      client_name TEXT NOT NULL DEFAULT '',
-      client_doc TEXT NOT NULL DEFAULT '',
-      client_contact TEXT NOT NULL DEFAULT '',
-      client_email TEXT NOT NULL DEFAULT '',
-      client_phone TEXT NOT NULL DEFAULT '',
-      items_json TEXT NOT NULL DEFAULT '[]',
-      total_cents INTEGER NOT NULL DEFAULT 0,
-      installments INTEGER NOT NULL DEFAULT 1,
-      first_due_date TEXT DEFAULT NULL,
-      method TEXT NOT NULL DEFAULT 'pix',
-      monthly_cap_cents INTEGER NOT NULL DEFAULT 0,
-      billing_day INTEGER NOT NULL DEFAULT 10,
-      starts_on TEXT NOT NULL,
-      ends_on TEXT DEFAULT NULL,
-      status TEXT NOT NULL DEFAULT 'rascunho',
-      terms TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      activated_at TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_contracts_clinic ON contracts(clinic_id, status);
-  `);
-  addColumn(raw, "transactions", "contract_id", "TEXT DEFAULT NULL");
-  addColumn(raw, "appointments", "contract_id", "TEXT DEFAULT NULL");
-}
-
-function addColumn(raw, table, col, def) {
-  if (!raw.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) {
-    raw.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
-  }
-}
-
 const KINDS = new Set(["paciente", "convenio"]);
 const CLIENT_TYPES = new Set(["convenio", "prefeitura", "empresa"]);
 const STATUSES = new Set(["rascunho", "ativo", "encerrado", "cancelado"]);
@@ -507,7 +463,6 @@ async function createInstallments(db, clinic, c) {
 }
 
 export function createGestaoRouter(db) {
-  if (db.dialect === "sqlite") ensureGestaoSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));

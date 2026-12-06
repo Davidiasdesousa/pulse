@@ -20,7 +20,7 @@ let clinicId;
 
 before(async () => {
   // Latencia depois de cada leitura: sem db.tx, as etapas le-decide-grava se intercalam.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "wa.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const criado = await createApp({ db: lento, autoSeed: true, silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m") });
   db = criado.db;
   clinicId = (await db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;

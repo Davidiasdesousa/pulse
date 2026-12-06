@@ -19,7 +19,7 @@ let n = 0;
 
 before(async () => {
   // Latencia entre leitura e escrita: sem db.tx e recheck, todas as requisicoes passariam.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "fila.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: false,

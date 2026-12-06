@@ -1,4 +1,4 @@
-import { createMidiaRouter, createMidiaStatic, ensureMidiaSchema } from "./midia.mjs";
+import { createMidiaRouter, createMidiaStatic } from "./midia.mjs";
 import { createGestaoRouter } from "./routes-gestao.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,8 +7,7 @@ import cors from "cors";
 import express from "express";
 import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, createRequireAuth, hardenInstallation } from "./auth.mjs";
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
-import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
-import { wrapSqlite } from "./data/db.mjs";
+import { backfillClinicMembers } from "./db.mjs";
 import { createPgDb } from "./data/pg.mjs";
 import { migrate } from "./migrate.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
@@ -20,8 +19,7 @@ import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
-import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
-import { ensureProblemSchema } from "./problemas.mjs";
+import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
   createAuditMiddleware,
@@ -62,16 +60,15 @@ export function pgPoolOptions(log = console) {
 }
 
 /**
- * Banco do app, por ordem: `db` pronto; `databaseUrl` explicito; `dbPath` explicito (SQLite);
- * `DATABASE_URL` do ambiente (Postgres); `PULSO_DB_PATH`/arquivo padrao (SQLite).
- * Um `dbPath` explicito vence o `DATABASE_URL` do ambiente: testes e scripts que pedem um
- * arquivo SQLite nunca caem no banco de verdade por causa da env. `databaseUrl: ""` desliga
- * o Postgres. Com Postgres o schema vem das migracoes (`migrate` no boot; a M2-T7 restringe
- * a dev) e nenhuma `ensure*`/PRAGMA roda.
+ * Banco do app (so Postgres): `db` pronto (Db de `createPgDb`, ja migrado) ou
+ * `databaseUrl` (padrao: `DATABASE_URL` do ambiente). Sem nenhum dos dois, erro.
+ * Com URL o app abre o pool e, fora de producao (`NODE_ENV !== "production"`), roda `migrate`
+ * no boot. Em producao o schema vem de `npm run migrate` (`node server/migrate.mjs`) antes de
+ * subir o app.
  */
 export async function createApp({
   db: providedDb = null,
-  databaseUrl = undefined,
+  databaseUrl = process.env.DATABASE_URL,
   dbPath = undefined,
   susDbPath = process.env.PULSO_SUS_DB_PATH,
   datasusDir = process.env.PULSO_DATASUS_DIR,
@@ -83,25 +80,30 @@ export async function createApp({
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
   const log = silent ? {} : console;
-  const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
+  if (dbPath !== undefined) {
+    // O SQLite saiu na M2-T7: quem ainda pede um arquivo nao pode cair no DATABASE_URL da env.
+    throw new Error("createApp: dbPath nao existe mais (SQLite removido na M2-T7); use databaseUrl ou DATABASE_URL");
+  }
+  const url = providedDb ? null : databaseUrl;
   let db;
   if (providedDb) {
-    // Todos os routers recebem o Db embrulhado (db cru e embrulhado aqui).
-    db = typeof providedDb.one === "function" ? providedDb : wrapSqlite(providedDb);
+    if (typeof providedDb.one !== "function") throw new Error("createApp: db precisa ser um Db (createPgDb)");
+    db = providedDb;
   } else if (url) {
     db = createPgDb(url, pgPoolOptions(log));
-    try {
-      await migrate(db);
-    } catch (e) {
-      await db.close().catch(() => {});
-      throw e;
+    if (process.env.NODE_ENV !== "production") {
+      try {
+        await migrate(db);
+      } catch (e) {
+        await db.close().catch(() => {});
+        throw e;
+      }
     }
   } else {
-    // getDb() ja devolve embrulhado. M2-T7: remover ramo sqlite
-    const caminho = dbPath || process.env.PULSO_DB_PATH;
-    db = caminho ? wrapSqlite(openDatabase(caminho)) : getDb();
+    throw new Error(
+      "DATABASE_URL nao definida: o Pulso roda em Postgres. Em dev: docker compose -f docker-compose.dev.yml up -d e DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso (ver .env.example).",
+    );
   }
-  const sqlite = db.dialect === "sqlite"; // M2-T7: remover ramo sqlite (DDL de boot)
   let wa;
   let ai;
   let team;
@@ -111,11 +113,6 @@ export async function createApp({
       await seedDatabase(db, { withDemoUser: isDemoEnabled() });
     }
     await backfillClinicMembers(db);
-    if (sqlite) {
-      ensurePrimeiroAcessoSchema(db.raw);
-      ensureMidiaSchema(db.raw);
-      ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
-    }
     await hardenInstallation(db, { log });
     wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
     ai = createAiService(db, wa, { log });
@@ -284,6 +281,13 @@ const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 if (isDirectRun) {
   const port = Number(process.env.PORT || 4320);
   const host = process.env.HOST || "127.0.0.1";
+  if (!process.env.DATABASE_URL) {
+    console.error("DATABASE_URL nao definida: o Pulso roda em Postgres.");
+    console.error("  Dev: docker compose -f docker-compose.dev.yml up -d");
+    console.error("       DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso npm start");
+    console.error("  Producao: rode `npm run migrate` antes de subir o app (o boot so migra fora de producao).");
+    process.exit(1);
+  }
   const { app, wa } = await createApp();
   app.listen(port, host, () => {
     console.log(`Pulso rodando em http://${host}:${port}`);

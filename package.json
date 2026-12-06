@@ -15,7 +15,7 @@
     "migrate": "node server/migrate.mjs",
     "schema:diff": "node scripts/schema-diff.mjs",
     "start": "node server/index.mjs",
-    "test:unit": "node --test \"test/**/*.test.mjs\"",
+    "test:unit": "node scripts/exigir-pg.mjs && node --test \"test/**/*.test.mjs\"",
     "test:e2e": "node scripts/run-tests.mjs",
     "test": "npm run test:unit && npm run test:e2e"
   },

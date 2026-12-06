@@ -22,7 +22,6 @@ import {
   getSetupToken,
   isDemoEnabled,
   isSetupTokenRequired,
-  ensureOrigemTabela,
   lembrarOrigem,
 } from "./security.mjs";
 
@@ -612,7 +611,6 @@ async function ensureDemoMember(db, key) {
 }
 
 export async function hardenInstallation(db, { log = console } = {}) {
-  if (db.dialect === "sqlite") ensureOrigemTabela(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   if (!isDemoEnabled()) {
     // Equipe da demo fora do ar quando a demo está desligada.
     for (const p of Object.values(DEMO_TEAM)) {
@@ -767,7 +765,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const created = await db.tx(async (tx) => {
       // Postgres (D20): trava a tabela contra INSERT de qualquer origem ate o COMMIT; dois
       // setups (ou setup e outro cadastro) fazem fila e o segundo ve a contagem certa.
-      if (tx.dialect === "postgres") await tx.run("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
+      await tx.run("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
       const count = (await tx.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
       if (count > 0) return false;
       const firstClinic = await tx.one("SELECT id FROM clinics ORDER BY created_at ASC LIMIT 1");

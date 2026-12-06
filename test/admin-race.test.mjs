@@ -37,7 +37,7 @@ const comAntes = (h) => ({
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a rechecagem dentro de db.tx, todas as escritas passariam.
-  bruto = await dbDeTeste(path.join(tmpDir, "admin.sqlite"));
+  bruto = await dbDeTeste();
   const lentoBase = comLatencia(bruto);
   // Gatilho: logo depois da leitura `current` de uma rota (fora da tx), roda uma escrita concorrente.
   const lento = {

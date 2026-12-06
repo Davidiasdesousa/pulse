@@ -1,5 +1,4 @@
 import express from "express";
-import { ordemMensagem } from "./db.mjs";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
 import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction, vinculoForaDaClinica } from "./routes-growth.mjs";
@@ -75,10 +74,10 @@ function formatMessage(m) {
 const baseOrigin = (req) => origemDoPainel(req);
 
 /** /api/admin/whatsapp — Conversas e Conexoes da clinica ativa. */
-const contactSelect = (ordem) => `
+const CONTACT_SELECT = `
   SELECT c.*, p.name AS patient_name, u.name AS assigned_name, d.name AS department_name, d.color AS department_color, ag.name AS agent_name,
     (SELECT m.direction FROM wa_messages m WHERE m.contact_id = c.id AND m.direction IN ('in', 'out')
-      ORDER BY m.created_at DESC, m.${ordem} DESC LIMIT 1) AS last_direction,
+      ORDER BY m.created_at DESC, m.seq DESC LIMIT 1) AS last_direction,
     (SELECT MIN(m.created_at) FROM wa_messages m WHERE m.contact_id = c.id AND m.direction = 'in'
       AND m.created_at > COALESCE((SELECT MAX(o.created_at) FROM wa_messages o WHERE o.contact_id = c.id AND o.direction = 'out'), '')
     ) AS waiting_since
@@ -89,7 +88,6 @@ const contactSelect = (ordem) => `
   LEFT JOIN wa_ai_agents ag ON ag.id = c.assigned_agent_id AND ag.clinic_id = c.clinic_id`;
 
 export function createWhatsAppAdminRouter(db, wa, ai, team) {
-  const CONTACT_SELECT = contactSelect(ordemMensagem(db));
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));
@@ -487,8 +485,8 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     const rows = await db.all(
       `
         SELECT * FROM (
-          SELECT *, ${ordemMensagem(db)} AS ordem_msg FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 500
-        ) ORDER BY created_at ASC, ordem_msg ASC
+          SELECT * FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at DESC, seq DESC LIMIT 500
+        ) ORDER BY created_at ASC, seq ASC
       `,
       [contact.id, req.clinic.id],
     );

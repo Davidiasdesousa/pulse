@@ -6,7 +6,23 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 
 export const PG_TEST_URL = process.env.PULSO_TEST_DATABASE_URL || "";
-export const PG_SKIP = PG_TEST_URL ? false : "PULSO_TEST_DATABASE_URL nao definida: casos Postgres pulados";
+/** Mensagem de quando a suite roda sem Postgres (o `npm test` aborta com ela). */
+export const MSG_SEM_PG = [
+  "PULSO_TEST_DATABASE_URL nao definida: os testes rodam em Postgres.",
+  "  Suba o Postgres de dev:  docker compose -f docker-compose.dev.yml up -d",
+  "  e rode:                  PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test",
+  "  (a URL aponta para um banco de manutencao; cada execucao cria e apaga bancos pulso_test_<rand>)",
+].join("\n");
+/**
+ * Compatibilidade: `{ skip: PG_SKIP }` so pula se alguem rodar `node --test` direto sem a env
+ * (o `npm test` ja abortou antes). Casos novos nao precisam dele.
+ */
+export const PG_SKIP = PG_TEST_URL ? false : "PULSO_TEST_DATABASE_URL nao definida (ver MSG_SEM_PG)";
+
+/** Falha com a mensagem de como subir o Postgres se a env nao existe. */
+function exigirPg(base) {
+  if (!base) throw new Error(MSG_SEM_PG);
+}
 
 /** Troca o banco da URL e acrescenta parametros de conexao (ex.: options, application_name). */
 export function urlCom(base, { banco, params = {} } = {}) {
@@ -42,6 +58,7 @@ async function noAdmin(base, sql) {
  * @returns {Promise<{nome: string, url: string, apagar: () => Promise<void>}>}
  */
 export async function criarBancoDeTeste(base = PG_TEST_URL) {
+  exigirPg(base);
   const nome = `pulso_test_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
   await noAdmin(base, `CREATE DATABASE ${nome}`);
   return {
@@ -56,7 +73,7 @@ export async function criarBancoDeTeste(base = PG_TEST_URL) {
  * `drop()` fecha o Db e apaga o banco (idempotente).
  *
  * @param {{base?: string, max?: number}} [opts]
- * @returns {Promise<{db: import("../../server/data/db.mjs").Db, url: string, nome: string, drop: () => Promise<void>}>}
+ * @returns {Promise<{db: import("../../server/data/types.mjs").Db, url: string, nome: string, drop: () => Promise<void>}>}
  */
 export async function criarDbDeTeste({ base = PG_TEST_URL, max = 4 } = {}) {
   const { createPgDb } = await import("../../server/data/pg.mjs");
@@ -96,18 +113,11 @@ export async function withTestDb(fn) {
 const criadosNoArquivo = [];
 
 /**
- * Db para os testes que sobem o app: Postgres migrado quando PULSO_TEST_DATABASE_URL existe,
- * senao SQLite no arquivo `sqlitePath` (M2-T7: remover ramo sqlite). Os bancos Postgres
- * criados aqui sao apagados por `apagarDbsDeTeste()` (chame no `after`).
- *
- * @param {string} sqlitePath
+ * Db para os testes que sobem o app: Postgres migrado num banco proprio. Os bancos criados aqui
+ * sao apagados por `apagarDbsDeTeste()` (chame no `after`). Argumentos sao ignorados (chamadas
+ * antigas passavam o caminho do arquivo SQLite).
  */
-export async function dbDeTeste(sqlitePath) {
-  if (!PG_TEST_URL) {
-    const { openDatabase } = await import("../../server/db.mjs");
-    const { wrapSqlite } = await import("../../server/data/db.mjs");
-    return wrapSqlite(openDatabase(sqlitePath));
-  }
+export async function dbDeTeste() {
   const t = await criarDbDeTeste();
   criadosNoArquivo.push(t);
   return process.env.PULSO_TEST_SERIALIZAR_TX === "1" ? serializarTx(t.db) : t.db;
@@ -115,11 +125,11 @@ export async function dbDeTeste(sqlitePath) {
 
 /**
  * So para diagnostico (PULSO_TEST_SERIALIZAR_TX=1): uma tx de topo por vez, como a trava
- * global do SQLite. Um teste de corrida que falha no Postgres e passa assim falha so pela
- * falta de trava (vai para a M2-T5). Um `db.tx` chamado dentro de uma tx passa direto
+ * global que o SQLite tinha. Um teste de corrida que falha no Postgres e passa assim falha so
+ * pela falta de trava por recurso (D20). Um `db.tx` chamado dentro de uma tx passa direto
  * (vira savepoint no adaptador), sem esperar a fila.
  *
- * @param {import("../../server/data/db.mjs").Db} db
+ * @param {import("../../server/data/types.mjs").Db} db
  */
 export function serializarTx(db) {
   const dentro = new AsyncLocalStorage();

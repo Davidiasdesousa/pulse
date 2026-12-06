@@ -1,12 +1,10 @@
-// Consultas reescritas na M2-T3 para rodar igual no SQLite (hoje) e no Postgres (M2-T4).
-// Cada caso roda nos dois bancos; o do Postgres e pulado sem PULSO_TEST_DATABASE_URL.
+// Consultas reescritas na M2-T3 (portaveis do SQLite para o Postgres): cada caso confere o
+// comportamento no Postgres.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import { createPgDb } from "../server/data/pg.mjs";
-import { wrapSqlite } from "../server/data/db.mjs";
 import { addDays, monthRangeSp } from "../server/routes-gestao.mjs";
-import { criarBancoDeTeste, PG_SKIP } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const DDL = `
   CREATE TABLE wa_agent_status (
@@ -26,12 +24,6 @@ const DDL = `
 
 const bancos = [];
 const dbs = [];
-async function abrirSqlite() {
-  const db = wrapSqlite(new DatabaseSync(":memory:"));
-  await db.script(DDL);
-  dbs.push(db);
-  return db;
-}
 async function abrirPg() {
   const b = await criarBancoDeTeste();
   bancos.push(b);
@@ -45,10 +37,9 @@ after(async () => {
   for (const b of bancos) await b.apagar().catch(() => {});
 });
 
-/** Registra o mesmo caso para os dois dialetos. */
+/** Registra o caso num banco Postgres novo. */
 function caso(nome, fn) {
-  test(`${nome} [sqlite]`, async () => fn(await abrirSqlite()));
-  test(`${nome} [postgres]`, { skip: PG_SKIP }, async () => fn(await abrirPg()));
+  test(`${nome} [postgres]`, async () => fn(await abrirPg()));
 }
 
 // --- Puros (sem banco) ---------------------------------------------------------------------
@@ -65,7 +56,7 @@ test("addDays: soma e subtrai dias atravessando mes e ano", () => {
   assert.equal(addDays("2026-02-28", 1), "2026-03-01");
 });
 
-// --- Nos dois bancos ------------------------------------------------------------------------
+// --- No Postgres ---------------------------------------------------------------------------
 
 const UPSERT = "INSERT INTO wa_agent_status (clinic_id, user_id, available, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT (clinic_id, user_id) DO UPDATE SET available = excluded.available, updated_at = excluded.updated_at";
 

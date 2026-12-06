@@ -1299,6 +1299,15 @@ export async function syncDatasusPackage({
  * 5. CONSULTAS, STATUS, DIFF CIRÚRGICO, ANTI-GLOSA E SIMULADOR DE PREFEITURA
  * ========================================================================== */
 
+/**
+ * Abre sus.sqlite só para leitura, sem cache (quem abre fecha). O node:sqlite fica restrito a
+ * este módulo: a base do SUS é o único SQLite que sobrou (M2-T7).
+ * @param {string} susDbPath
+ */
+export function openSusDatabaseReadOnly(susDbPath) {
+  return new DatabaseSync(susDbPath, { readOnly: true });
+}
+
 export function getAvailableCompetencias(db) {
   return db
     .prepare("SELECT DISTINCT competencia FROM sus_procedimentos ORDER BY competencia DESC")

@@ -25,7 +25,7 @@ after(async () => {
 // Com latencia, sem reservar a tentativa antes do primeiro await todas as requisicoes passariam no check().
 async function subir(name, { autoSeed = false } = {}) {
   const { app, db } = await createApp({
-    db: comLatencia(await dbDeTeste(path.join(tmpDir, `${name}.sqlite`))),
+    db: comLatencia(await dbDeTeste()),
     autoSeed,
     silent: true,
     whatsappDir: tmpDir,

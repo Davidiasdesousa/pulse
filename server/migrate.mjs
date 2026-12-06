@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** @typedef {import("./data/db.mjs").Db} Db */
+/** @typedef {import("./data/types.mjs").Db} Db */
 
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "migrations");
 const LOCK_KEY = 727001;
@@ -29,9 +29,6 @@ const NOME_VALIDO = /^\d{8}T\d{4}_[a-z0-9_]+\.sql$/;
  * @returns {Promise<{applied: string[]}>}
  */
 export async function migrate(db, dir = MIGRATIONS_DIR) {
-  if (db.dialect !== "postgres") {
-    throw new Error("migrate: so funciona com Postgres (dialect 'postgres'); o SQLite cria o schema no boot");
-  }
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
   for (const f of files) {
     if (!NOME_VALIDO.test(f)) throw new Error(`migracao com nome invalido: ${f} (esperado AAAAMMDDTHHMM_descricao.sql)`);

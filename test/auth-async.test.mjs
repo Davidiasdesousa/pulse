@@ -23,9 +23,8 @@ after(async () => {
 });
 
 async function subir(name, { lento = false } = {}) {
-  const file = path.join(tmpDir, `${name}.sqlite`);
   const { app, db } = await createApp({
-    ...(lento ? { db: comLatencia(await dbDeTeste(file)) } : { db: await dbDeTeste(file) }),
+    ...(lento ? { db: comLatencia(await dbDeTeste()) } : { db: await dbDeTeste() }),
     autoSeed: false,
     silent: true,
     whatsappDir: tmpDir,

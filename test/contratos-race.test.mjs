@@ -27,7 +27,7 @@ after(async () => {
 
 before(async () => {
   // Latência entre a leitura e a escrita: sem db.tx as corridas abaixo aparecem.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "contratos.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: false,

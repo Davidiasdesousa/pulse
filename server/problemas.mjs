@@ -8,24 +8,6 @@ import { makeId } from "./db.mjs";
 import { audit } from "./security.mjs";
 import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
 
-export function ensureProblemSchema(raw) {
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS patient_problems (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      patient_id TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
-      cid_code TEXT NOT NULL DEFAULT '',
-      label TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pendente',
-      history_json TEXT NOT NULL DEFAULT '[]',
-      opened_at TEXT NOT NULL,
-      resolved_at TEXT DEFAULT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_patient_problems_patient ON patient_problems(clinic_id, patient_id, status);
-  `);
-}
-
 const parseHistory = (s) => {
   try {
     const v = JSON.parse(s || "[]");
@@ -107,7 +89,6 @@ async function backfill(db, clinicId, patientId) {
 }
 
 export function createProblemasRouter(db) {
-  if (db.dialect === "sqlite") ensureProblemSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
 
   const whoIs = async (req) => (await db.one("SELECT name FROM users WHERE id = ?", [req.user?.id]))?.name || "Equipe";

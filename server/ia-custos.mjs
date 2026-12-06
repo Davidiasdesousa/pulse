@@ -39,25 +39,6 @@ export const MODELOS_SUGERIDOS = {
   ollama: ["llama3.2"],
 };
 
-export function ensureIaUsageTable(raw) {
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS ai_usage (
-      id TEXT PRIMARY KEY,
-      clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      feature TEXT NOT NULL,
-      agent_id TEXT DEFAULT NULL,
-      provider TEXT NOT NULL DEFAULT '',
-      model TEXT NOT NULL DEFAULT '',
-      input_tokens INTEGER NOT NULL DEFAULT 0,
-      output_tokens INTEGER NOT NULL DEFAULT 0,
-      cost_usd_micros INTEGER NOT NULL DEFAULT 0,
-      who TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    )
-  `);
-  raw.exec("CREATE INDEX IF NOT EXISTS idx_ai_usage_clinic_date ON ai_usage (clinic_id, created_at)");
-}
-
 /** Preço do modelo: o que a clínica corrigiu, senão a tabela padrão. */
 export function precoDoModelo(model, custos = {}) {
   const m = String(model || "").toLowerCase();

@@ -7,7 +7,7 @@ import pg from "pg";
 import { createApp, pgPoolOptions } from "../server/index.mjs";
 import { createPgDb } from "../server/data/pg.mjs";
 import { migrate } from "../server/migrate.mjs";
-import { PG_SKIP, PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { PG_TEST_URL, criarBancoDeTeste, criarDbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-unit-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -21,9 +21,8 @@ after(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-function opts(name, extra = {}) {
+function opts(extra = {}) {
   return {
-    dbPath: path.join(tmpDir, `${name}.sqlite`),
     silent: true,
     whatsappDir: tmpDir,
     examesDir: path.join(tmpDir, "exames"),
@@ -32,42 +31,36 @@ function opts(name, extra = {}) {
   };
 }
 
-test("createApp entrega Db embrulhado", async () => {
-  const { db } = await createApp(opts("a"));
-  dbs.push(db);
-  assert.equal(typeof db.one, "function");
-  assert.equal(db.dialect, "sqlite");
-  const row = await db.one("SELECT 1 AS n");
-  assert.equal(row.n, 1);
-
-  const again = await createApp(opts("b", { db, dbPath: undefined, autoSeed: false }));
-  assert.equal(again.db, db, "Db ja embrulhado nao e embrulhado de novo");
+test("createApp usa o Db recebido como esta", async () => {
+  const t = await criarDbDeTeste({ max: 2 });
+  try {
+    const { db } = await createApp(opts({ db: t.db, autoSeed: false }));
+    assert.equal(db, t.db, "Db recebido nao e embrulhado de novo");
+    assert.equal((await db.one("SELECT 1 AS n")).n, 1);
+  } finally {
+    await t.drop();
+  }
 });
 
-test("createApp embrulha db cru recebido", async () => {
-  const { openDatabase } = await import("../server/db.mjs");
-  const raw = openDatabase(path.join(tmpDir, "raw.sqlite"));
-  const { db } = await createApp(opts("c", { db: raw, dbPath: undefined, autoSeed: false }));
-  dbs.push(db);
-  assert.equal(typeof db.one, "function");
-  assert.equal(db.raw, raw);
+test("createApp recusa db que nao e Db", async () => {
+  await assert.rejects(createApp(opts({ db: { prepare() {} }, autoSeed: false })), /precisa ser um Db/);
 });
 
-test("createApp com databaseUrl: Postgres migrado no boot, sem DDL de SQLite", { skip: PG_SKIP }, async () => {
+test("createApp com databaseUrl: Postgres migrado no boot", async () => {
   const banco = await criarBancoDeTeste();
   try {
-    const { db } = await createApp(opts("pg", { dbPath: undefined, databaseUrl: banco.url }));
+    const { db } = await createApp(opts({ databaseUrl: banco.url }));
     dbs.push(db);
     assert.equal(db.dialect, "postgres");
     assert.equal(db.raw, undefined);
     const mig = await db.all("SELECT id FROM schema_migrations ORDER BY id");
     assert.ok(mig.length >= 2, "baseline e migracoes seguintes aplicadas");
-    // Seed rodou e marcou a clinica de exemplo como no SQLite (ensurePrimeiroAcessoSchema).
+    // Seed rodou e marcou a clinica de exemplo (exemplo e primeiro acesso feito).
     const helena = await db.one("SELECT exemplo, onboarding_done_at FROM clinics WHERE id = 'cli_helena'");
     assert.equal(helena.exemplo, 1);
     assert.ok(helena.onboarding_done_at);
     // Segundo boot no mesmo banco: nada a migrar, nada a semear.
-    const again = await createApp(opts("pg2", { dbPath: undefined, databaseUrl: banco.url }));
+    const again = await createApp(opts({ databaseUrl: banco.url }));
     dbs.push(again.db);
     assert.equal((await again.db.one("SELECT COUNT(*) AS n FROM clinics WHERE id = 'cli_helena'")).n, 1);
     await db.close();
@@ -77,15 +70,59 @@ test("createApp com databaseUrl: Postgres migrado no boot, sem DDL de SQLite", {
   }
 });
 
-test("dbPath explicito vence o DATABASE_URL do ambiente", async () => {
-  const antes = process.env.DATABASE_URL;
-  process.env.DATABASE_URL = "postgres://ninguem:nada@127.0.0.1:1/nao_existe";
+/** Roda `fn` com DATABASE_URL/NODE_ENV trocados e restaura depois. */
+async function comEnv(vars, fn) {
+  const antes = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   try {
-    const { db } = await createApp(opts("env", { autoSeed: false }));
-    dbs.push(db);
-    assert.equal(db.dialect, "sqlite");
+    return await fn();
   } finally {
-    if (antes === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = antes;
+    for (const [k, v] of Object.entries(antes)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}
+
+test("createApp sem DATABASE_URL falha com mensagem de como subir o Postgres", async () => {
+  await comEnv({ DATABASE_URL: undefined }, () =>
+    assert.rejects(createApp(opts({ autoSeed: false })), /DATABASE_URL nao definida.*docker compose -f docker-compose\.dev\.yml up -d/s));
+});
+
+test("createApp recusa dbPath (SQLite removido) mesmo com DATABASE_URL no ambiente", async () => {
+  await comEnv({ DATABASE_URL: "postgres://ninguem:nada@127.0.0.1:1/nao_existe" }, () =>
+    assert.rejects(createApp(opts({ dbPath: path.join(tmpDir, "x.sqlite"), autoSeed: false })), /dbPath nao existe mais/));
+});
+
+test("createApp usa DATABASE_URL do ambiente quando databaseUrl nao vem", async () => {
+  const banco = await criarBancoDeTeste();
+  try {
+    const { db } = await comEnv({ DATABASE_URL: banco.url }, () => createApp(opts({ autoSeed: false })));
+    try {
+      assert.ok((await db.all("SELECT id FROM schema_migrations")).length >= 2, "migrou no boot (fora de producao)");
+    } finally {
+      await db.close();
+    }
+  } finally {
+    await banco.apagar();
+  }
+});
+
+test("em producao o boot nao migra: banco vazio falha (o schema vem de npm run migrate)", async () => {
+  const banco = await criarBancoDeTeste();
+  try {
+    await comEnv({ NODE_ENV: "production", PULSO_SECRET_KEY: "a".repeat(64) }, () =>
+      assert.rejects(createApp(opts({ databaseUrl: banco.url, autoSeed: false })), /relation .* does not exist/));
+    const prep = createPgDb(banco.url, { max: 1 });
+    try {
+      assert.equal((await prep.one("SELECT to_regclass('public.schema_migrations') AS t")).t, null, "nenhuma migracao rodou");
+      await migrate(prep);
+    } finally {
+      await prep.close();
+    }
+    // Migrado por fora (npm run migrate), o boot de producao sobe.
+    const { db } = await comEnv({ NODE_ENV: "production", PULSO_SECRET_KEY: "a".repeat(64) }, () =>
+      createApp(opts({ databaseUrl: banco.url, autoSeed: false })));
+    await db.close();
+  } finally {
+    await banco.apagar();
   }
 });
 
@@ -107,7 +144,7 @@ test("pgPoolOptions: PULSO_PG_IDLE_IN_TX_TIMEOUT_MS=0 desliga em vez de cair no 
   }
 });
 
-test("createApp fecha o pool se o boot falha depois do migrate", { skip: PG_SKIP }, async () => {
+test("createApp fecha o pool se o boot falha depois do migrate", async () => {
   const banco = await criarBancoDeTeste();
   try {
     // Banco migrado com um gatilho que recusa INSERT em clinics: o migrate do boot passa e o seed falha.
@@ -121,7 +158,7 @@ test("createApp fecha o pool se o boot falha depois do migrate", { skip: PG_SKIP
     } finally {
       await prep.close();
     }
-    await assert.rejects(createApp(opts("pg-falha", { dbPath: undefined, databaseUrl: banco.url })), /boot quebrado de proposito/);
+    await assert.rejects(createApp(opts({ databaseUrl: banco.url })), /boot quebrado de proposito/);
     // Nenhuma conexao do app ficou aberta no banco (sem o close, o pool seguraria as ociosas por 30 s).
     const admin = new pg.Client({ connectionString: PG_TEST_URL });
     await admin.connect();

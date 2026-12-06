@@ -19,7 +19,7 @@ let clinicId;
 const gatilhos = [];
 
 before(async () => {
-  bruto = await dbDeTeste(path.join(tmpDir, "gestao.sqlite"));
+  bruto = await dbDeTeste();
   const lentoBase = comLatencia(bruto);
   // Gatilho: logo depois da leitura da parcela (fora da tx), roda uma escrita concorrente.
   const lento = {

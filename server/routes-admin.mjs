@@ -2,7 +2,6 @@ import { audit, origemDoPainel } from "./security.mjs";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { createActiveClinicMiddleware, createRequireAuth, hasClinicalAccess, listClinicsForUser } from "./auth.mjs";
 import { CLINICAL_PATIENT_BODY_FIELDS } from "./fila.mjs";
@@ -10,7 +9,6 @@ import {
   makeId,
   makeToken,
   normalizePhoneDigits,
-  ordemMensagem,
   safeJsonParse,
 } from "./db.mjs";
 import { generatePixQr } from "./pix.mjs";
@@ -20,7 +18,7 @@ import {
   toSaoPauloIso,
 } from "./routes-public.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
-import { openSusDatabase, resolveSusDbPath } from "./datasus.mjs";
+import { openSusDatabase, openSusDatabaseReadOnly, resolveSusDbPath } from "./datasus.mjs";
 import { countClinicSusAlerts } from "./sus-clinica.mjs";
 import { touchProblemFromNote } from "./problemas.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
@@ -512,7 +510,7 @@ function readSusOverviewSummary() {
 
   let susDb = null;
   try {
-    susDb = new DatabaseSync(susDbPath, { readOnly: true });
+    susDb = openSusDatabaseReadOnly(susDbPath);
     const tables = new Set(
       susDb
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -2879,7 +2877,7 @@ export function createAdminRouter(db) {
     for (const c of contatos) {
       dados.whatsapp.push({
         contato: c,
-        mensagens: await todos(`SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at, ${ordemMensagem(db)}`, c.id, clinic.id),
+        mensagens: await todos(`SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at, seq`, c.id, clinic.id),
       });
     }
     await audit(db, req, "patient.export", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: patient.id } });
