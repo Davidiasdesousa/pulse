@@ -209,7 +209,13 @@ test("revisão do M4, M1: del que falha depois do commit vira job storage.del e 
   }
   const job = await db.one("SELECT id FROM pgboss.job WHERE name = 'storage.del' AND data->>'key' = ? AND data->>'seSemUso' IS NULL", [antigo]);
   assert.ok(job, "o del que falhou virou job");
-  assert.ok(await ate(async () => !(await real.exists(antigo))), "a fila apagou o arquivo trocado");
+  // Espera o job chegar a um estado final (com o Postgres compartilhado carregado, o worker pode
+  // demorar mais que 15 s para pegar o job, e uma falha passageira volta com retryDelay de 30 s).
+  const FINAIS = ["completed", "failed", "cancelled"];
+  const estadoDoJob = async () => (await db.one("SELECT state FROM pgboss.job WHERE id = ?", [job.id]))?.state;
+  assert.ok(await ate(async () => FINAIS.includes(await estadoDoJob()), 180_000), `o job storage.del nao terminou (estado: ${await estadoDoJob()})`);
+  assert.equal(await estadoDoJob(), "completed", "o job storage.del terminou sem erro");
+  assert.ok(!(await real.exists(antigo)), "a fila apagou o arquivo trocado");
 });
 
 test("revisão do M4, M1: cada upload agenda a guarda; ela só apaga objeto que nada no banco referencia", async () => {
