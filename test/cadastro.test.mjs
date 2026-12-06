@@ -205,7 +205,7 @@ test("boot SaaS: Turnstile com segredo e sem chave do site falha; sem SMTP avisa
 test("boot SaaS em producao com https exige PULSO_TRUST_PROXY (M10-T5: atras do Traefik, sem ele o cookie sai sem Secure e todo IP e o do proxy)", async () => {
   const { validarConfigSaas } = await import("../server/contas.mjs");
   const log = { error: () => {} };
-  const prod = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test", PULSO_SMTP_HOST: "smtp.x", NODE_ENV: "production" };
+  const prod = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test", PULSO_SMTP_HOST: "smtp.x", NODE_ENV: "production", PULSO_SECRET_KEY: "b".repeat(64) };
   assert.throws(() => validarConfigSaas(prod, log), /PULSO_TRUST_PROXY/);
   assert.throws(() => validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: "  " }, log), /PULSO_TRUST_PROXY/);
   validarConfigSaas({ ...prod, PULSO_TRUST_PROXY: "10.0.0.0/8" }, log);
@@ -253,4 +253,19 @@ test("e-mail com <>, :, ;, virgula ou espaco e recusado no cadastro e no forgot"
     assert.equal(f.status, 400, `forgot ${email}`);
   }
   assert.equal((await signup({ email: "ana.b+teste@sub.exemplo.com.br" })).status, 201);
+});
+
+test("boot SaaS em producao exige PULSO_SECRET_KEY valida (revisao M11, publico menor 1: api e worker com a mesma chave)", async () => {
+  const { validarConfigSaas } = await import("../server/contas.mjs");
+  const log = { error: () => {} };
+  const prod = { PULSO_SAAS: "1", PULSO_PUBLIC_URL: "https://app.pulso.test", PULSO_SMTP_HOST: "smtp.x", NODE_ENV: "production", PULSO_TRUST_PROXY: "1" };
+  assert.throws(() => validarConfigSaas(prod, log), /PULSO_SECRET_KEY/);
+  assert.throws(() => validarConfigSaas({ ...prod, PULSO_SECRET_KEY: "   " }, log), /PULSO_SECRET_KEY/);
+  assert.throws(() => validarConfigSaas({ ...prod, PULSO_SECRET_KEY: "curta" }, log), /PULSO_SECRET_KEY/);
+  validarConfigSaas({ ...prod, PULSO_SECRET_KEY: "c".repeat(64) }, log);
+  validarConfigSaas({ ...prod, PULSO_SECRET_KEY: Buffer.alloc(32, 7).toString("base64") }, log);
+  // Tambem com http em producao (o arquivo gerado por processo nao e compartilhado).
+  assert.throws(() => validarConfigSaas({ ...prod, PULSO_PUBLIC_URL: "http://app.pulso.test" }, log), /PULSO_SECRET_KEY/);
+  // Fora de producao, o arquivo local segue valendo.
+  validarConfigSaas({ ...prod, NODE_ENV: "development" }, log);
 });

@@ -32,6 +32,15 @@ export function validarConfigSaas(env = process.env, log = console) {
   if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
     throw new Error("PULSO_SAAS=1 exige PULSO_PUBLIC_URL (ex.: https://app.pulso.com.br)");
   }
+  // Revisao M11 (publico menor 1): em producao a chave mestra vem do ambiente. Sem ela cada
+  // processo gera a sua em data/.pulso-secret.key: com API e worker em containers separados, o
+  // link da exportacao assinado pelo worker nao abre na API e o worker nao le os segredos que a
+  // API cifrou.
+  if (env.NODE_ENV === "production" && !chaveMestraValida(env.PULSO_SECRET_KEY)) {
+    throw new Error(
+      "PULSO_SAAS=1 em producao exige PULSO_SECRET_KEY (32 bytes: 64 caracteres hex ou base64), a mesma na api e no worker",
+    );
+  }
   // Revisao de seguranca M10-T5: em producao o app fica atras do Traefik do Coolify, que nao e
   // loopback. Sem "trust proxy", req.secure e falso (cookie de sessao sem Secure nem __Host-, sem
   // HSTS) e req.ip e o do proxy (os limitadores por IP viram um balde so: 30 senhas erradas de
@@ -46,6 +55,14 @@ export function validarConfigSaas(env = process.env, log = console) {
       `PULSO_SAAS=1 em producao: PULSO_TRUST_PROXY=${JSON.stringify(String(env.PULSO_TRUST_PROXY).slice(0, 40))} invalido. Use o numero de saltos (ex.: 1) ou a rede do proxy (IP/CIDR separados por virgula, ex.: 10.0.0.0/8); "true" confiaria no X-Forwarded-For de qualquer cliente`,
     );
   }
+}
+
+/** Chave mestra no formato que `server/secrets.mjs` aceita (64 hex ou base64 de 32 bytes). */
+function chaveMestraValida(valor) {
+  const v = String(valor || "").trim();
+  if (!v) return false;
+  if (/^[0-9a-f]{64}$/i.test(v)) return true;
+  return /^[A-Za-z0-9+/_-]+={0,2}$/.test(v) && Buffer.from(v, "base64").length === 32;
 }
 
 /** Nomes de rede que o `trust proxy` do Express aceita (sub-redes, nunca "qualquer um"). */

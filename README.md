@@ -119,7 +119,7 @@ A lista comentada fica no [`.env.example`](.env.example). As que mais importam:
 | `PULSO_SAAS=1` | Modo SaaS: cadastro aberto, WhatsApp gerenciado, sem Baileys no processo |
 | `PULSO_PUBLIC_URL` | Endereço do painel (`https://app.<raiz>`), obrigatório no SaaS |
 | `PULSO_ROOT_DOMAIN`, `PULSO_APP_HOST` | Domínio raiz e host do painel (o site da clínica fica em `<slug>.<raiz>`) |
-| `PULSO_SECRET_KEY` | Chave mestra do cofre de segredos (64 caracteres hex). Todas as réplicas usam a mesma. Guarde fora do backup do banco |
+| `PULSO_SECRET_KEY` | Chave mestra do cofre de segredos (64 caracteres hex). Todas as réplicas usam a mesma. Guarde fora do backup do banco. Em produção no SaaS o boot recusa subir sem ela |
 | `PULSO_TRUST_PROXY` | Proxy reverso confiável: número de saltos (ex.: `1`) ou IP/CIDR separados por vírgula (ex.: `10.0.0.0/8`). Em produção no SaaS o boot recusa `true`/`false` |
 | `PULSO_STORAGE`, `PULSO_STORAGE_DIR`, `PULSO_S3_*` | Onde ficam os arquivos (`local` ou `s3`); obrigatória em produção |
 | `PULSO_EVOLUTION_URL`, `PULSO_EVOLUTION_API_KEY`, `PULSO_EVOLUTION_WEBHOOK_BASE` | WhatsApp gerenciado |
