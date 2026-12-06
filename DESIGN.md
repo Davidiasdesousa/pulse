@@ -106,7 +106,6 @@ Duas telas seguidas com a mesma forma ("4 KPIs + tabela") é reprovação. Um ú
 | Financeiro & Pix (`/admin/financeiro`) | Extrato de conciliação em duas colunas (8/4) + Gerador Pix EMVCo ao vivo à direita | Separa caixa real de previsão e permite cobrar na hora sem trocar de aba |
 | Estúdio do Site (`/admin/site`) | Split-screen 5/7: controles à esquerda e preview vivo da Landing Page à direita (Desktop/390px) | Edita a página da clínica com feedback visual imediato, estilo PageCraft |
 | Agência & API (`/admin/agencia`) | Cartões de clínicas ativas + criador instantâneo de clínica-demo + console de webhooks/API | Permite escalar várias clínicas e conectar ZapFlow/Garimpo/n8n |
-| Pedágio (`/admin/pedagio`) | Palco central com cancela animada e checklist interativo | Assinatura cultural dos projetos gratuitos do Matheus |
 | Landing Page (`/` e `/c/:slug`) | Editorial clínico em capítulos com ritmo 1×/2×/3× + drawer de agendamento Pix direto | Converte visitante frio em consulta agendada com sinal pago sem esperar recepcionista |
 | Modo TV (`/tv/:slug`) | Placar tipográfico gigante de senha/nome atual + fila lateral dos próximos 4 | Legível a 5 metros na TV da recepção, com chamada por voz |
 
