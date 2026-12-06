@@ -2,7 +2,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { ASAAS_URLS, AsaasError, asaasConfigurado, centavosParaReais, cicloDoPlano, createAsaasClient } from "../server/billing/asaas.mjs";
+import { ASAAS_URLS, AsaasError, asaasConfigurado, avisoChaveAmbiente, centavosParaReais, cicloDoPlano, createAsaasClient } from "../server/billing/asaas.mjs";
 
 const CHAVE = "$aact_chave_de_teste_123";
 let servidor;
@@ -20,6 +20,15 @@ before(async () => {
       recebidos.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), headers: req.headers, body: corpo ? JSON.parse(corpo) : null });
       const r = respostas[`${req.method} ${u.pathname}`] || { status: 404, body: { errors: [{ code: "not_found", description: "Rota falsa" }] } };
       if (r.atraso) return setTimeout(() => res.end(), r.atraso);
+      if (r.corpoTravado) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write('{"id":');
+        return; // o corpo nunca termina
+      }
+      if (r.html) {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        return res.end("<html>proxy</html>");
+      }
       res.writeHead(r.status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(r.body));
     });
@@ -27,7 +36,10 @@ before(async () => {
   await new Promise((r) => servidor.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${servidor.address().port}/v3`;
 });
-after(() => new Promise((r) => servidor.close(r)));
+after(() => new Promise((r) => {
+  servidor.closeAllConnections?.(); // o teste do corpo travado deixa uma conexao aberta
+  servidor.close(r);
+}));
 
 const cliente = (extra = {}) => createAsaasClient({ apiKey: CHAVE, baseUrl: base, env: {}, ...extra });
 const ultimo = () => recebidos[recebidos.length - 1];
@@ -139,4 +151,31 @@ test("sem chave nao chama; tempo esgotado e falha de rede viram AsaasError", asy
   await assert.rejects(cliente({ timeoutMs: 100 }).createCustomer({ name: "X" }), (e) => e.code === "ASAAS_TIMEOUT");
   await assert.rejects(cliente({ baseUrl: "http://127.0.0.1:1/v3" }).createCustomer({ name: "X" }), (e) => e.code === "ASAAS_NETWORK");
   assert.equal(centavosParaReais(1), 0.01);
+});
+
+test("revisao M7a: corpo travado vira ASAAS_TIMEOUT; 200 sem JSON ou sem id nao e sucesso; ASAAS_ENV vazio igual nos dois lugares; aviso de chave x ambiente", async () => {
+  respostas["POST /v3/customers"] = { corpoTravado: true };
+  await assert.rejects(cliente({ timeoutMs: 300 }).createCustomer({ name: "X" }), (e) => e instanceof AsaasError && e.code === "ASAAS_TIMEOUT");
+  respostas["POST /v3/customers"] = { html: true };
+  await assert.rejects(cliente().createCustomer({ name: "X" }), (e) => e instanceof AsaasError && e.code === "ASAAS_INVALID_RESPONSE");
+  respostas["GET /v3/payments"] = { html: true };
+  await assert.rejects(cliente().listPayments(), (e) => e.code === "ASAAS_INVALID_RESPONSE");
+  respostas["POST /v3/customers"] = { status: 200, body: { object: "customer" } };
+  await assert.rejects(cliente().createCustomer({ name: "X" }), (e) => e.code === "ASAAS_INVALID_RESPONSE");
+  respostas["POST /v3/subscriptions"] = { status: 200, body: {} };
+  await assert.rejects(
+    cliente().createSubscription({ customer: "cus_1", valueCents: 100, nextDueDate: "2026-12-10" }),
+    (e) => e.code === "ASAAS_INVALID_RESPONSE",
+  );
+  for (const v of ["", "  "]) {
+    assert.equal(createAsaasClient({ env: { ASAAS_API_KEY: "k", ASAAS_ENV: v } }).ambiente, "sandbox");
+    assert.equal(asaasConfigurado({ ASAAS_API_KEY: "k", ASAAS_ENV: v }), true, JSON.stringify(v));
+  }
+  assert.match(avisoChaveAmbiente("$aact_hmlg_abc", "production"), /sandbox/);
+  assert.match(avisoChaveAmbiente("$aact_prod_abc", "sandbox"), /producao/);
+  assert.equal(avisoChaveAmbiente("$aact_prod_abc", "production"), null);
+  assert.equal(avisoChaveAmbiente("$aact_antiga", "production"), null);
+  const avisos = [];
+  createAsaasClient({ env: { ASAAS_API_KEY: "$aact_hmlg_x", ASAAS_ENV: "production" }, log: { warn: (m) => avisos.push(m) } });
+  assert.equal(avisos.length, 1);
 });

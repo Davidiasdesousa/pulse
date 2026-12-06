@@ -49,6 +49,31 @@ function exigirId(id, nome) {
   return encodeURIComponent(String(id));
 }
 
+/** Resposta de criacao/edicao sem `id` nao pode ser gravada como sucesso. */
+function exigirIdNaResposta(json) {
+  if (!json || !ID.test(String(json.id || ""))) {
+    throw new AsaasError("Resposta do Asaas sem id.", { code: "ASAAS_INVALID_RESPONSE" });
+  }
+  return json;
+}
+
+/** Ambiente do Asaas: vazio ou so espacos = sandbox (igual no cliente e em asaasConfigurado). */
+export function ambienteDe(valor) {
+  return String(valor ?? "").trim() || "sandbox";
+}
+
+/**
+ * Aviso (nao erro) quando o prefixo da chave nao combina com o ambiente: chaves de producao do
+ * Asaas comecam com `$aact_prod_` e as do sandbox com `$aact_hmlg_`. Chave antiga sem o marcador
+ * nao gera aviso.
+ */
+export function avisoChaveAmbiente(chave, ambiente) {
+  const k = String(chave || "");
+  if (ambiente === "production" && k.includes("_hmlg_")) return "ASAAS_ENV=production com chave de sandbox ($aact_hmlg_): as chamadas vao falhar com 401.";
+  if (ambiente === "sandbox" && k.includes("_prod_")) return "ASAAS_ENV=sandbox com chave de producao ($aact_prod_): confira ASAAS_ENV.";
+  return null;
+}
+
 /** So os campos conhecidos, sem undefined/null. */
 function limpo(obj, campos) {
   const out = {};
@@ -66,11 +91,13 @@ function limpo(obj, campos) {
  *   env?: Record<string, string|undefined>,
  * }} [opts] `baseUrl` so para teste (servidor falso); em producao vem do ambiente.
  */
-export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 15_000, log = console } = {}) {
   const chave = apiKey ?? env.ASAAS_API_KEY ?? "";
-  const amb = String(ambiente ?? env.ASAAS_ENV ?? "sandbox").trim() || "sandbox";
+  const amb = ambienteDe(ambiente ?? env.ASAAS_ENV);
   if (!AMBIENTES.includes(amb)) throw new AsaasError(`ASAAS_ENV invalido: use ${AMBIENTES.join(" ou ")}.`, { code: "ASAAS_ENV_INVALID" });
   const base = String(baseUrl || ASAAS_URLS[amb]).replace(/\/+$/, "");
+  const aviso = avisoChaveAmbiente(chave, amb);
+  if (aviso && !baseUrl) log?.warn?.(`[asaas] ${aviso}`);
 
   /**
    * @param {string} metodo
@@ -99,12 +126,28 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
         code: tempo ? "ASAAS_TIMEOUT" : "ASAAS_NETWORK",
       });
     }
-    const texto = await res.text();
+    // O corpo tambem pode travar ou cair depois do cabecalho: o tempo esgotado aqui tambem e AsaasError.
+    let texto;
+    try {
+      texto = await res.text();
+    } catch (e) {
+      const tempo = /** @type {any} */ (e)?.name === "TimeoutError" || /** @type {any} */ (e)?.name === "AbortError";
+      throw new AsaasError(tempo ? "Asaas nao respondeu a tempo." : "Falha de rede ao ler a resposta do Asaas.", {
+        status: res.status,
+        code: tempo ? "ASAAS_TIMEOUT" : "ASAAS_NETWORK",
+      });
+    }
     let json = {};
+    let jsonOk = true;
     try {
       json = texto ? JSON.parse(texto) : {};
     } catch {
       json = {};
+      jsonOk = false;
+    }
+    if (res.ok && (!jsonOk || !json || typeof json !== "object")) {
+      // 200 com HTML (proxy, pagina de erro) nao e sucesso.
+      throw new AsaasError("Resposta do Asaas fora do formato esperado.", { status: res.status, code: "ASAAS_INVALID_RESPONSE" });
     }
     if (!res.ok) {
       const errors = Array.isArray(json.errors) ? json.errors.map((x) => ({ code: String(x?.code || ""), description: String(x?.description || "") })) : [];
@@ -137,7 +180,7 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
         "externalReference",
         "notificationDisabled",
       ]);
-      return chamar("POST", "/customers", { body: corpo });
+      return exigirIdNaResposta(await chamar("POST", "/customers", { body: corpo }));
     },
 
     /**
@@ -165,7 +208,7 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
         },
         ["customer", "billingType", "value", "nextDueDate", "cycle", "description", "externalReference", "callback"],
       );
-      return chamar("POST", "/subscriptions", { body: corpo });
+      return exigirIdNaResposta(await chamar("POST", "/subscriptions", { body: corpo }));
     },
 
     /**
@@ -187,7 +230,7 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
         ["value", "cycle", "description", "nextDueDate", "billingType", "updatePendingPayments", "externalReference"],
       );
       if (!Object.keys(corpo).length) throw new AsaasError("Nada para atualizar.", { code: "EMPTY_UPDATE" });
-      return chamar("PUT", caminho, { body: corpo });
+      return exigirIdNaResposta(await chamar("PUT", caminho, { body: corpo }));
     },
 
     /** Cancela (remove) a assinatura. O Asaas devolve {deleted: true, id}. */
@@ -221,5 +264,5 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
 
 /** O Asaas esta configurado neste ambiente? (a tela de assinatura so oferece pagar se estiver) */
 export function asaasConfigurado(env = process.env) {
-  return Boolean(env.ASAAS_API_KEY) && AMBIENTES.includes(String(env.ASAAS_ENV || "sandbox"));
+  return Boolean(env.ASAAS_API_KEY) && AMBIENTES.includes(ambienteDe(env.ASAAS_ENV));
 }
