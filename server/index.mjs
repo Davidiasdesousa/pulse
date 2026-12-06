@@ -25,6 +25,7 @@ import { createPlatformRouter } from "./platform/routes.mjs"; // [trilha B]
 import { validarConfigSaas } from "./contas.mjs"; // [trilha B]
 import { createMinhaContaRouter } from "./minha-conta.mjs"; // [trilha B]
 import { validarPlanoPadrao } from "./billing/planos.mjs"; // [trilha B]
+import { createBillingWebhookRouter } from "./billing/webhook.mjs"; // [trilha B]
 import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
@@ -183,6 +184,8 @@ export async function createApp({
   app.use("/api/platform", createPlatformRouter(db, { log }));
   // "Minha conta" do dono no painel (M6-T10).
   app.use("/api/admin/conta", createMinhaContaRouter(db));
+  // Webhook do Asaas (M7-T6): token proprio no header, fora do CSRF (nao usa cookie).
+  app.use("/api/public/billing", createBillingWebhookRouter(db, { mailer, log }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas
