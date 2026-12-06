@@ -98,7 +98,7 @@ test("validacao: campos invalidos respondem 400", async () => {
   assert.equal((await signup({ email: "a@b.com", clinicName: "" })).status, 400);
 });
 
-test("captcha (Turnstile por env): invalido 400, valido 201, fora do ar 503", async () => {
+test("captcha (Turnstile por env): invalido 400, valido 201, fora do ar ou segredo errado 503, outro hostname 400", async () => {
   process.env.PULSO_TURNSTILE_SECRET = "segredo-teste";
   let resposta = { success: false };
   const chamadas = [];
@@ -126,7 +126,19 @@ test("captcha (Turnstile por env): invalido 400, valido 201, fora do ar 503", as
     resposta = "erro";
     assert.equal((await signup({ email: "cap2@exemplo.com", captchaToken: "tok" })).status, 503);
 
-    resposta = { success: true };
+    // Segredo errado (configuracao nossa): 503, nao "robo".
+    resposta = { success: false, "error-codes": ["invalid-input-secret"] };
+    const seg = await signup({ email: "cap4@exemplo.com", captchaToken: "tok" });
+    assert.equal(seg.status, 503);
+    assert.equal((await seg.json()).code, "CAPTCHA_UNAVAILABLE");
+
+    // Token valido, mas resolvido em outro site com a mesma chave.
+    resposta = { success: true, hostname: "outro-site.example" };
+    const outro = await signup({ email: "cap5@exemplo.com", captchaToken: "tok" });
+    assert.equal(outro.status, 400);
+    assert.equal((await outro.json()).code, "CAPTCHA_INVALID");
+
+    resposta = { success: true, hostname: "app.pulso.test" };
     assert.equal((await signup({ email: "cap3@exemplo.com", captchaToken: "tok-bom" })).status, 201);
 
     const me = await (await fetchReal(`${base}/api/auth/me`)).json();

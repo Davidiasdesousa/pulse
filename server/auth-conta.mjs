@@ -24,10 +24,11 @@ function envInt(nome, padrao) {
  * Captcha Turnstile (DUVIDAS Q15). Sem PULSO_TURNSTILE_SECRET fica desligado (dev e testes).
  * @returns {Promise<'ok'|'invalido'|'indisponivel'>}
  */
-export async function verificarCaptcha(token, ip) {
+export async function verificarCaptcha(token, ip, { log = console } = {}) {
   const secret = process.env.PULSO_TURNSTILE_SECRET;
   if (!secret) return "ok";
   if (!token || typeof token !== "string" || token.length > 4096) return "invalido";
+  let j;
   try {
     const r = await fetch(TURNSTILE_URL, {
       method: "POST",
@@ -35,10 +36,28 @@ export async function verificarCaptcha(token, ip) {
       body: new URLSearchParams({ secret, response: token, remoteip: ip }),
       signal: AbortSignal.timeout(8000),
     });
-    const j = await r.json();
-    return j?.success === true ? "ok" : "invalido";
+    j = await r.json();
   } catch {
     return "indisponivel";
+  }
+  const erros = Array.isArray(j?.["error-codes"]) ? j["error-codes"].map(String) : [];
+  // Segredo errado e configuracao nossa, nao do visitante: 503 e log (nao "robo").
+  if (erros.some((e) => e === "invalid-input-secret" || e === "missing-input-secret")) {
+    log.error?.(`[auth] Turnstile recusou o segredo (${erros.join(", ")}): confira PULSO_TURNSTILE_SECRET`);
+    return "indisponivel";
+  }
+  if (j?.success !== true) return "invalido";
+  // Token resolvido em outro site com a mesma chave nao vale: o hostname tem que ser o nosso.
+  const esperado = hostConfigurado();
+  if (esperado && String(j.hostname || "").toLowerCase() !== esperado) return "invalido";
+  return "ok";
+}
+
+function hostConfigurado() {
+  try {
+    return new URL(String(process.env.PULSO_PUBLIC_URL || "")).hostname.toLowerCase();
+  } catch {
+    return "";
   }
 }
 
@@ -167,7 +186,7 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     }
     if (clinicName.length < 2) return invalido("Informe o nome da clínica.", "INVALID_CLINIC_NAME");
 
-    const captcha = await verificarCaptcha(req.body?.captchaToken, ip);
+    const captcha = await verificarCaptcha(req.body?.captchaToken, ip, { log });
     if (captcha === "indisponivel") {
       devolver();
       return res.status(503).json({ error: "Não deu para validar o captcha agora. Tente de novo.", code: "CAPTCHA_UNAVAILABLE" });
