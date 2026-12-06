@@ -274,11 +274,12 @@ export function criarDisparoSync(db, { env = process.env, log = console, enfilei
  * nunca ser engolida por um disparo que ja estava na fila. Dois syncs seguidos sao inofensivos: a
  * trava serializa e o segundo nao regrava se o arquivo nao mudou.
  * @param {import("./jobs/boss.mjs").Jobs} jobs
- * @param {{db: import("./data/types.mjs").Db, env?: Record<string, string|undefined>, log?: any}} deps
+ * @param {{db: import("./data/types.mjs").Db, env?: Record<string, string|undefined>, log?: any, resolverTxt?: any, verificarHttp?: any}} deps
+ *   resolverTxt/verificarHttp: os mesmos do router de dominios (os testes injetam; padrao: DNS e HTTP reais).
  */
-export async function registerDomainJobs(jobs, { db, env = process.env, log = console }) {
+export async function registerDomainJobs(jobs, { db, env = process.env, log = console, resolverTxt = undefined, verificarHttp = undefined }) {
   // O cron (e so ele) manda sem `motivo` e reverifica os ativos; o disparo por mudanca so regrava o arquivo.
-  jobs.handle(FILA_DOMINIOS, async (data) => sincronizarDominios(db, { env, log, reverificar: !data?.motivo }));
+  jobs.handle(FILA_DOMINIOS, async (data) => sincronizarDominios(db, { env, log, reverificar: !data?.motivo, resolverTxt, verificarHttp }));
   await jobs.schedule(FILA_DOMINIOS, CRON_DOMINIOS, {}, { singletonKey: CHAVE_CRON_DOMINIOS });
   // Sync no boot do worker: o arquivo nasce/volta ao estado do banco logo que o worker sobe.
   await jobs.enqueue(FILA_DOMINIOS, { motivo: "boot" }, { singletonKey: FILA_DOMINIOS });

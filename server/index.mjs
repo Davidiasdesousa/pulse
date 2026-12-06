@@ -190,7 +190,7 @@ export async function createApp({
       // cada 10 min (M8-T3). Erro no registro não derruba o boot (como os crons da trilha A).
       const asaasDoCron = billingAsaas || (asaasConfigurado(process.env) ? () => createAsaasClient({ env: process.env, log }) : null);
       await registerBillingCrons(jobs, { db, mailer, asaas: asaasDoCron, log }).catch((e) => log.error?.(`[jobs] cron billing.daily nao agendado: ${e?.message || e}`));
-      await registerDomainJobs(jobs, { db, log }).catch((e) => log.error?.(`[jobs] cron domains.sync nao agendado: ${e?.message || e}`));
+      await registerDomainJobs(jobs, { db, log, resolverTxt, verificarHttp }).catch((e) => log.error?.(`[jobs] cron domains.sync nao agendado: ${e?.message || e}`));
     }
   } catch (e) {
     // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
