@@ -102,7 +102,12 @@ test("members: pessoa nova para no limite; quem ja e de outra clinica da conta n
 
 test("whatsapp_numbers: clinica nova conectando passa do limite; reconectar a mesma nao conta", async () => {
   await limites({ whatsapp_numbers: 1 });
+  // Revisao M7a: a linha criada so por abrir a tela (config vazia) nao ocupa numero.
   await A.db.run("INSERT INTO wa_connections (clinic_id, provider, webhook_token, updated_at) VALUES ('cli_lim', 'baileys', 'tok_lim', ?)", [agora()]);
+  await A.db.run("INSERT INTO wa_connections (clinic_id, provider, webhook_token, updated_at) VALUES ('cli_lim_b', 'baileys', 'tok_lim_b', ?)", [agora()]);
+  assert.equal(await usoAtual(A.db, "acc_lim", "whatsapp_numbers"), 0);
+  await A.db.run("UPDATE wa_connections SET provider = 'evolution', config_enc = 'cifrado' WHERE clinic_id = 'cli_lim'");
+  assert.equal(await usoAtual(A.db, "acc_lim", "whatsapp_numbers"), 1);
   await assert.doesNotReject(A.db.tx((tx) => assertLimit(tx, "acc_lim", "whatsapp_numbers", { clinicId: "cli_lim" })));
   await assert.rejects(
     A.db.tx((tx) => assertLimit(tx, "acc_lim", "whatsapp_numbers", { clinicId: "cli_lim_b" })),

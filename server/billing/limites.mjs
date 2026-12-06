@@ -8,14 +8,20 @@
 //   e escaparia do limite.
 // - professionals: profissionais ativos nas clinicas da conta.
 // - members: pessoas distintas (users) nas equipes das clinicas da conta.
-// - whatsapp_numbers: clinicas da conta com conexao de WhatsApp (wa_connections). Reconectar a
-//   mesma clinica nao conta (opts.clinicId). O ponto de checagem e da trilha A (M5).
+// - whatsapp_numbers: clinicas da conta com conexao de WhatsApp CONFIGURADA (`WA_CONFIGURADA`).
+//   So abrir a tela cria a linha em wa_connections (getConnection), entao a linha sozinha nao
+//   conta (revisao M7a). Reconectar a mesma clinica nao conta (opts.clinicId). O ponto de
+//   checagem e da trilha A (M5-T6): se o Evolution gravar o status em outra coluna, e so trocar
+//   `WA_CONFIGURADA`.
 // - storage_mb: calculado, soma de anexos.size_bytes da conta, mais `opts.bytes` do envio.
 import { lockResource } from "../data/locks.mjs";
 import { LIMITES } from "./catalogo.mjs";
 import { getEntitlements } from "./entitlements.mjs";
 
 const MB = 1024 * 1024;
+
+/** Condicao SQL (alias `w` de wa_connections) de conexao que ocupa um numero do plano. */
+export const WA_CONFIGURADA = "w.config_enc <> ''";
 
 /** Par (namespace, id) da trava do limite, para `lockResources` junto com outras travas consultivas. */
 export function chaveLimite(accountId, key) {
@@ -62,7 +68,7 @@ export async function usoAtual(db, accountId, key) {
     case "members":
       return n("SELECT COUNT(DISTINCT m.user_id) AS n FROM clinic_members m JOIN clinics c ON c.id = m.clinic_id WHERE c.account_id = ?");
     case "whatsapp_numbers":
-      return n("SELECT COUNT(*) AS n FROM wa_connections w JOIN clinics c ON c.id = w.clinic_id WHERE c.account_id = ?");
+      return n(`SELECT COUNT(*) AS n FROM wa_connections w JOIN clinics c ON c.id = w.clinic_id WHERE c.account_id = ? AND ${WA_CONFIGURADA}`);
     case "storage_mb":
       return n("SELECT COALESCE(SUM(a.size_bytes), 0) AS n FROM anexos a JOIN clinics c ON c.id = a.clinic_id WHERE c.account_id = ?");
     default:
@@ -115,7 +121,7 @@ export async function assertLimit(db, accountId, key, opts = {}) {
     if (ja) adicionar = 0;
   }
   if (key === "whatsapp_numbers" && opts.clinicId) {
-    if (await db.one("SELECT 1 AS x FROM wa_connections WHERE clinic_id = ?", [opts.clinicId])) adicionar = 0;
+    if (await db.one(`SELECT 1 AS x FROM wa_connections w WHERE w.clinic_id = ? AND ${WA_CONFIGURADA}`, [opts.clinicId])) adicionar = 0;
   }
   if (adicionar > 0 && uso + adicionar > limite) throw erroLimite(key, limite, uso);
 }
