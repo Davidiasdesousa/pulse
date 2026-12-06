@@ -102,7 +102,12 @@ psql "$DATABASE_URL" -c "SELECT state, count(*) FROM pgboss.job WHERE name = 'wa
 4. **Mensagens paradas em `queued`:**
    - Com a instância fora do ar, o `wa.send` já falha na hora ("Não enviada: WhatsApp desconectado").
    - Mensagem `queued` há mais de 10 min sem job vivo vira "não enviada" na limpeza de hora em hora.
-   - Para destravar já: `UPDATE wa_messages SET status='failed', error='Reenvie' WHERE id = ...`.
+   - Para destravar já (só a mensagem presa, só da clínica, só se ainda estiver na fila):
+
+     ```sql
+     UPDATE wa_messages SET status = 'failed', error = 'Reenvie'
+      WHERE id = '<messageId>' AND clinic_id = '<clinicId>' AND status = 'queued';
+     ```
 5. **Mensagem "confira no celular"** (`status = 'uncertain'`): o envio estourou o prazo e pode ter saído. Ela não é reenviada sozinha. Se saiu, o eco `fromMe` grava o `wa_id` e a marca como enviada. Se não saiu, o atendente manda de novo.
 6. **Evolution inteira travada** (todas as clínicas):
    - Rode `docker restart pulso-evolution-dev` (no Coolify: restart do serviço).
@@ -114,7 +119,8 @@ psql "$DATABASE_URL" -c "SELECT state, count(*) FROM pgboss.job WHERE name = 'wa
 - **Queda com `statusReason` 401** ("Sessão desconectada no celular"): alguém tirou o dispositivo no celular. Clique em **Conectar** e leia o QR de novo. A instância é reaproveitada (`EVOLUTION_CONFLICT`, depois `setWebhook` com o token novo e `connect`).
 - **Queda com 440** ("conectado em outro lugar"): o mesmo número foi conectado em outro WhatsApp Web ou servidor. Reconecte e descubra quem mais está usando o número.
 - **Outras quedas** (500, 503 etc.): a Evolution tenta voltar sozinha. Se a tela continuar desconectada por mais de 5 min, siga a seção "Instância travada".
-- Depois de reconectar, o token anterior ainda vale por 5 min para os eventos que a Evolution já tinha na fila com a URL velha.
+- Ao reconectar, o token anterior continua valendo **até a Evolution aceitar o novo**. Isso vale mesmo se o `setWebhook` falhar ou o processo cair no meio. Depois de aceito, ele vale mais 5 min, pelo relógio do banco, para os eventos que já estavam na fila da Evolution com a URL velha.
+- Se o processo cair no meio do Conectar, a limpeza de hora em hora solta a concessão vencida. Se a clínica ainda não estava no gerenciado, a limpeza também tira a marca que ocuparia um número do plano.
 
 ## 5. Banimento
 
@@ -144,7 +150,7 @@ Prevenção:
 4. Para sair do gerenciado (trocar para a API oficial), basta escolher o outro provedor: o Pulso faz logout e remove a instância por melhor esforço. Se a Evolution estiver fora, a troca acontece mesmo assim e a instância fica para apagar à mão:
 
    ```bash
-   node scripts/evolution-smoke.mjs --apagar pulso_<clinicId>
+   node scripts/evolution-smoke.mjs --apagar pulso_<clinicId> --forcar
    ```
 
 ## 7. Logs
