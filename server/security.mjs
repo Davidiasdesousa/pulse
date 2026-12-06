@@ -81,6 +81,13 @@ export function getClientIp(req) {
 // ---------------------------------------------------------------------------
 // Auditoria (LGPD art. 37 / 46): quem fez o que, quando e de onde.
 // ---------------------------------------------------------------------------
+/** Na sessao de suporte (M6-T9) toda linha da trilha leva quem, por que e qual acesso. */
+function comSuporte(req, meta) {
+  const imp = req?.impersonation;
+  if (!imp) return meta || {};
+  return { ...(meta || {}), suporte: { id: imp.id, admin: imp.adminUserId || req?.user?.id || null, motivo: String(imp.reason || "").slice(0, 300) } };
+}
+
 export async function audit(db, req, action, { userId, clinicId, status, meta } = {}) {
   try {
     await db.run(`
@@ -96,7 +103,7 @@ export async function audit(db, req, action, { userId, clinicId, status, meta } 
       status ?? null,
       req ? getClientIp(req) : "",
       String(req?.headers?.["user-agent"] || "").slice(0, 200),
-      JSON.stringify(meta || {}).slice(0, 2000),
+      JSON.stringify(comSuporte(req, meta)).slice(0, 2000),
       new Date().toISOString(),
     ]);
   } catch {
@@ -106,21 +113,21 @@ export async function audit(db, req, action, { userId, clinicId, status, meta } 
 
 const SENSITIVE_READ = /\/(patients|records|notes|prontuario)(\/|$)/i;
 
-/** Registra toda alteracao no painel e toda leitura de dado de paciente. */
+/**
+ * Registra toda alteracao no painel e toda leitura de dado de paciente. Na sessao de suporte
+ * (M6-T9) registra TODA requisicao, leitura inclusive, com `meta.suporte` (ver `audit`).
+ */
 export function createAuditMiddleware(db) {
   return function auditTrail(req, res, next) {
     const mutating = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
     const sensitiveRead = req.method === "GET" && SENSITIVE_READ.test(req.path);
-    if (mutating || sensitiveRead) {
-      res.on("finish", () => {
-        if (!req.user) return;
-        // Acesso de suporte (M6-T9): a trilha da clinica marca a impersonacao.
-        const meta = req.impersonation ? { suporte: req.impersonation.id } : undefined;
-        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode, meta }).catch((err) =>
-          console.error?.("[audit] falha:", err?.message || err),
-        );
-      });
-    }
+    res.on("finish", () => {
+      if (!req.user) return;
+      // req.impersonation so existe depois do requireAuth: decide aqui, no fim da resposta.
+      const acao = mutating ? "admin.write" : sensitiveRead ? "admin.read_patient" : req.impersonation ? "support.read" : null;
+      if (!acao) return;
+      audit(db, req, acao, { status: res.statusCode }).catch((err) => console.error?.("[audit] falha:", err?.message || err));
+    });
     next();
   };
 }

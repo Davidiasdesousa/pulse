@@ -99,7 +99,10 @@ test("prontuario vem redigido e notas clinicas sao negadas; a trilha da clinica 
     [dono.userId],
   );
   assert.ok(trilha, "leitura de paciente auditada na clinica");
-  assert.equal(JSON.parse(trilha.meta_json).suporte, r.json.impersonation.id);
+  const sup = JSON.parse(trilha.meta_json).suporte;
+  assert.equal(sup.id, r.json.impersonation.id);
+  assert.equal(sup.admin, dono.userId);
+  assert.equal(sup.motivo, "cliente pediu ajuda com a agenda");
   await A.http("POST", "/api/platform/impersonate/end", { cookie });
 });
 

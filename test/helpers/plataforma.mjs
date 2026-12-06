@@ -93,5 +93,5 @@ export async function subirApp(prefixo) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  return { db, base, http, criarUsuario, criarClinicaComDono, login, superadmin, fechar, tmpDir };
+  return { app: created.app, db, base, http, criarUsuario, criarClinicaComDono, login, superadmin, fechar, tmpDir };
 }

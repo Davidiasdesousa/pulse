@@ -68,18 +68,39 @@ export const CLINICAL_PATIENT_BODY_FIELDS = [
   "triage",
 ];
 
-function redactDeep(value, depth = 0) {
+// Acesso de suporte (revisao M6b, Q17): alem do redator clinico, a consulta sai sem desfecho,
+// encaminhamento e notas, e sem os links/tokens do paciente (triagem e confirmacao), que abrem
+// rotas publicas com dado do agendamento.
+const SUPPORT_KEYS = new Set([
+  ...CLINICAL_KEYS,
+  "notes",
+  "desfecho",
+  "encaminhamento",
+  "referral",
+  "triageToken",
+  "triageUrl",
+  "triagePath",
+  "confirmToken",
+  "confirmUrl",
+  "confirmPath",
+  "icsPath",
+  "whatsappMessage",
+  "whatsappConfirmUrl",
+  "whatsappUrl",
+]);
+
+function redactDeep(value, depth = 0, keys = CLINICAL_KEYS) {
   if (depth > 6 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
-    for (const v of value) redactDeep(v, depth + 1);
+    for (const v of value) redactDeep(v, depth + 1, keys);
     return value;
   }
   for (const key of Object.keys(value)) {
-    if (CLINICAL_KEYS.has(key)) {
+    if (keys.has(key)) {
       const v = value[key];
       value[key] = Array.isArray(v) ? [] : v && typeof v === "object" ? {} : v === null || v === undefined ? v : "";
     } else {
-      redactDeep(value[key], depth + 1);
+      redactDeep(value[key], depth + 1, keys);
     }
   }
   return value;
@@ -95,7 +116,7 @@ export function createClinicalRedactor() {
     const original = res.json.bind(res);
     res.json = (body) => {
       if (req.clinicAccesses && !hasClinicalAccess(req) && body && typeof body === "object") {
-        redactDeep(body);
+        redactDeep(body, 0, req.impersonation ? SUPPORT_KEYS : CLINICAL_KEYS);
         if (body.patient && typeof body.patient === "object") {
           body.patient.notes = "";
           body.redacted = true;

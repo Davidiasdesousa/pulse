@@ -355,7 +355,45 @@ export function isAllowedByAccess(req) {
   return false;
 }
 
+/*
+ * Acesso de suporte (M6-T9, revisao M6b, Q17): SOMENTE LEITURA e allowlist positiva, mais
+ * estreita que a da recepcao. So GET de agenda, consultas, cadastro de pacientes (ficha
+ * redigida), profissionais, servicos, configuracoes da clinica/site e status da conexao do
+ * WhatsApp. Conversas, midia, exames, anexos, prontuario, contratos, financeiro e IA ficam
+ * fora; toda escrita responde 403 SUPPORT_READ_ONLY.
+ */
+const SUPORTE_LEITURA = [
+  /^\/context$/,
+  /^\/appointments$/,
+  /^\/appointments\/[^/]+$/,
+  /^\/patients$/,
+  /^\/patients\/[^/]+$/,
+  /^\/studio$/,
+  /^\/studio\/professionals$/,
+  /^\/studio\/services$/,
+  /^\/clinic-services$/,
+  /^\/whatsapp\/status$/,
+];
+
+/** @returns {null | {status: number, body: {error: string, code: string}}} */
+export function negacaoDoSuporte(req) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return { status: 403, body: { error: "Acesso de suporte é somente leitura.", code: "SUPPORT_READ_ONLY" } };
+  }
+  const path = String(req.originalUrl || "").split("?")[0].replace(/^\/api\/admin/, "") || "/";
+  if (SUPORTE_LEITURA.some((re) => re.test(path))) return null;
+  return { status: 403, body: { error: "O acesso de suporte não inclui esta área.", code: "SUPPORT_FORBIDDEN" } };
+}
+
 async function roleGuard(db, req, res, next) {
+  if (req.impersonation) {
+    const neg = negacaoDoSuporte(req);
+    if (neg) {
+      await audit(db, req, "access.denied_support", { status: neg.status });
+      return res.status(neg.status).json(neg.body);
+    }
+    return next();
+  }
   if (!isAllowedByAccess(req)) {
     await audit(db, req, "access.denied_role", { meta: { accesses: [...(req.clinicAccesses || [])] }, status: 403 });
     return res.status(403).json({ error: "Seu acesso nesta clínica não inclui esta área.", code: "ROLE_FORBIDDEN" });
@@ -527,7 +565,7 @@ export async function getSessionUser(db, req, { suporte = true } = {}) {
 async function getSuporteSession(db, rawToken) {
   const row = await db.one(`
       SELECT s.id AS session_id, s.impersonation_id, i.clinic_id AS imp_clinic_id, i.expires_at AS imp_expires_at,
-             i.ended_at AS imp_ended_at,
+             i.ended_at AS imp_ended_at, i.reason AS imp_reason,
              u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at
         FROM sessions s
         JOIN impersonations i ON i.id = s.impersonation_id
@@ -545,7 +583,13 @@ async function getSuporteSession(db, rawToken) {
     sessionId: row.session_id,
     user: { ...sanitizeUser(row), defaultClinicId: row.imp_clinic_id },
     platformMfaAt: null,
-    impersonation: { id: row.impersonation_id, clinicId: row.imp_clinic_id, expiresAt: row.imp_expires_at },
+    impersonation: {
+      id: row.impersonation_id,
+      clinicId: row.imp_clinic_id,
+      expiresAt: row.imp_expires_at,
+      adminUserId: row.id,
+      reason: row.imp_reason || "",
+    },
   };
 }
 
