@@ -9,7 +9,7 @@
 // - Somente leitura bloqueia todo metodo que nao seja GET/HEAD/OPTIONS, exceto /api/auth (outro
 //   router), /api/admin/billing/* (pagar destrava a conta) e a exportacao (GET).
 import { FEATURES, lerFeatures, lerLimites, planoPadrao } from "./catalogo.mjs";
-import { featureDaRota, normalizarCaminho } from "./feature-map.mjs";
+import { featuresDaRota, normalizarCaminho } from "./feature-map.mjs";
 
 export const STATUS_CONTA = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const STATUS_SO_LEITURA = new Set(["read_only", "suspended", "cancelled"]);
@@ -120,8 +120,8 @@ const MSG_SO_LEITURA = {
  * @returns {null | {status: number, body: Record<string, any>}}
  */
 export function negacaoPorDireitos(ent, { method, path }) {
-  const feature = featureDaRota(path, method);
-  if (feature && !ent.features.has(feature)) {
+  const feature = featuresDaRota(path, method).find((f) => !ent.features.has(f));
+  if (feature) {
     return {
       status: 403,
       body: { error: "Este recurso não faz parte do plano da sua conta.", code: "FEATURE_NOT_IN_PLAN", feature },

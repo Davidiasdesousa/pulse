@@ -3,7 +3,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { conferirDireitos, enforceWriteAccess, getEntitlements, negacaoPorDireitos, requireFeature } from "../server/billing/entitlements.mjs";
-import { featureDaRota } from "../server/billing/feature-map.mjs";
+import { featureDaRota, featuresDaRota } from "../server/billing/feature-map.mjs";
 import { FEATURES } from "../server/billing/catalogo.mjs";
 import { subirApp } from "./helpers/plataforma.mjs";
 
@@ -192,6 +192,15 @@ test("API v1 por chave: recurso api e somente leitura valem tambem", async () =>
   assert.equal((await v1("GET")).status, 200);
   await conta("plan_id = 'essencial'");
   assert.equal((await v1("GET")).json.code, "FEATURE_NOT_IN_PLAN");
+  // Plano com `api` e sem `crm`/`financeiro`: a chave nao le recuperacao nem financeiro (revisao M7a).
+  await conta("plan_id = 'profissional', features_override_json = ?", [JSON.stringify({ crm: false, financeiro: false })]);
+  const auth = { Authorization: `Bearer ${k.json.apiKey}` };
+  assert.equal((await A.http("GET", "/api/v1/clinic", { headers: auth })).status, 200);
+  for (const [url, f] of [["/api/v1/recovery", "crm"], ["/api/v1/finance/summary", "financeiro"]]) {
+    const r = await A.http("GET", url, { headers: auth });
+    assert.deepEqual([r.status, r.json.code, r.json.feature], [403, "FEATURE_NOT_IN_PLAN", f], url);
+  }
+  await conta("features_override_json = '{}'");
   await conta("plan_id = 'profissional', status = 'read_only'");
   assert.equal((await v1("GET")).status, 200);
   const w = await v1("POST", { name: "Via API", phone: "11988887777" });
@@ -257,8 +266,22 @@ test("mapa rota -> recurso", () => {
     ["/api/admin//recovery//", "GET", "crm"],
     ["/api/admin/Contracts/Payers/", "GET", null],
     ["/api/admin/contracts/payersx", "GET", "contratos"],
+    // Revisao M7a (minors): rotas de outro modulo dentro de /whatsapp, propostas e API v1.
+    ["/api/admin/whatsapp/simulador", "POST", "ia"],
+    ["/api/admin/whatsapp/recovery-send", "POST", "crm"],
+    ["/api/admin/whatsapp/conversations/c1/pix", "POST", "financeiro"],
+    ["/api/admin/proposals", "GET", "crm"],
+    ["/api/admin/proposals/p1", "PATCH", "crm"],
+    ["/api/admin/patients/p1/proposals", "POST", "crm"],
+    ["/api/v1/recovery", "GET", "crm"],
+    ["/api/v1/finance/summary", "GET", "financeiro"],
+    ["/api/v1/pix/charge", "POST", "financeiro"],
+    ["/api/v1/appointments", "GET", "agenda"],
   ];
   for (const [p, m, f] of casos) assert.equal(featureDaRota(p, m), f, `${m} ${p}`);
+  assert.deepEqual(featuresDaRota("/api/v1/finance/summary"), ["api", "financeiro"]);
+  assert.deepEqual(featuresDaRota("/api/v1/clinic"), ["api"]);
+  assert.deepEqual(featuresDaRota("/api/admin/studio"), []);
   const ent = { features: new Set(["agenda"]), readOnly: true, readOnlyReason: "read_only", status: "read_only" };
   assert.equal(negacaoPorDireitos(ent, { method: "OPTIONS", path: "/api/admin/patients" }), null);
   assert.equal(negacaoPorDireitos(ent, { method: "POST", path: "/api/admin/billing/checkout" }), null);

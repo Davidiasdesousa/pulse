@@ -1,5 +1,6 @@
 // Mapa rota -> recurso do plano (M7-T2, spec §5). A primeira regra que casa decide; rota sem
-// regra nao exige recurso. `metodos` (opcional) limita a regra a esses metodos.
+// regra nao exige recurso. `metodos` (opcional) limita a regra a esses metodos. Uma regra pode
+// exigir mais de um recurso (API v1: `api` e o modulo).
 //
 // O caminho e normalizado antes (revisao M7a, I1): o Express casa rotas sem diferenciar
 // maiusculas, ignora a barra final e aceita `//`; o mapa precisa ver o mesmo caminho que o
@@ -13,24 +14,34 @@
 // - GET /api/admin/agency/clinics: e a lista de clinicas do usuario; o Modo Agencia so barra
 //   criar, clonar e remover.
 
-/** @type {Array<{re: RegExp, feature: string, metodos?: string[]}>} */
+/** @type {Array<{re: RegExp, features: string[], metodos?: string[]}>} */
 export const FEATURE_MAP = [
-  // IA antes do WhatsApp: as rotas de IA moram dentro de /whatsapp.
-  { re: /^\/api\/admin\/whatsapp\/(ai|agents)(\/|$)/, feature: "ia" },
-  { re: /^\/api\/admin\/whatsapp\/conversations\/[^/]+\/(ai|ai-draft)(\/|$)/, feature: "ia" },
-  { re: /^\/api\/admin\/whatsapp(\/|$)/, feature: "whatsapp" },
-  { re: /^\/api\/admin\/recovery(\/|$)/, feature: "crm" },
-  { re: /^\/api\/admin\/(finance|caixa)(\/|$)/, feature: "financeiro" },
-  { re: /^\/api\/admin\/reports(\/|$)/, feature: "relatorios" },
-  { re: /^\/api\/admin\/contracts(?!\/payers(\/|$))(\/|$)/, feature: "contratos" },
-  { re: /^\/api\/admin\/sus(\/|$)/, feature: "sus" },
-  { re: /^\/api\/admin\/agency(\/|$)/, feature: "agencia", metodos: ["POST", "PUT", "PATCH", "DELETE"] },
-  { re: /^\/api\/admin\/(api-keys|webhooks)(\/|$)/, feature: "api" },
-  { re: /^\/api\/v1(\/|$)/, feature: "api" },
-  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, feature: "prontuario" },
-  { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, feature: "prontuario" },
-  { re: /^\/api\/admin\/(fila|tarefas)(\/|$)/, feature: "recepcao" },
-  { re: /^\/api\/admin\/appointments(\/|$)/, feature: "agenda" },
+  // IA antes do WhatsApp: as rotas de IA moram dentro de /whatsapp (o simulador roda a IA).
+  { re: /^\/api\/admin\/whatsapp\/(ai|agents|simulador)(\/|$)/, features: ["ia"] },
+  { re: /^\/api\/admin\/whatsapp\/conversations\/[^/]+\/(ai|ai-draft)(\/|$)/, features: ["ia"] },
+  // Radar de Recuperacao (CRM) e Pix (financeiro) tambem moram dentro de /whatsapp.
+  { re: /^\/api\/admin\/whatsapp\/recovery-send(\/|$)/, features: ["crm"] },
+  { re: /^\/api\/admin\/whatsapp\/conversations\/[^/]+\/pix(\/|$)/, features: ["financeiro"] },
+  { re: /^\/api\/admin\/whatsapp(\/|$)/, features: ["whatsapp"] },
+  { re: /^\/api\/admin\/recovery(\/|$)/, features: ["crm"] },
+  // Propostas (orcamentos) sao do CRM.
+  { re: /^\/api\/admin\/proposals(\/|$)/, features: ["crm"] },
+  { re: /^\/api\/admin\/patients\/[^/]+\/proposals(\/|$)/, features: ["crm"] },
+  { re: /^\/api\/admin\/(finance|caixa)(\/|$)/, features: ["financeiro"] },
+  { re: /^\/api\/admin\/reports(\/|$)/, features: ["relatorios"] },
+  { re: /^\/api\/admin\/contracts(?!\/payers(\/|$))(\/|$)/, features: ["contratos"] },
+  { re: /^\/api\/admin\/sus(\/|$)/, features: ["sus"] },
+  { re: /^\/api\/admin\/agency(\/|$)/, features: ["agencia"], metodos: ["POST", "PUT", "PATCH", "DELETE"] },
+  { re: /^\/api\/admin\/(api-keys|webhooks)(\/|$)/, features: ["api"] },
+  // API v1: a chave exige `api` e o modulo que a rota usa.
+  { re: /^\/api\/v1\/recovery(\/|$)/, features: ["api", "crm"] },
+  { re: /^\/api\/v1\/(finance|pix)(\/|$)/, features: ["api", "financeiro"] },
+  { re: /^\/api\/v1\/appointments(\/|$)/, features: ["api", "agenda"] },
+  { re: /^\/api\/v1(\/|$)/, features: ["api"] },
+  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, features: ["prontuario"] },
+  { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, features: ["prontuario"] },
+  { re: /^\/api\/admin\/(fila|tarefas)(\/|$)/, features: ["recepcao"] },
+  { re: /^\/api\/admin\/appointments(\/|$)/, features: ["agenda"] },
 ];
 
 /**
@@ -47,17 +58,29 @@ export function normalizarCaminho(path) {
 }
 
 /**
- * Recurso que a rota exige, ou null.
- * @param {string} path caminho completo, sem query (ex.: /api/admin/whatsapp/status)
+ * Recursos que a rota exige (lista vazia = nenhum). Todos precisam estar no plano.
+ * @param {string} path caminho completo (ex.: /api/admin/whatsapp/status)
  * @param {string} [metodo]
+ * @returns {string[]}
  */
-export function featureDaRota(path, metodo = "GET") {
+export function featuresDaRota(path, metodo = "GET") {
   const p = normalizarCaminho(path);
   const m = String(metodo || "GET").toUpperCase();
   for (const r of FEATURE_MAP) {
     if (!r.re.test(p)) continue;
     if (r.metodos && !r.metodos.includes(m)) continue;
-    return r.feature;
+    return r.features;
   }
-  return null;
+  return [];
+}
+
+/**
+ * Recurso que a rota exige, ou null. Com mais de um (API v1), devolve o mais especifico (o
+ * modulo, nao `api`).
+ * @param {string} path
+ * @param {string} [metodo]
+ */
+export function featureDaRota(path, metodo = "GET") {
+  const fs = featuresDaRota(path, metodo);
+  return fs.length ? fs[fs.length - 1] : null;
 }
