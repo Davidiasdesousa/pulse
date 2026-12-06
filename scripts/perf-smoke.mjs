@@ -22,6 +22,8 @@ const arg = (nome, padrao) => {
 };
 const N = arg("n", 200);
 const CONC = arg("conc", 10);
+// A medicao dispara centenas de pedidos do mesmo IP nas rotas publicas: sem o teto por IP.
+process.env.PULSO_PUBLICO_CATALOGO_POR_MIN ||= "1000000";
 const BASE_URL = process.env.PULSO_TEST_DATABASE_URL || process.env.DATABASE_URL || "";
 if (!BASE_URL) {
   console.error("Defina PULSO_TEST_DATABASE_URL (ex.: postgres://pulso:pulso@127.0.0.1:5434/postgres).");

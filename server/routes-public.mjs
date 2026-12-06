@@ -463,7 +463,7 @@ export function createPublicRouter(db) {
 
   // Lista publica de clinicas (para switcher ou descoberta). No SaaS (PULSO_SAAS=1 ou com
   // PULSO_ROOT_DOMAIN) nao existe: listaria todos os clientes da plataforma (revisao M7b, Minor 7).
-  router.get("/clinics", async (_req, res) => {
+  router.get("/clinics", limite.catalogo, async (_req, res) => {
     if (process.env.PULSO_SAAS === "1" || String(process.env.PULSO_ROOT_DOMAIN || "").trim()) {
       return res.status(404).json({ error: "Endpoint nao encontrado.", code: "NOT_FOUND" });
     }
@@ -495,7 +495,7 @@ export function createPublicRouter(db) {
 
   // Site do host (M8-T5): no host da clinica, a landing dela; na raiz, o site da plataforma
   // (M8-T6); sem PULSO_ROOT_DOMAIN, a clinica padrao (igual a /clinic).
-  router.get("/site", async (req, res) => {
+  router.get("/site", limite.catalogo, async (req, res) => {
     if (req.hostInfo?.kind === "root") return res.json(await sitePlataforma(db));
     const clinic = await findClinicBySlugOrDefault(db, null, req);
     if (!clinic) return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
@@ -503,7 +503,7 @@ export function createPublicRouter(db) {
   });
 
   // Dados completos da Landing Page da clinica
-  router.get(["/clinic", "/clinic/:slug"], async (req, res) => {
+  router.get(["/clinic", "/clinic/:slug"], limite.catalogo, async (req, res) => {
     const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
@@ -535,7 +535,7 @@ export function createPublicRouter(db) {
   }
 
   // Calculo real de horarios disponiveis sem conflito
-  router.get("/clinic/:slug/slots", async (req, res) => {
+  router.get("/clinic/:slug/slots", limite.catalogo, async (req, res) => {
     const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
@@ -1665,7 +1665,7 @@ ${noteLine}` : noteLine;
   });
 
   // Painel TV de recepcao ao vivo (chamada atual + fila de espera + proximos)
-  router.get("/tv/:slug", async (req, res) => {
+  router.get("/tv/:slug", limite.catalogo, async (req, res) => {
     const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {
       return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });

@@ -233,6 +233,7 @@ process.env.PULSO_SECRET_KEY_FILE = path.join(tmpWaDir, ".secret.key");
 // Os fluxos daqui saem todos do mesmo IP (loopback) e agendam muito: o limite publico por IP e o
 // teto de agendamentos por clinica (M10-T5) tem teste proprio em test/limite-publico.test.mjs.
 process.env.PULSO_PUBLICO_LEITURAS_POR_MIN ||= "100000";
+process.env.PULSO_PUBLICO_CATALOGO_POR_MIN ||= "100000";
 process.env.PULSO_PUBLICO_ESCRITAS_POR_MIN ||= "100000";
 process.env.PULSO_PUBLICO_AGENDAMENTOS_POR_HORA ||= "100000";
 // Um banco por execucao: criado aqui, migrado no boot do app e apagado no fim (inclusive em

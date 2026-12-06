@@ -51,10 +51,11 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 - O agendamento público é o ponto mais sensível. Um robô pode encher a agenda de uma clínica e criar pacientes falsos. Não sai WhatsApp do servidor no agendamento: o paciente recebe só um link `wa.me`.
 - **Correção (P1, feita):** `server/limite-publico.mjs`, no limitador do Postgres (M3-T5), com a chave em `req.ip`, que é confiável com `PULSO_TRUST_PROXY` (A3). Os limites são:
   - leitura por token (confirmação, triagem, proposta, ICS): **60 por minuto por IP**;
+  - catálogo, sem token (landing da clínica, horários livres, site, lista de clínicas, painel da TV): **300 por minuto por IP**, com contador próprio (revisão M11, público menor 5; a TV consulta a cada 3 s);
   - escrita (confirmar, cancelar, remarcar, triagem, aceitar proposta, agendar): **10 por minuto por IP**, somando todas as clínicas;
   - agendamento público: teto de **30 agendamentos aceitos por hora por clínica**. Só conta o que criou consulta (o pedido recusado devolve a vaga), e o teto de uma clínica não pesa na outra.
 
-  Acima do limite, a resposta é 429 `RATE_LIMITED` com `Retry-After`. Os valores mudam por `PULSO_PUBLICO_LEITURAS_POR_MIN`, `PULSO_PUBLICO_ESCRITAS_POR_MIN` e `PULSO_PUBLICO_AGENDAMENTOS_POR_HORA`. Ligação nas rotas: `server/routes-public.mjs:577`, `:584`, `:902`, `:1000`, `:1194`, `:1245`, `:1343`, `:1478`, `:1627`. Teste: `test/limite-publico.test.mjs` (429 com `Retry-After`, IPs separados, leitura e escrita com contadores separados, vaga devolvida, clínica B fora do teto de A).
+  Acima do limite, a resposta é 429 `RATE_LIMITED` com `Retry-After`. Os valores mudam por `PULSO_PUBLICO_LEITURAS_POR_MIN`, `PULSO_PUBLICO_CATALOGO_POR_MIN`, `PULSO_PUBLICO_ESCRITAS_POR_MIN` e `PULSO_PUBLICO_AGENDAMENTOS_POR_HORA`. Ligação nas rotas: `server/routes-public.mjs:577`, `:584`, `:902`, `:1000`, `:1194`, `:1245`, `:1343`, `:1478`, `:1627`. Teste: `test/limite-publico.test.mjs` (429 com `Retry-After`, IPs separados, leitura e escrita com contadores separados, vaga devolvida, clínica B fora do teto de A).
 
 ## V1: Arquitetura
 

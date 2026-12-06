@@ -3,6 +3,10 @@
 // do pedido (`req.ip`, correto atras do Traefik com PULSO_TRUST_PROXY; o boot SaaS exige).
 //
 //   - leitura por token (confirmacao, triagem, proposta, ICS): 60 por minuto por IP;
+//   - catalogo (landing da clinica, horarios livres, site, lista de clinicas, painel da TV): 300
+//     por minuto por IP, contador proprio (revisao M11, publico menor 5). O calculo de horarios
+//     e caro e nao tinha teto; o valor e alto porque a TV da recepcao consulta a cada 3 s e uma
+//     clinica com varias TVs e pacientes no mesmo Wi-Fi sai por um IP so;
 //   - escrita (confirmar, cancelar, remarcar, triagem, aceitar proposta, agendar): 10 por minuto
 //     por IP, somando todas as clinicas (robo que varre varias clinicas conta uma vez so);
 //   - agendamento publico: teto de 30 agendamentos aceitos por hora por clinica (so conta o que
@@ -25,6 +29,7 @@ function envInt(nome, padrao) {
 export function limitesPublicos() {
   return {
     leiturasPorMinuto: envInt("PULSO_PUBLICO_LEITURAS_POR_MIN", 60),
+    catalogoPorMinuto: envInt("PULSO_PUBLICO_CATALOGO_POR_MIN", 300),
     escritasPorMinuto: envInt("PULSO_PUBLICO_ESCRITAS_POR_MIN", 10),
     agendamentosPorHoraPorClinica: envInt("PULSO_PUBLICO_AGENDAMENTOS_POR_HORA", 30),
   };
@@ -39,13 +44,15 @@ function muitas(res, retryAfterSec, error) {
 /**
  * @param {import("./data/types.mjs").Db} db
  * @returns {{ leitura: import("express").RequestHandler, escrita: import("express").RequestHandler,
+ *   catalogo: import("express").RequestHandler,
  *   agendaDaClinica: (req: any, res: any, clinicId: string) => Promise<boolean> }}
  */
 export function createLimitePublico(db) {
   const v = limitesPublicos();
-  // Mesmo escopo, chaves separadas (`ler:<ip>` e `gravar:<ip>`): ler muito nao gasta as escritas.
+  // Mesmo escopo, chaves separadas (`ler:<ip>`, `gravar:<ip>`, `ver:<ip>`): ler muito nao gasta as escritas.
   const leituras = createRateLimiter({ db, scope: "publico-ip", windowMs: MINUTO, maxAttempts: v.leiturasPorMinuto });
   const escritas = createRateLimiter({ db, scope: "publico-ip", windowMs: MINUTO, maxAttempts: v.escritasPorMinuto });
+  const catalogo = createRateLimiter({ db, scope: "publico-ip", windowMs: MINUTO, maxAttempts: v.catalogoPorMinuto });
   const agenda = createRateLimiter({ db, scope: "publico-agenda-clinica", windowMs: HORA, maxAttempts: v.agendamentosPorHoraPorClinica });
 
   const middleware = (limitador, prefixo) => async (req, res, next) => {
@@ -61,6 +68,7 @@ export function createLimitePublico(db) {
   return {
     leitura: middleware(leituras, "ler"),
     escrita: middleware(escritas, "gravar"),
+    catalogo: middleware(catalogo, "ver"),
     /**
      * Reserva uma vaga no teto da clinica. Devolve false (e ja respondeu 429) se a clinica bateu
      * o teto da hora. A vaga volta se o pedido nao criar a consulta (resposta fora de 2xx).

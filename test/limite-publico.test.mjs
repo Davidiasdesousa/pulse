@@ -9,6 +9,7 @@ import { subirApp } from "./helpers/plataforma.mjs";
 process.env.PULSO_PUBLICO_LEITURAS_POR_MIN = "5";
 process.env.PULSO_PUBLICO_ESCRITAS_POR_MIN = "3";
 process.env.PULSO_PUBLICO_AGENDAMENTOS_POR_HORA = "2";
+process.env.PULSO_PUBLICO_CATALOGO_POR_MIN = "4";
 
 let S;
 let ctx;
@@ -42,6 +43,7 @@ after(async () => {
   delete process.env.PULSO_PUBLICO_LEITURAS_POR_MIN;
   delete process.env.PULSO_PUBLICO_ESCRITAS_POR_MIN;
   delete process.env.PULSO_PUBLICO_AGENDAMENTOS_POR_HORA;
+  delete process.env.PULSO_PUBLICO_CATALOGO_POR_MIN;
 });
 
 const deIp = (ip) => ({ "X-Forwarded-For": ip });
@@ -120,4 +122,22 @@ test("agendamento publico: teto por clinica por hora (aqui 2); recusado devolve 
   const emB = await agendar(B_SLUG, "203.0.113.5", s3.startsAt, 14);
   assert.equal(emB.status, 404, `B: ${emB.status} ${JSON.stringify(emB.json).slice(0, 120)}`);
   assert.equal(emB.json.code, "SERVICE_NOT_FOUND");
+});
+
+// Revisao M11 (publico menor 5): as leituras sem token (landing, horarios, site, TV) tambem tem
+// teto por IP. Contador proprio (catalogo, 300/min; aqui 4): o painel da TV consulta a cada 3 s e
+// nao pode gastar as leituras por token nem ser barrado por elas.
+test("catalogo publico (clinica, horarios, site, TV): teto por IP com contador proprio", async () => {
+  const ip = "198.51.100.9";
+  const slots = `/api/public/clinic/default/slots?days=7&serviceId=${ctx.service.id}&professionalId=${ctx.prof.id}`;
+  const rotas = ["/api/public/clinic/default", slots, "/api/public/site", "/api/public/clinic"];
+  for (const url of rotas) {
+    const r = await S.http("GET", url, { headers: deIp(ip) });
+    assert.equal(r.status, 200, `${url}: ${r.status}`);
+  }
+  confere429(await S.http("GET", slots, { headers: deIp(ip) }), "5o pedido de horarios");
+  confere429(await S.http("GET", "/api/public/tv/default?k=x", { headers: deIp(ip) }), "TV no mesmo IP");
+  confere429(await S.http("GET", "/api/public/clinics", { headers: deIp(ip) }), "lista de clinicas");
+  assert.equal((await S.http("GET", slots, { headers: deIp("198.51.100.10") })).status, 200, "outro IP segue");
+  assert.equal((await S.http("GET", "/api/public/confirm/cfm_naoexiste9", { headers: deIp(ip) })).status, 404, "as leituras por token tem contador proprio");
 });
