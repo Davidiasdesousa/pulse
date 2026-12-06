@@ -127,6 +127,30 @@ test("recurso fora do plano: 403 FEATURE_NOT_IN_PLAN; o override do superadmin l
   await resetConta();
 });
 
+test("revisao M7a I1: caixa, barra final e // nao contornam o mapa de recursos (HTTP)", async () => {
+  await resetConta();
+  await conta("plan_id = 'essencial'");
+  const variantes = [
+    ["GET", "/api/admin/Recovery", "crm"],
+    ["GET", "/api/admin/RECOVERY", "crm"],
+    ["GET", "/api/admin/recovery/", "crm"],
+    ["GET", "/api/admin/Reports/month", "relatorios"],
+    ["GET", "/api/admin/whatsapp/AI/settings", "ia"],
+    ["GET", "/api/admin/API-KEYS", "api"],
+    ["POST", "/api/admin/whatsapp/conversations/xyz/ai/", "ia"],
+    ["POST", "/api/admin/whatsapp/conversations/xyz/AI-DRAFT", "ia"],
+    ["POST", "/api/admin/Recovery/actions", "crm"],
+  ];
+  for (const [m, p, f] of variantes) {
+    const r = await A.http(m, p, { cookie, body: m === "GET" ? undefined : {} });
+    assert.equal(r.status, 403, `${m} ${p}: ${JSON.stringify(r.json)}`);
+    assert.deepEqual([r.json.code, r.json.feature], ["FEATURE_NOT_IN_PLAN", f], `${m} ${p}`);
+  }
+  const k = await A.http("POST", "/api/admin/api-keys", { cookie: cookie, body: { name: "x" } });
+  assert.equal(k.json.code, "FEATURE_NOT_IN_PLAN");
+  await resetConta();
+});
+
 test("erro interno ao ler os direitos nega (503), leitura inclusive", async () => {
   await resetConta();
   await conta("features_override_json = '{quebrado'");
@@ -202,6 +226,15 @@ test("mapa rota -> recurso", () => {
     ["/api/admin/sus/search", "GET", "sus"],
     ["/api/admin/reports/month?x=1", "GET", "relatorios"],
     ["/api/admin/studio/services", "GET", null],
+    // I1: normalizacao (caixa, barra final, //).
+    ["/api/admin/Recovery", "GET", "crm"],
+    ["/api/admin/whatsapp/AI", "GET", "ia"],
+    ["/api/admin/API-KEYS", "GET", "api"],
+    ["/api/admin/whatsapp/conversations/c1/ai/", "POST", "ia"],
+    ["/API/V1/patients", "GET", "api"],
+    ["/api/admin//recovery//", "GET", "crm"],
+    ["/api/admin/Contracts/Payers/", "GET", null],
+    ["/api/admin/contracts/payersx", "GET", "contratos"],
   ];
   for (const [p, m, f] of casos) assert.equal(featureDaRota(p, m), f, `${m} ${p}`);
   const ent = { features: new Set(["agenda"]), readOnly: true, readOnlyReason: "read_only", status: "read_only" };

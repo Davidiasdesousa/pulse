@@ -9,7 +9,7 @@
 // - Somente leitura bloqueia todo metodo que nao seja GET/HEAD/OPTIONS, exceto /api/auth (outro
 //   router), /api/admin/billing/* (pagar destrava a conta) e a exportacao (GET).
 import { FEATURES, lerFeatures, lerLimites, planoPadrao } from "./catalogo.mjs";
-import { featureDaRota } from "./feature-map.mjs";
+import { featureDaRota, normalizarCaminho } from "./feature-map.mjs";
 
 export const STATUS_CONTA = ["trial", "active", "overdue", "read_only", "suspended", "cancelled"];
 const STATUS_SO_LEITURA = new Set(["read_only", "suspended", "cancelled"]);
@@ -128,7 +128,7 @@ export function negacaoPorDireitos(ent, { method, path }) {
     };
   }
   const m = String(method || "GET").toUpperCase();
-  if (ent.readOnly && !LEITURA.has(m) && !LIVRES_EM_SO_LEITURA.some((re) => re.test(path))) {
+  if (ent.readOnly && !LEITURA.has(m) && !LIVRES_EM_SO_LEITURA.some((re) => re.test(normalizarCaminho(path)))) {
     return {
       status: 423,
       body: {
