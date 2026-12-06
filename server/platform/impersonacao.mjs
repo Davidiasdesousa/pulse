@@ -7,21 +7,30 @@ import { getClientIp } from "../security.mjs";
 import { auditarPlataforma } from "./audit.mjs";
 
 export const SUPORTE_COOKIE = "pulso_suporte";
+/** Em HTTPS o cookie leva o prefixo __Host- (revisao M8, menor 9): sem Domain, Secure, Path=/. */
+export const SUPORTE_COOKIE_HOST = `__Host-${SUPORTE_COOKIE}`;
 export const SUPORTE_MINUTOS = 30;
 
-function cookieSuporte(req, valor, maxAge) {
-  const partes = [`${SUPORTE_COOKIE}=${encodeURIComponent(valor)}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAge}`];
+function cookieSuporte(req, nome, valor, maxAge) {
+  const partes = [`${nome}=${encodeURIComponent(valor)}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAge}`];
   if (req.secure) partes.push("Secure");
   return partes.join("; ");
 }
 
+/** Token de suporte do pedido: o __Host- primeiro; o nome antigo vale por uma versao. */
+export function lerCookieSuporte(cookies) {
+  return cookies[SUPORTE_COOKIE_HOST] || cookies[SUPORTE_COOKIE] || "";
+}
+
 /** Acrescenta (nao sobrescreve) o Set-Cookie: a resposta pode levar o da sessao junto. */
 export function setSuporteCookie(req, res, rawToken) {
-  res.append("Set-Cookie", cookieSuporte(req, rawToken, SUPORTE_MINUTOS * 60));
+  res.append("Set-Cookie", cookieSuporte(req, req.secure ? SUPORTE_COOKIE_HOST : SUPORTE_COOKIE, rawToken, SUPORTE_MINUTOS * 60));
+  if (req.secure) res.append("Set-Cookie", cookieSuporte(req, SUPORTE_COOKIE, "", 0));
 }
 
 export function clearSuporteCookie(req, res) {
-  res.append("Set-Cookie", cookieSuporte(req, "", 0));
+  if (req.secure) res.append("Set-Cookie", cookieSuporte(req, SUPORTE_COOKIE_HOST, "", 0));
+  res.append("Set-Cookie", cookieSuporte(req, SUPORTE_COOKIE, "", 0));
 }
 
 /**

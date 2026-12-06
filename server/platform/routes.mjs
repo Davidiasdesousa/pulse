@@ -7,7 +7,7 @@ import { safeJsonParse } from "../db.mjs";
 import { auditarPlataforma } from "./audit.mjs";
 import { parseCookies } from "../auth.mjs";
 import { createPlatformAuthRouter, requirePlatformAdmin } from "./auth.mjs";
-import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, setSuporteCookie } from "./impersonacao.mjs";
+import { clearSuporteCookie, encerrarImpersonacao, iniciarImpersonacao, lerCookieSuporte, setSuporteCookie } from "./impersonacao.mjs";
 import { LIMITES, estimarMrr, lerEvolution, lerFilas, planoExiste } from "./sistema.mjs";
 import { montarRotasPlanos } from "../billing/planos.mjs";
 import { montarRotasCobranca } from "../billing/plataforma.mjs";
@@ -68,7 +68,7 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, log = conso
   // Encerrar o acesso de suporte (M6-T9): o proprio cookie de suporte e a prova de posse, entao
   // funciona mesmo com o 2FA vencido ou a impersonacao ja expirada (so limpa o cookie).
   router.post("/impersonate/end", async (req, res) => {
-    const raw = parseCookies(req)[SUPORTE_COOKIE];
+    const raw = lerCookieSuporte(parseCookies(req));
     const fim = raw ? await encerrarImpersonacao(db, req, raw) : null;
     clearSuporteCookie(req, res);
     return res.json({ ok: true, ended: fim ? fim.id : null });
