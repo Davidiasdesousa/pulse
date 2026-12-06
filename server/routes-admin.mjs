@@ -356,6 +356,8 @@ function formatAppointmentRow(row, baseOrigin = "", clinicName = "") {
     calledAt: row.called_at || null,
     calledRoom: row.called_room || "",
     chiefComplaint: row.chief_complaint || "",
+    // Revisao M11 (publico I-1): pre-triagem do link publico, guardada na consulta (o redator clinico esvazia).
+    triage: safeJsonParse(row.triage_json || "{}", {}),
     risk: row.risk || "",
     escuta: safeJsonParse(row.escuta_json || "{}", {}),
     desfecho: safeJsonParse(row.desfecho_json || "{}", {}),

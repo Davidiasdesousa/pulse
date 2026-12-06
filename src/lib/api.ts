@@ -231,6 +231,8 @@ export interface FilaItem {
   escuta: Escuta | null;
   chiefComplaint: string;
   allergies: string;
+  /** Pré-triagem do link público, guardada na consulta (informada por quem agendou). */
+  triage?: PreTriagemDaConsulta | null;
   triageDone: boolean;
   priceCents: number | null;
   depositCents: number | null;
@@ -462,11 +464,23 @@ export interface PublicBookPix {
   merchantCity: string;
 }
 
+/** Pré-triagem que chegou pelo link público: fica na consulta, não na ficha (revisão M11). */
+export interface PreTriagemDaConsulta {
+  chiefComplaint?: string;
+  allergies?: string;
+  medications?: string;
+  bloodType?: string;
+  symptomsDuration?: string;
+  conditions?: string[];
+  surgeries?: string;
+  painLevel?: number | null;
+  submittedAt?: string;
+}
+
 export interface PublicBookResponse {
   ok: boolean;
   appointment: PublicBookAppointment;
   patient: {
-    id: string;
     name: string;
     phone: string;
     email?: string;
@@ -1518,6 +1532,8 @@ export interface AppointmentItem {
   calledAt: string | null;
   calledRoom: string;
   chiefComplaint: string;
+  /** Pré-triagem do link público, guardada na consulta (informada por quem agendou). */
+  triage?: PreTriagemDaConsulta;
   channel: string;
   notes: string;
   createdAt: string;

@@ -442,6 +442,9 @@ export const AdminAtendimentos: React.FC<{
                         {needsEscuta && <span className="at-tag is-warn">aguarda escuta</span>}
                         {desk && pago && <span className="at-tag is-pago">pago ✓</span>}
                         {clinical && i.allergies && !/^(nenhum|nega)/i.test(i.allergies) && <span className="at-tag is-hot">alergia: {i.allergies}</span>}
+                        {clinical && i.triage?.allergies && !/^(nenhum|nega)/i.test(i.triage.allergies) && (
+                          <span className="at-tag is-hot" title="Informada na pré-triagem do link, por quem agendou. Confira com o paciente.">alergia (pré-triagem): {i.triage.allergies}</span>
+                        )}
                       </div>
                       {vitals.length > 0 && (
                         <div className="at-vitals">
@@ -906,6 +909,13 @@ const EscutaModal: React.FC<{ item: FilaItem; onClose: () => void; onDone: () =>
     <Sheet title={`Escuta inicial · ${item.patient?.name || ""}`} sub={`${item.service} com ${item.professional.name}`} onClose={onClose} wide>
       <form className="at-modal-body" onSubmit={submit}>
         {item.allergies && !/^(nenhum|nega)/i.test(item.allergies) && <div className="p360-allergy-banner">Alergia: {item.allergies}</div>}
+        {(item.triage?.allergies || item.triage?.medications) && (
+          <div className="p360-allergy-banner">
+            Pré-triagem do link (confira com o paciente):
+            {item.triage?.allergies ? ` alergia: ${item.triage.allergies}.` : ""}
+            {item.triage?.medications ? ` Remédios: ${item.triage.medications}.` : ""}
+          </div>
+        )}
         <label className="field-label" htmlFor="es-q">
           Motivo / queixa
         </label>

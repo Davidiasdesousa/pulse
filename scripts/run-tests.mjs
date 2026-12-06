@@ -452,7 +452,9 @@ try {
     assert.equal(bookRes.status, 201, JSON.stringify(bookRes.json));
     assert.equal(bookRes.json.ok, true);
     const aptId = bookRes.json.appointment.id;
-    const patientId = bookRes.json.patient.id;
+    // Revisao M11 (publico I-1): o /book nao devolve o id da ficha; a equipe acha pela consulta.
+    assert.equal(bookRes.json.patient.id, undefined);
+    const patientId = (await db.one("SELECT patient_id FROM appointments WHERE id = ?", [aptId])).patient_id;
     const confirmToken = bookRes.json.appointment.confirmToken;
     const triageToken = bookRes.json.appointment.triageToken;
     if (svc.depositCents > 0) {
@@ -2688,7 +2690,7 @@ try {
     }
   });
 
-  await test("Segurança/agendamento público: quem sabe o telefone não lê nem troca a ficha; triagem só soma alergia; link não usa Host forjado", async () => {
+  await test("Segurança/agendamento público: quem sabe o telefone não lê nem troca a ficha; triagem fica na consulta; link não usa Host forjado", async () => {
     const pac = await db.one("SELECT id, phone FROM patients WHERE clinic_id = ? AND phone != '' ORDER BY id LIMIT 1", [clinicA.id]);
     await db.run("UPDATE patients SET name = 'Maria Original', cpf = '111.111.111-11', email = 'maria@real.test', allergies = 'Dipirona', medications = 'Losartana', blood_type = 'O+' WHERE id = ?", [pac.id]);
     const pub = await httpJson(`/api/public/clinic/${clinicA.slug}`);
@@ -2716,10 +2718,13 @@ try {
     await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "", medications: "", cpf: "222.222.222-22", bloodType: "AB-" }) });
     let depois = { ...await db.one("SELECT allergies, medications, cpf, blood_type FROM patients WHERE id = ?", [pac.id]) };
     assert.deepEqual(depois, { allergies: "Dipirona", medications: "Losartana", cpf: "111.111.111-11", blood_type: "O+" });
+    // Revisao M11 (publico I-1): alergia e remedio da triagem ficam na consulta, nao na ficha.
     await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "Penicilina", medications: "nenhum" }) });
     depois = await db.one("SELECT allergies, medications FROM patients WHERE id = ?", [pac.id]);
-    assert.equal(depois.allergies, "Dipirona; Penicilina");
+    assert.equal(depois.allergies, "Dipirona");
     assert.equal(depois.medications, "Losartana");
+    const triagemDaConsulta = JSON.parse((await db.one("SELECT triage_json FROM appointments WHERE id = ?", [book.json.appointment.id])).triage_json);
+    assert.equal(triagemDaConsulta.allergies, "Penicilina");
   });
 
   await test("Segurança/recepção e equipe: salvar a ficha não devolve dado clínico; só o dono cria ou tira admin; TV com código", async () => {

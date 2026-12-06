@@ -212,6 +212,8 @@ function formatFila(row, req) {
     escuta: clinical ? safeJsonParse(row.escuta_json, {}) : null,
     chiefComplaint: clinical ? row.chief_complaint || "" : "",
     allergies: clinical ? row.patient_allergies || "" : "",
+    // Revisao M11 (publico I-1): pre-triagem do link publico (informada por quem agendou).
+    triage: clinical ? safeJsonParse(row.triage_json, {}) : null,
     triageDone: Boolean(row.triage_completed_at),
     priceCents: money ? row.price_cents : null,
     depositCents: money ? row.deposit_cents : null,

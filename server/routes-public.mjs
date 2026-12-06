@@ -697,6 +697,8 @@ export function createPublicRouter(db) {
           }
           // Quem agenda pelo site não está logado: só completa o que a ficha ainda não tem.
           // Nome, e-mail, CPF e nascimento de quem já é paciente nunca são trocados daqui.
+          // Revisao M11 (publico I-1): a queixa de quem ja e paciente fica so na consulta (quem
+          // agenda pode nao ser o dono da ficha; a equipe confere na consulta).
           if (patientName && patientName.toLowerCase() !== String(matchedPatient.name || "").trim().toLowerCase()) {
             history.push({ stage: nextStage, at: nowIso, note: `Agendou pelo site com o nome "${patientName.slice(0, 80)}"` });
           }
@@ -707,7 +709,6 @@ export function createPublicRouter(db) {
                 email = CASE WHEN ? != '' AND TRIM(COALESCE(email, '')) = '' THEN ? ELSE email END,
                 cpf = CASE WHEN ? != '' AND TRIM(COALESCE(cpf, '')) = '' THEN ? ELSE cpf END,
                 birth_date = CASE WHEN ? != '' AND TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
-                chief_complaint = CASE WHEN ? != '' THEN ? ELSE chief_complaint END,
                 stage = ?,
                 estimated_value_cents = CASE WHEN estimated_value_cents >= ? THEN estimated_value_cents ELSE ? END,
                 stage_history_json = ?,
@@ -722,8 +723,6 @@ export function createPublicRouter(db) {
             patientCpf,
             patientBirthDate,
             patientBirthDate,
-            chiefComplaint,
-            chiefComplaint,
             nextStage,
             service.price_cents,
             service.price_cents,
@@ -867,8 +866,9 @@ export function createPublicRouter(db) {
           confirmToken,
           triageToken,
         },
+        // Revisao M11 (publico I-1): sem o id da ficha (com o telefone de outra pessoa, o id e o
+        // da ficha dela); so o que a propria pessoa digitou.
         patient: {
-          id: patientId,
           name: patientName,
           phone: patientPhoneRaw,
           email: patientEmail,
@@ -972,9 +972,11 @@ export function createPublicRouter(db) {
           primaryColor: row.clinic_primary_color,
           depositPolicy: row.clinic_deposit_policy,
         },
+        // Revisao M11 (publico I-1): o link vai para quem agendou, que pode nao ser o dono da
+        // ficha (basta saber o telefone). So o primeiro nome, como na triagem; sem telefone.
         patient: {
-          name: row.patient_name || "Paciente",
-          phone: row.patient_phone || "",
+          name: String(row.patient_name || "Paciente").trim().split(/\s+/)[0] || "Paciente",
+          phone: "",
         },
         professional: {
           id: row.professional_id,
@@ -1181,15 +1183,6 @@ ${noteLine}` : noteLine;
   });
 
   // Pre-triagem digital do paciente (GET)
-  /** Alergia e remédio só somam: o que já estava na ficha nunca some por um formulário do site. */
-  const somarTexto = (atual, novo) => {
-    const a = String(atual || "").trim();
-    const n = String(novo || "").trim();
-    if (!n || /^(nenhum|nenhuma|nega|não|nao)\.?$/i.test(n)) return a || n;
-    if (!a || /^(nenhum|nenhuma|nega|não|nao)\.?$/i.test(a)) return n;
-    if (a.toLowerCase().includes(n.toLowerCase())) return a;
-    return `${a}; ${n}`.slice(0, 2000);
-  };
 
   router.get("/triage/:token", limite.leitura, async (req, res) => {
     const row = await loadAppointmentByToken(db, req.params.token, "triage_token", req);
@@ -1289,39 +1282,25 @@ ${noteLine}` : noteLine;
     const nowIso = new Date().toISOString();
 
     await db.tx(async (tx) => {
+      // Revisao M11 (publico I-1): o link vai para quem agendou, que pode nao ser o dono da ficha.
+      // Queixa, triagem, alergias e remedios ficam na consulta (a equipe confere la); da ficha, so
+      // tipo sanguineo, CPF e nascimento, e so quando estao vazios.
       if (row.patient_id) {
-        // Alergias e remedios relidos na transacao: a ficha so soma, nunca perde o que entrou em paralelo.
-        const ficha = await tx.one(`SELECT allergies, medications FROM patients WHERE id = ?${forNoKeyUpdate(tx)}`, [row.patient_id]);
         await tx.run(`
           UPDATE patients
-          SET chief_complaint = ?,
-              allergies = ?,
-              medications = ?,
-              blood_type = CASE WHEN TRIM(COALESCE(blood_type, '')) = '' THEN ? ELSE blood_type END,
+          SET blood_type = CASE WHEN ? != '' AND TRIM(COALESCE(blood_type, '')) = '' THEN ? ELSE blood_type END,
               cpf = CASE WHEN ? != '' AND TRIM(COALESCE(cpf, '')) = '' THEN ? ELSE cpf END,
               birth_date = CASE WHEN ? != '' AND TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
-              triage_json = ?,
               updated_at = ?
           WHERE id = ?
-        `, [
-          chiefComplaint,
-          somarTexto(ficha ? ficha.allergies : row.patient_allergies, allergies),
-          somarTexto(ficha ? ficha.medications : row.patient_medications, medications),
-          bloodType,
-          cpf,
-          cpf,
-          birthDate,
-          birthDate,
-          JSON.stringify(mergedTriage),
-          nowIso,
-          row.patient_id]);
+        `, [bloodType, bloodType, cpf, cpf, birthDate, birthDate, nowIso, row.patient_id]);
       }
 
       await tx.run(`
         UPDATE appointments
-        SET chief_complaint = ?, triage_completed_at = ?, updated_at = ?
+        SET chief_complaint = ?, triage_json = ?, triage_completed_at = ?, updated_at = ?
         WHERE id = ?
-      `, [chiefComplaint, nowIso, nowIso, row.id]);
+      `, [chiefComplaint, JSON.stringify(mergedTriage), nowIso, nowIso, row.id]);
     });
 
     void dispatchWebhookEvent(db, row.clinic_id, "triage.completed", {

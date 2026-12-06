@@ -2337,6 +2337,22 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                             <dd>{appt.chiefComplaint}</dd>
                           </div>
                         )}
+                        {(appt.triage?.allergies || appt.triage?.medications || appt.triage?.bloodType) && (
+                          <div>
+                            <dt>Pré-triagem do link</dt>
+                            <dd>
+                              {[
+                                appt.triage?.allergies ? `Alergias: ${appt.triage.allergies}` : "",
+                                appt.triage?.medications ? `Remédios: ${appt.triage.medications}` : "",
+                                appt.triage?.bloodType ? `Tipo sanguíneo: ${appt.triage.bloodType}` : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                              <br />
+                              <small>Informado por quem agendou; confira com o paciente antes de passar para a ficha.</small>
+                            </dd>
+                          </div>
+                        )}
                         {appt.notes && (
                           <div>
                             <dt>Observações</dt>

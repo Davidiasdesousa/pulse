@@ -132,6 +132,7 @@
       "status": {"tipo":"text","notnull":true,"def":"scheduled"},
       "title": {"tipo":"text","notnull":true,"def":""},
       "triage_completed_at": {"tipo":"text","notnull":false,"def":null},
+      "triage_json": {"tipo":"text","notnull":true,"def":"{}"},
       "triage_token": {"tipo":"text","notnull":false,"def":null},
       "updated_at": {"tipo":"text","notnull":true,"def":null}
     },
