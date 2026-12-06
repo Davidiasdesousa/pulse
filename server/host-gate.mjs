@@ -16,7 +16,8 @@
 // Redirecionamento so para origens conhecidas (app, plataforma, site de uma clinica que existe),
 // nunca para o Host do pedido.
 import { normalizarCaminho } from "./billing/feature-map.mjs";
-import { SUBDOMINIOS_RESERVADOS, classifyHost, configDeHosts } from "./hosts.mjs";
+import { CAMINHO_DESAFIO } from "./dominios.mjs";
+import { SUBDOMINIOS_RESERVADOS, classifyHost, configDeHosts, normalizarHost } from "./hosts.mjs";
 
 /** Healthcheck do Coolify/Docker chega pelo IP ou pelo nome do container: nunca passa pelo host. */
 const LIVRE_DE_HOST = new Set(["/api/health"]);
@@ -48,6 +49,26 @@ export function createHostGate(db, { env = process.env } = {}) {
     }
     const p = normalizarCaminho(req.path);
     if (LIVRE_DE_HOST.has(p)) return next();
+    // Desafio HTTP do dominio proprio (revisao M8, I-2): responde antes da classificacao (o
+    // pendente e "desconhecido"), so para o Host que e o proprio dominio cadastrado com esse token.
+    if ((req.method === "GET" || req.method === "HEAD") && req.path.startsWith(CAMINHO_DESAFIO)) {
+      let token = "";
+      try {
+        token = decodeURIComponent(req.path.slice(CAMINHO_DESAFIO.length));
+      } catch {
+        token = "";
+      }
+      const host = normalizarHost(req.headers.host);
+      let row = null;
+      try {
+        row = host && /^[\w-]{1,200}$/.test(token) ? await db.one("SELECT http_proof FROM clinic_domains WHERE domain = ? AND verification_token = ? LIMIT 1", [host, token]) : null;
+      } catch (err) {
+        return next(err);
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (!row?.http_proof) return res.status(404).type("text/plain; charset=utf-8").send("Endereço não encontrado.");
+      return res.status(200).type("text/plain; charset=utf-8").send(row.http_proof);
+    }
     let info;
     try {
       info = await classifyHost(db, req.headers.host, { cfg });

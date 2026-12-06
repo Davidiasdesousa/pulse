@@ -19,6 +19,8 @@ let A, dona;
 before(async () => {
   A = await subirApp("dominios-traefik", {
     hostPadrao: "app.localhost:4320",
+    // O desafio HTTP chega no proprio app (o dominio "aponta" para a plataforma).
+    verificarHttp: async (dominio, token) => (await A.http("GET", `/.well-known/pulso/${token}`, { host: dominio })).json._texto,
     resolverTxt: async (nome) => {
       if (!txt.has(nome)) throw Object.assign(new Error("x"), { code: "ENOTFOUND" });
       return [[txt.get(nome)]];
@@ -35,7 +37,7 @@ after(async () => {
 });
 
 const SNAPSHOT = `# Gerado pelo Bio Leitura (M8-T3, job domains.sync). Nao edite: o arquivo e regravado a cada mudanca.
-# Dominios ativos: 2
+# Dominios ativos: 2; so desafio (pendentes): 1
 http:
   routers:
     bioleitura-dominio-clinica-com-br:
@@ -45,6 +47,16 @@ http:
       service: bioleitura-dominios
       tls:
         certResolver: letsencrypt
+    bioleitura-dominio-clinica-com-br-desafio:
+      rule: "Host(\`clinica.com.br\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
+    bioleitura-dominio-pendente-com-br-desafio:
+      rule: "Host(\`pendente.com.br\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
     bioleitura-dominio-www-dra--ana-com:
       rule: "Host(\`www.dra-ana.com\`)"
       entryPoints:
@@ -52,6 +64,11 @@ http:
       service: bioleitura-dominios
       tls:
         certResolver: letsencrypt
+    bioleitura-dominio-www-dra--ana-com-desafio:
+      rule: "Host(\`www.dra-ana.com\`) && PathPrefix(\`/.well-known/pulso/\`)"
+      entryPoints:
+        - http
+      service: bioleitura-dominios
   services:
     bioleitura-dominios:
       loadBalancer:
@@ -60,9 +77,16 @@ http:
           - url: "http://pulso-app:4320"
 `;
 
-test("renderTraefikDomains: snapshot com um router por dominio (ordem alfabetica, sem repetidos nem invalidos)", () => {
+test("renderTraefikDomains: snapshot (HTTPS para ativo, so o desafio HTTP para pendente; ordem alfabetica, sem repetidos nem invalidos)", () => {
   const yaml = renderTraefikDomains(
-    [{ domain: "www.dra-ana.com" }, { domain: "clinica.com.br" }, { domain: "CLINICA.com.br" }, { domain: "nao valido`) || Host(`x" }, { domain: "" }],
+    [
+      { domain: "www.dra-ana.com" },
+      { domain: "clinica.com.br", status: "active" },
+      { domain: "CLINICA.com.br", status: "pending" },
+      { domain: "pendente.com.br", status: "pending" },
+      { domain: "nao valido`) || Host(`x" },
+      { domain: "" },
+    ],
     "http://pulso-app:4320/qualquer",
   );
   assert.equal(yaml, SNAPSHOT);
@@ -88,7 +112,7 @@ test("gravarAtomico: grava, nao regrava igual, nao deixa temporario e escritas s
   }
 });
 
-test("disparo: ativar escreve o YAML com o dominio; remover tira; dominio pendente nunca entra", async () => {
+test("disparo: cadastrar poe o desafio; ativar poe o router HTTPS; remover tira; pendente nunca ganha HTTPS", async () => {
   const arquivo = path.join(dirTraefik, ARQUIVO_TRAEFIK);
   const r = await A.http("POST", "/api/admin/domains", { cookie: dona, body: { domain: "clinicatr.com.br" } });
   assert.equal(r.status, 201);
@@ -102,10 +126,14 @@ test("disparo: ativar escreve o YAML com o dominio; remover tira; dominio penden
     }
     assert.fail("o YAML nao chegou ao estado esperado");
   };
-  const yaml = await esperar((t) => t.includes("Host(`clinicatr.com.br`)"));
-  assert.ok(!yaml.includes("pendente-tr"));
+  const yaml = await esperar((t) => t.includes('rule: "Host(`clinicatr.com.br`)"'));
+  assert.ok(!yaml.includes('rule: "Host(`pendente-tr.com.br`)"'));
+  assert.ok(yaml.includes("Host(`pendente-tr.com.br`) && PathPrefix"));
   assert.equal((await A.http("DELETE", "/api/admin/domains/clinicatr.com.br", { cookie: dona })).status, 200);
   await esperar((t) => !t.includes("clinicatr") && t.includes("Dominios ativos: 0"));
+  // O sync marcou routed_at no ativo enquanto ele existiu (o pendente nunca).
+  assert.equal((await A.db.one("SELECT routed_at FROM clinic_domains WHERE domain = 'pendente-tr.com.br'")).routed_at, null);
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = 'pendente-tr.com.br'");
 });
 
 test("sincronizarDominios (handler do job) e registerDomainJobs (fila, cron a cada 10 min e handler)", async () => {

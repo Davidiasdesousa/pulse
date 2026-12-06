@@ -230,12 +230,15 @@
   },
   "clinic_domains": {
     "colunas": {
+      "check_failures": {"tipo":"integer","notnull":true,"def":"0"},
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "domain": {"tipo":"text","notnull":true,"def":null},
+      "http_proof": {"tipo":"text","notnull":false,"def":null},
       "last_check_at": {"tipo":"text","notnull":false,"def":null},
       "last_error": {"tipo":"text","notnull":false,"def":null},
       "pending_since": {"tipo":"text","notnull":false,"def":null},
+      "routed_at": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"pending"},
       "updated_at": {"tipo":"text","notnull":true,"def":null},
       "verification_token": {"tipo":"text","notnull":true,"def":null},

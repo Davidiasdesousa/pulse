@@ -18,9 +18,20 @@ async function resolverTxt(nome) {
   return dnsFalso.get(nome);
 }
 
+/** Dominios cujo "DNS" ja aponta para a plataforma: o desafio HTTP chega no proprio app. */
+const roteados = new Set();
+let desafios = 0;
+async function verificarHttp(dominio, token) {
+  desafios += 1;
+  if (!roteados.has(dominio)) throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  const r = await A.http("GET", `/.well-known/pulso/${encodeURIComponent(token)}`, { host: dominio });
+  if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+  return r.json._texto;
+}
+
 let A, donaA, donaB, recepcao;
 before(async () => {
-  A = await subirApp("dominios", { hostPadrao: APP, resolverTxt });
+  A = await subirApp("dominios", { hostPadrao: APP, resolverTxt, verificarHttp });
   const ua = await A.criarUsuario("dona-a@dominios.com");
   const ub = await A.criarUsuario("dona-b@dominios.com");
   const ur = await A.criarUsuario("recepcao@dominios.com");
@@ -72,6 +83,7 @@ test("pendente nao bloqueia o dono (revisao M8, I-1): outra clinica cadastra o m
   assert.notEqual(tokenA, tokenB);
   // Os dois tokens publicados (o pior caso): verificacoes ao mesmo tempo ativam uma so.
   dnsFalso.set(`_pulso.${host}`, [[tokenA], [tokenB]]);
+  roteados.add(host);
   const vs = await Promise.all([donaA, donaB, donaA, donaB].map((cookie) => A.http("POST", `/api/admin/domains/${host}/verify`, { cookie })));
   assert.ok(vs.every((v) => v.status === 200), vs.map((v) => v.status).join(","));
   const ativos = await A.db.all("SELECT clinic_id FROM clinic_domains WHERE domain = ? AND status = 'active'", [host]);
@@ -130,6 +142,10 @@ test("verificacao: sem TXT ou com token errado fica pendente e o host nao serve;
 
   // Registro longo vem em pedacos de ate 255 caracteres: junta antes de comparar.
   dnsFalso.set(`_pulso.${host}`, [["v=spf1 -all"], [token.slice(0, 10), token.slice(10)]]);
+  // TXT certo, mas o dominio ainda nao aponta para a plataforma: nao ativa (revisao M8, I-2).
+  v = await A.http("POST", `/api/admin/domains/${host}/verify`, { cookie: donaA });
+  assert.deepEqual([v.json.verified, v.json.reason], [false, "HTTP_NOT_ROUTED"]);
+  roteados.add(host);
   // A dona da outra clinica nao verifica nem apaga o dominio de A (404, como inexistente).
   assert.equal((await A.http("POST", `/api/admin/domains/${host}/verify`, { cookie: donaB })).status, 404);
   assert.equal((await A.http("DELETE", `/api/admin/domains/${host}`, { cookie: donaB })).status, 404);
@@ -182,4 +198,83 @@ test("slug reservado (app, admin, www, ...) nao se escolhe no estudio: viraria o
   const ok = await A.http("PATCH", "/api/admin/studio/clinic", { cookie: donaA, body: { slug: "dom-a-nova" } });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   await A.http("PATCH", "/api/admin/studio/clinic", { cookie: donaA, body: { slug: "dom-a" } });
+});
+
+test("desafio HTTP (revisao M8, I-2): so o Host do dominio com o token recebe a prova; a prova nunca sai na API", async () => {
+  const host = "desafio.com.br";
+  const r = await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: host } });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const token = r.json.domain.dns.txt.value;
+  assert.doesNotMatch(JSON.stringify(r.json), /http_?proof/i);
+  const prova = (await A.db.one("SELECT http_proof FROM clinic_domains WHERE domain = ?", [host])).http_proof;
+  assert.ok(prova && prova.length >= 20);
+  const ok = await A.http("GET", `/.well-known/pulso/${token}`, { host });
+  assert.deepEqual([ok.status, ok.json._texto], [200, prova]);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  // Outro host, token errado, ou o subdominio da clinica: 404 sem a prova.
+  for (const [h, t] of [[APP, token], ["dom-a.localhost:4320", token], [host, "pulso-outro"], ["outro.com.br", token]]) {
+    const x = await A.http("GET", `/.well-known/pulso/${t}`, { host: h });
+    assert.equal(x.status, 404, `${h} ${t}`);
+    assert.doesNotMatch(JSON.stringify(x.json), new RegExp(prova));
+  }
+  const lista = await A.http("GET", "/api/admin/domains", { cookie: donaB });
+  assert.doesNotMatch(JSON.stringify(lista.json), new RegExp(prova));
+  // Prova errada (um servidor do proprio dono ecoando o token) nao ativa.
+  dnsFalso.set(`_pulso.${host}`, [[token]]);
+  const { checarDominio } = await import("../server/dominios.mjs");
+  const row = await A.db.one("SELECT * FROM clinic_domains WHERE domain = ?", [host]);
+  assert.deepEqual(await checarDominio(row, { resolverTxt, verificarHttp: async (_d, t) => t }), { ok: false, falha: "HTTP_NOT_ROUTED" });
+  await A.db.run("DELETE FROM clinic_domains WHERE domain = ?", [host]);
+  dnsFalso.delete(`_pulso.${host}`);
+});
+
+test("ativo so entra nos links depois do domains.sync gravar o router; 3 falhas seguidas no cron voltam a pendente (revisao M8, I-2)", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { publicOriginFor } = await import("../server/origens.mjs");
+  const { sincronizarDominios } = await import("../server/dominios-traefik.mjs");
+  const host = "links.com.br";
+  const r = await A.http("POST", "/api/admin/domains", { cookie: donaB, body: { domain: host } });
+  dnsFalso.set(`_pulso.${host}`, [[r.json.domain.dns.txt.value]]);
+  roteados.add(host);
+  const v = await A.http("POST", `/api/admin/domains/${host}/verify`, { cookie: donaB });
+  assert.deepEqual([v.json.verified, v.json.domain.routed], [true, false]);
+  // Ativo, mas a API nao grava o YAML (sem PULSO_TRAEFIK_DYNAMIC_DIR): links seguem no subdominio.
+  assert.equal(await publicOriginFor(A.db, "cli_dom_b"), "http://dom-b.localhost:4320");
+  await sincronizarDominios(A.db, { env: {}, log: null });
+  assert.equal(await publicOriginFor(A.db, "cli_dom_b"), "http://dom-b.localhost:4320");
+  // O worker (com o diretorio) grava e marca routed_at: agora o dominio vai para os links.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-dom-"));
+  const env = { PULSO_TRAEFIK_DYNAMIC_DIR: dir, PULSO_TRAEFIK_SERVICE_URL: "http://app:4320" };
+  try {
+    await sincronizarDominios(A.db, { env, log: null });
+    assert.match(fs.readFileSync(path.join(dir, "bioleitura-dominios.yaml"), "utf8"), /Host\(`links\.com\.br`\)"/);
+    assert.equal(await publicOriginFor(A.db, "cli_dom_b"), "http://links.com.br:4320");
+    // Cron: o dominio deixou de apontar para a plataforma. Duas falhas seguem ativo; a terceira suspende.
+    roteados.delete(host);
+    const deps = { env, log: null, reverificar: true, resolverTxt, verificarHttp };
+    assert.equal((await sincronizarDominios(A.db, deps)).reverificacao.falhas >= 1, true);
+    await sincronizarDominios(A.db, deps);
+    let row = await A.db.one("SELECT status, check_failures, last_error FROM clinic_domains WHERE domain = ?", [host]);
+    assert.deepEqual([row.status, row.check_failures, row.last_error], ["active", 2, "HTTP_NOT_ROUTED"]);
+    // Volta a funcionar: zera as falhas.
+    roteados.add(host);
+    await sincronizarDominios(A.db, deps);
+    assert.equal((await A.db.one("SELECT check_failures FROM clinic_domains WHERE domain = ?", [host])).check_failures, 0);
+    roteados.delete(host);
+    for (let i = 0; i < 3; i++) await sincronizarDominios(A.db, deps);
+    row = await A.db.one("SELECT status, routed_at, pending_since FROM clinic_domains WHERE domain = ?", [host]);
+    assert.equal(row.status, "pending");
+    assert.equal(row.routed_at, null);
+    assert.ok(row.pending_since);
+    assert.equal(await publicOriginFor(A.db, "cli_dom_b"), "http://dom-b.localhost:4320");
+    assert.equal((await A.http("GET", "/api/public/site", { host })).status, 404, "o host deixa de servir o site");
+    const yaml = fs.readFileSync(path.join(dir, "bioleitura-dominios.yaml"), "utf8");
+    assert.doesNotMatch(yaml, /rule: "Host\(`links\.com\.br`\)"/, "sai do router HTTPS");
+    assert.match(yaml, /Host\(`links\.com\.br`\) && PathPrefix/, "fica so o desafio");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    await A.db.run("DELETE FROM clinic_domains WHERE domain = ?", [host]);
+  }
 });

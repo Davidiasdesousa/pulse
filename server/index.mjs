@@ -94,6 +94,7 @@ export async function createApp({
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
   billingAsaas = null, // [trilha B] M7-T5: fabrica do cliente Asaas (os testes injetam um servidor falso)
   resolverTxt = undefined, // [trilha B] M8-T2: resolvedor de TXT (os testes injetam um falso)
+  verificarHttp = undefined, // [trilha B] revisao M8 (I-2): desafio HTTP do dominio (os testes injetam)
 } = {}) {
   const log = silent ? {} : console;
   validarConfigSaas(process.env, log); // [trilha B] M6: PULSO_SAAS=1 exige PULSO_PUBLIC_URL
@@ -204,7 +205,7 @@ export async function createApp({
   app.use("/api/public", createSitePublicoGuard(db));
   // Dominio proprio da clinica (M8-T2): cadastro, verificacao por TXT e remocao.
   // Ativar ou remover dispara o domains.sync (M8-T3: YAML do Traefik).
-  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, aoMudar: criarDisparoSync(db, { log }) }));
+  app.use("/api/admin/domains", createDomainsRouter(db, { resolverTxt, verificarHttp, aoMudar: criarDisparoSync(db, { log }) }));
   // [/trilha B]
 
   // Rotas de autenticacao e rotas publicas

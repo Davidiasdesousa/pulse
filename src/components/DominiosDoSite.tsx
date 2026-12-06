@@ -6,6 +6,7 @@ const MOTIVO: Record<string, string> = {
   TXT_NOT_FOUND: "Ainda não encontramos o registro TXT. A propagação do DNS pode levar algumas horas.",
   TXT_MISMATCH: "Encontramos um registro TXT, mas com outro valor. Confira se copiou o código inteiro.",
   DNS_ERROR: "O DNS não respondeu agora. Tente de novo em alguns minutos.",
+  HTTP_NOT_ROUTED: "O TXT está certo, mas o domínio ainda não aponta para a plataforma. Confira o CNAME e aguarde a propagação.",
   DOMAIN_TAKEN: "Esse domínio já foi verificado por outra conta. Se ele é seu, fale com o suporte.",
 };
 
@@ -117,10 +118,12 @@ export const DominiosDoSite: React.FC = () => {
         <div key={dom.domain} className="panel" style={{ padding: 12, display: "grid", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <strong style={{ overflowWrap: "anywhere" }}>{dom.domain}</strong>
-            {dom.status === "active" ? (
+            {dom.status === "active" && dom.routed ? (
               <span className="badge badge-ok">
                 <CheckCircle2 size={12} /> Ativo
               </span>
+            ) : dom.status === "active" ? (
+              <span className="badge badge-warn">Verificado, publicando o endereço</span>
             ) : (
               <span className="badge badge-warn">Aguardando verificação</span>
             )}
