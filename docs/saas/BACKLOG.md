@@ -6,12 +6,12 @@
 
 | Campo | Valor |
 |---|---|
-| Marco atual | **M10 concluído; M11-T1..T3 e M11-REV (com correções) concluídos; tudo integrado em `saas/m10` (`bc6730d`)** |
-| Próxima tarefa | M9a e M9b (infraestrutura e produção; precisam da VPS e do acesso do Davi) · M8-T8 (host do superadmin, adiada) · M11-T4 (piloto, depois do go/no-go em `docs/saas/go-no-go.md`) |
+| Marco atual | **Tudo até a M11-REV concluído** (M0 a M8 sem a M8-T8, M10, M11-T1..T3 e M11-REV com correções), integrado em `saas/m10` (`0fbfc64`) |
+| Próxima tarefa | M9a e M9b (infraestrutura e produção; precisam do acesso à VPS) · M8-T8 (host do superadmin, adiada) · M11-T4 (piloto, depois do go/no-go em `docs/saas/go-no-go.md`) · endurecimento P2..P7 do `docs/saas/seguranca-asvs.md` · convite com aceite (fecha o oráculo de e-mail da gestão de usuários) |
 | Branch de trabalho | `saas/m10` (worktree `../pulse-wt/int`): trilhas A e B, M10x, M10y, M11a e as correções da M11-REV integradas |
 | Ledger do SDD | `.superpowers/sdd/<plano>/progress.md` (ignorado pelo git; se sumir, recuperar pelo `git log`) |
-| Testes | exigem Postgres (`docker compose -f docker-compose.dev.yml up -d`); unit 613 testes, 608 passam, 5 pulados (MinIO sem `PULSO_TEST_S3_ENDPOINT`, DATASUS sem base), 0 falham, 0 todo; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham; isolamento 193/193 e fronteiras com allowlist de 13 (`bc6730d`, duas rodadas) |
-| Última atualização | 06/12/2026, integração das correções da M11-REV (`saas/m11-rev` e `saas/m11-rev-filas`) na `saas/m10` |
+| Testes | exigem Postgres (`docker compose -f docker-compose.dev.yml up -d`); unit 622 testes, 617 passam, 5 pulados (MinIO sem `PULSO_TEST_S3_ENDPOINT`, DATASUS sem base), 0 falham, 0 todo; e2e 43 passam, 4 pulados (DATASUS sem base), 0 falham; isolamento 193/193 e fronteiras com allowlist de 13 (`0fbfc64`, duas rodadas) |
+| Última atualização | 06/12/2026, última rodada da M11-REV (`saas/m11-rev` `dc67644`) integrada na `saas/m10`; DUVIDAS Q6, Q23, Q31 e Q32 atualizadas |
 
 **Legenda:** `[ ]` pendente · `[~]` em andamento (anotar o branch) · `[x]` concluída (anotar o commit) · `[!]` bloqueada (anotar o motivo e a dúvida Q#)
 
@@ -560,3 +560,4 @@ Formato: `AAAA-MM-DD HH:MM · tarefa · estado · commit/branch · nota curta`
 - 2026-12-06 · integração (M10x e M11a) · concluída · `saas/m10` (`925d4b9` merge da `saas/m10x` c57fe8a, `9e8b811` merge da `saas/m11a` e99ad3a, `ca54302` testes de tempo por estado/relógio do banco) · migração 6000 no retrato; testes 562 (557 passam, 5 pulados), isolamento 193/193 e fronteiras com allowlist de 13; go/no-go 1.1 a 1.5, 4.1 e 4.8 atualizados.
 - 2026-12-06 · M11-REV (correções: dados, contas, público) · concluída · `saas/m11-rev` (`5a74701` … `9e04505`, 19 commits) · C1, I-1 e I-2 de dados, I1 de contas, I-1 a I-3 de público e os menores combinados; migração 7000 (`appointments.triage_json`) no retrato; testes 593 (588 passam, 5 pulados), e2e 43 passam e 4 pulados, isolamento e fronteiras 34/34, typecheck, build, schema-diff 0, legal-html e stateless (in-process e `--processos`) verdes, duas rodadas. Pendente: fixar as actions do CI por SHA (sem rede).
 - 2026-12-06 · integração (M11-REV) · concluída · `saas/m10` (`1cf6d0c` fast-forward da `saas/m11-rev`, `bc6730d` merge da `saas/m11-rev-filas` com a migração do batimento renomeada para `20261206T7001`) · testes 613 (608 passam, 5 pulados), isolamento 193/193 e fronteiras com allowlist de 13; go/no-go 1.1 a 1.4 e 1.8 atualizados.
+- 2026-12-06 · integração (M11-REV, última rodada) · concluída · `saas/m10` (`0fbfc64` merge da `saas/m11-rev` dc67644: agendamento público sem gravar na ficha com `appointments.booking_json`, aceite público em Em Tratamento (Q31) e regras do `superadmin.mjs`) · migrações T7000, T7001, T7002 e T7100 sem prefixo repetido; testes 622 (617 passam, 5 pulados), isolamento 193/193 e fronteiras com allowlist de 13; DUVIDAS: Q31 resolvida, Q23 com padrão alterado, Q32 nova, Q6 pendente.
