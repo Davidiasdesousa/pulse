@@ -1,5 +1,7 @@
 # Termos de Uso do Pulso
 
+> **SaaS Bio Leitura:** na plataforma hospedada valem os textos de [docs/saas/legal/](docs/saas/legal/) (Termos de Uso, Acordo de Tratamento de Dados e Política de Privacidade, M10-T7). Este arquivo descreve o software de código aberto instalado pela própria clínica.
+
 Última atualização: 5 de dezembro de 2026
 
 O Pulso é um sistema de gestão para clínicas, de código aberto, distribuído sob a [licença MIT](./LICENSE). Ele roda no computador ou no servidor de quem instala. Ao instalar ou usar o Pulso, você concorda com estes termos.

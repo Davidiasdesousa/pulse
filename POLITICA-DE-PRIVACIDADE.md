@@ -1,5 +1,7 @@
 # Aviso de Privacidade
 
+> **SaaS Bio Leitura:** na plataforma hospedada valem os textos de [docs/saas/legal/](docs/saas/legal/) (Termos de Uso, Acordo de Tratamento de Dados e Política de Privacidade, M10-T7). Este arquivo descreve o software de código aberto instalado pela própria clínica.
+
 Última atualização: 5 de dezembro de 2026
 
 Este aviso explica como a clínica que te atende usa os seus dados quando você marca uma consulta, preenche a triagem ou é atendido. A clínica usa o **Pulso**, um sistema de código aberto que roda nos computadores dela. Quem fez o Pulso **não recebe nem vê** os seus dados.

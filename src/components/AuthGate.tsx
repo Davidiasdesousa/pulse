@@ -350,8 +350,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
           <p className="auth-legal">
             Ao usar o Bio Leitura você concorda com os{" "}
-            <a href="/termos-de-uso.html" target="_blank" rel="noopener noreferrer">termos de uso</a> e o{" "}
-            <a href="/privacidade.html" target="_blank" rel="noopener noreferrer">aviso de privacidade</a>.
+            <a href="/legal/termos-de-uso.html" target="_blank" rel="noopener noreferrer">termos de uso</a> e a{" "}
+            <a href="/legal/politica-de-privacidade.html" target="_blank" rel="noopener noreferrer">política de privacidade</a>.
           </p>
 
           {!needsSetup && (signupOpen || passwordResetAvailable) && (

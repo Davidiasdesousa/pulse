@@ -4,8 +4,16 @@ import { carregarSitePlataforma, type PlanoVitrine, type SitePlataformaPayload }
 import { FEATURE_LABEL, LIMITE_LABEL, type Feature } from "../lib/api-platform";
 import "../styles/site-plataforma.css";
 
-/* Site da plataforma na raiz do dominio (M8-T6). Textos de venda, termos e privacidade sao
-   placeholder ate a DUVIDAS Q2/Q16. */
+/* Site da plataforma na raiz do dominio (M8-T6). Textos de venda sao placeholder (DUVIDAS Q2).
+   Termos, DPA e privacidade (M10-T7): paginas /legal/*.html, geradas de docs/saas/legal/ por
+   scripts/legal-html.mjs (modelos com [campos], pendentes de revisao por advogado, Q16). */
+
+/** Paginas dos textos legais da plataforma (M10-T7). */
+const LEGAL = {
+  termos: "/legal/termos-de-uso.html",
+  dpa: "/legal/dpa-operador.html",
+  privacidade: "/legal/politica-de-privacidade.html",
+} as const;
 
 function preco(p: PlanoVitrine): string {
   if (p.priceCents <= 0) return "Sob consulta";
@@ -99,12 +107,12 @@ export const SitePlataforma: React.FC = () => {
         </section>
 
         <section id="termos" className="sp-legal">
-          <h2>Termos de uso</h2>
-          <p>[Texto dos termos de uso da plataforma: placeholder até a revisão jurídica.]</p>
-        </section>
-        <section id="privacidade" className="sp-legal">
-          <h2>Privacidade</h2>
-          <p>[Política de privacidade da plataforma: placeholder até a revisão jurídica.]</p>
+          <h2>Termos e privacidade</h2>
+          <p>
+            A clínica é a controladora dos dados dos pacientes e o {nome} é o operador, que guarda e processa os dados em nome
+            dela. Leia os <a href={LEGAL.termos}>Termos de Uso</a>, o <a href={LEGAL.dpa}>Acordo de Tratamento de Dados</a> e a{" "}
+            <a href={LEGAL.privacidade}>Política de Privacidade</a>.
+          </p>
         </section>
       </main>
 
@@ -112,8 +120,9 @@ export const SitePlataforma: React.FC = () => {
         <span>
           © {new Date().getFullYear()} {nome}
         </span>
-        <a href="#termos">Termos</a>
-        <a href="#privacidade">Privacidade</a>
+        <a href={LEGAL.termos}>Termos de Uso</a>
+        <a href={LEGAL.dpa}>Tratamento de Dados</a>
+        <a href={LEGAL.privacidade}>Privacidade</a>
       </footer>
     </div>
   );
