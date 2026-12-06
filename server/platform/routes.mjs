@@ -229,6 +229,8 @@ export function createPlatformRouter(db, { mfaLimiter, asaas = null, evolution =
           await lockResource(tx, "billing-account", id);
           const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
           if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
+          // M10-T4: com o purge comecado (storage ja sendo apagado) a conta nao muda mais.
+          if (conta.purge_started_at || conta.purged_at) return { erro: [409, "A exclusão dos dados desta conta já começou.", "PURGE_IN_PROGRESS"] };
           const r = await fn(tx, conta, req);
           if (r.erro) return r;
           const set = { ...r.set, updated_at: new Date().toISOString() };

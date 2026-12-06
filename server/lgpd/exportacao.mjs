@@ -219,12 +219,15 @@ async function criarRegistros(tx, { accountId, origem, solicitante = null, motiv
  * @param {import("../data/types.mjs").Db} db
  * @param {{ enqueue: Function }|null} jobs
  * @param {{ accountId: string, origem: 'owner'|'platform'|'offboarding', solicitante?: string|null, motivo?: string, agora?: Date, ignorarAndamento?: boolean }} p
- * @returns {Promise<{ emAndamento?: true, semClinicas?: true, exportacoes?: Array<{id: string, clinicId: string}>, jobId?: string|null }>}
+ * @returns {Promise<{ emAndamento?: true, emExclusao?: true, semClinicas?: true, exportacoes?: Array<{id: string, clinicId: string}>, jobId?: string|null }>}
  */
 export async function solicitarExportacao(db, jobs, { accountId, origem, solicitante = null, motivo = "", agora = new Date(), ignorarAndamento = false }) {
   if (!ORIGENS.includes(origem)) throw new TypeError(`origem da exportacao desconhecida: ${origem}`);
   const r = await db.tx(async (tx) => {
     await lockResource(tx, "tenant-export", accountId);
+    // M10-T4: com o purge comecado nao se gera pacote novo (o storage da clinica esta sendo apagado).
+    const conta = await tx.one("SELECT purge_started_at, purged_at FROM accounts WHERE id = ?", [accountId]);
+    if (conta?.purge_started_at || conta?.purged_at) return { emExclusao: /** @type {true} */ (true) };
     if (!ignorarAndamento) {
       const pendente = await tx.one("SELECT 1 AS x FROM tenant_exports WHERE account_id = ? AND status = 'pending' AND created_at > ?", [
         accountId,
@@ -260,6 +263,11 @@ async function gerarUm(db, storage, id, agora, log) {
   if (!row) return "ignorado";
   if (row.status === "ready") return "ja_pronto";
   if (row.status === "purged") return "ignorado";
+  const conta = await db.one("SELECT purge_started_at, purged_at FROM accounts WHERE id = ?", [row.account_id]);
+  if (conta?.purge_started_at || conta?.purged_at) {
+    await db.run("UPDATE tenant_exports SET status = 'failed', error = ? WHERE id = ? AND status <> 'ready'", ["conta em exclusão", id]);
+    return "ignorado";
+  }
   const chave = storageKey(row.clinic_id, "exports", `${row.id}.zip`);
   let pacote;
   try {

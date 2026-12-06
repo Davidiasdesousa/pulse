@@ -95,6 +95,8 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       await lockResource(tx, "billing-account", id);
       const conta = await tx.one(`SELECT * FROM accounts WHERE id = ?${forNoKeyUpdate(tx)}`, [id]);
       if (!conta) return { erro: [404, "Conta não encontrada.", "NOT_FOUND"] };
+      // M10-T4: com o purge comecado (storage ja sendo apagado) a conta nao volta.
+      if (conta.purge_started_at || conta.purged_at) return { erro: [409, "A exclusão dos dados desta conta já começou.", "PURGE_IN_PROGRESS"] };
       if (conta.status === status) return { erro: [409, "A conta já está nesse status.", "SAME_STATUS"] };
       const agora = new Date();
       const iso = agora.toISOString();

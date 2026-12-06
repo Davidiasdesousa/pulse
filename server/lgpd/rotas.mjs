@@ -44,6 +44,7 @@ export function montarRotasExportacaoConta(router, db, { jobs = null, middleware
     const conta = await contaDoDono(req, res);
     if (!conta) return undefined;
     const r = await solicitarExportacao(db, jobs, { accountId: conta.id, origem: "owner", solicitante: req.user.id, motivo: "pedido do dono da conta" });
+    if (r.emExclusao) return erro(res, 409, "Os dados desta conta estão sendo apagados.", "ACCOUNT_PURGING");
     if (r.emAndamento) return erro(res, 409, "Já tem uma exportação sendo gerada. Aguarde o e-mail com o link.", "EXPORT_IN_PROGRESS");
     if (r.semClinicas) return erro(res, 404, "A conta não tem clínicas para exportar.", "NO_CLINICS");
     const origem = await origemDoApp(db);
@@ -67,6 +68,7 @@ export function montarRotasExportacaoPlataforma(router, db, { soDono, motivoDe, 
     const conta = await db.one("SELECT id FROM accounts WHERE id = ?", [id]);
     if (!conta) return erro(res, 404, "Conta não encontrada.", "NOT_FOUND");
     const r = await solicitarExportacao(db, jobs, { accountId: id, origem: "platform", solicitante: req.user.id, motivo: reason });
+    if (r.emExclusao) return erro(res, 409, "Os dados desta conta estão sendo apagados.", "ACCOUNT_PURGING");
     if (r.emAndamento) return erro(res, 409, "Já tem uma exportação dessa conta sendo gerada.", "EXPORT_IN_PROGRESS");
     if (r.semClinicas) return erro(res, 404, "A conta não tem clínicas para exportar.", "NO_CLINICS");
     const ids = (r.exportacoes || []).map((e) => e.id);

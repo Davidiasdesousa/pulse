@@ -5,6 +5,7 @@ import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import {
   agendarPurges,
+  avisarExclusao,
   avisarFimDoTeste,
   expirarCarencias,
   expirarTestes,
@@ -174,28 +175,36 @@ test("I2: pagamento do mesmo dia do OVERDUE (data so com o dia) reativa pela rec
   assert.equal(await status(legado), "active", "na proxima rodada o mesmo evento ainda vale");
 });
 
-test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma vez; antes disso nada", async () => {
+test("cancelada ha 90 dias: aviso final antes (D-7), depois o purge em ensaio e o real; uma vez; antes disso nada", async () => {
+  // M10-T4 (mudou da M7-T7): a exportacao sai no aviso final; no fim do prazo, ensaio + real.
   const velha = await conta("status = 'cancelled', cancelled_at = ?", [em(-91)]);
   const nova = await conta("status = 'cancelled', cancelled_at = ?", [em(-10)]);
   const fila = [];
   const enfileirar = async (nome, dados, opts) => {
-    fila.push({ nome, dados, opts });
+    fila.push({ nome, dados, opts: opts || {} });
     return "job";
   };
+  // Sem o aviso final registrado, o real espera (so o ensaio entra).
   assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 1);
   assert.deepEqual(
-    fila.map((f) => [f.nome, f.dados.accountId, f.opts.singletonKey, f.dados.dryRun ?? null]),
+    fila.map((f) => [f.nome, f.dados.accountId, f.dados.dryRun]),
+    [["tenant.purge", velha, true]],
+  );
+  assert.equal(await avisarExclusao(A.db, { agora: AGORA, enfileirar, mailer: null, env: {}, log: {} }), 1);
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 1, "agora o real");
+  assert.deepEqual(
+    fila.map((f) => [f.nome, f.dados.accountId, f.dados.dryRun ?? null, f.dados.origem ?? null]),
     [
-      ["tenant.export", velha, `tenant.export:${velha}`, null],
-      ["tenant.purge", velha, `tenant.purge:${velha}`, true],
+      ["tenant.purge", velha, true, null],
+      ["tenant.export", velha, null, "offboarding"],
+      ["tenant.purge", velha, false, null],
     ],
   );
+  assert.ok(fila[2].opts.startAfter.getTime() >= AGORA.getTime() + 7 * 86_400_000, "real 7 dias depois do aviso");
   assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 0);
-  assert.equal(fila.length, 2, "nao enfileira de novo");
-  // A marca e a do ensaio (dry-run); a do purge real fica livre para a M10.
-  const marcas = (await A.db.all("SELECT event_id FROM billing_events WHERE account_id = ? AND event_id LIKE 'cron:purge:%'", [velha])).map((m) => m.event_id);
-  assert.equal(marcas.length, 1);
-  assert.match(marcas[0], new RegExp(`^cron:purge:dry:${velha}:`));
+  assert.equal(fila.length, 3, "nao enfileira de novo");
+  const marcas = (await A.db.all("SELECT event_id FROM billing_events WHERE account_id = ? AND event_id LIKE 'cron:purge:%' ORDER BY event_id", [velha])).map((m) => m.event_id);
+  assert.equal(marcas.length, 3);
   assert.ok(!fila.some((f) => f.dados.accountId === nova));
   // Prazo configuravel; fila que falha nao registra (tenta no dia seguinte).
   const falhou = await agendarPurges(A.db, {
@@ -207,13 +216,13 @@ test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma
     log: {},
   });
   assert.equal(falhou, 0);
-  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar: null, env: { PULSO_DIAS_ATE_PURGE: "5" }, log: {} }), 1, "sem fila (antes da M10) so registra");
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar: null, env: { PULSO_DIAS_ATE_PURGE: "5" }, log: {} }), 1, "sem fila so registra o ensaio");
 });
 
 test("rodarCronsCobranca roda todas as etapas; registerBillingCrons agenda as 08:00 de Brasilia e liga o handler", async () => {
   const r = await rodarCronsCobranca(A.db, { agora: AGORA, mailer, asaas: null, enfileirar: null, env: {}, log: {} });
   assert.deepEqual(r.erros, []);
-  for (const k of ["avisosTeste", "testesVencidos", "carenciasVencidas", "purgesAgendados"]) assert.equal(typeof r[k], "number", k);
+  for (const k of ["avisosTeste", "testesVencidos", "carenciasVencidas", "avisosExclusao", "purgesAgendados"]) assert.equal(typeof r[k], "number", k);
 
   // Fila do app (Jobs da trilha A): handler e cron; as filas nascem no boot da fila (QUEUES).
   assert.equal(QUEUES.BILLING_DAILY, "billing.daily");

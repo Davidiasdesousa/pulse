@@ -11,6 +11,7 @@ import { createWaInboundHandler } from "./wa-inbound.mjs";
 import { createWaSendHandler } from "./wa-send.mjs";
 import { createWebhookDeliverHandler } from "./webhook-deliver.mjs";
 import { createTenantExportHandler } from "../../lgpd/exportacao.mjs";
+import { createTenantPurgeHandler } from "../../lgpd/purge.mjs";
 
 /** Fuso dos crons: o horário da clínica, não o do servidor (UTC no container). */
 export const CRON_TZ = "America/Sao_Paulo";
@@ -34,6 +35,8 @@ export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.SECRETS_REENCRYPT, createSecretsReencryptHandler(deps));
   // M10-T3: exportacao total da conta (pacote no storage + link por e-mail).
   if (deps.storage) jobs.handle(QUEUES.TENANT_EXPORT, createTenantExportHandler(/** @type {any} */ (deps)));
+  // M10-T4: purge da conta cancelada (ensaio e real); adiar = enfileirar de novo com startAfter.
+  if (deps.storage) jobs.handle(QUEUES.TENANT_PURGE, createTenantPurgeHandler({ ...deps, enfileirar: (f, d, o) => jobs.enqueue(f, d, o) }));
 }
 
 /**

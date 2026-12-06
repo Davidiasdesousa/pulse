@@ -4,7 +4,8 @@
 //   2. teste vencido -> read_only (e-mail);
 //   3. carencia vencida -> read_only (e-mail);
 //   4. reconciliacao com listPayments (pagamento que o webhook perdeu);
-//   5. cancelada ha N dias (90, Q7) -> enfileira tenant.export e tenant.purge (dry-run; M10).
+//   5. conta cancelada (M10-T4): 7 dias antes do fim do prazo (90, Q7) aviso final + exportacao
+//      obrigatoria; no fim do prazo, tenant.purge em ensaio e, depois, o real.
 // Tudo com relogio injetado (`agora`) para os testes.
 //
 // Idempotencia: cada acao grava uma linha em billing_events (provider 'pulso', event_id
@@ -13,7 +14,8 @@
 // `billing-account` antes da linha (M2-T5); e-mail e Asaas ficam fora de tx.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { makeId } from "../db.mjs";
-import { enviarAvisoCobranca } from "./avisos.mjs";
+import { origemDoApp } from "../security.mjs";
+import { dataBr, enviarAvisoCobranca } from "./avisos.mjs";
 import { dataSp } from "./checkout.mjs";
 import { EVENTOS_PAGO, carenciaDias, dataDoEvento, lerAtrasos, processarEvento } from "./estado.mjs";
 
@@ -205,31 +207,98 @@ export async function reconciliar(db, { agora = new Date(), asaas = null, log = 
   return { contas: subs.length, eventos, erros };
 }
 
+/** Dias antes do fim do prazo em que sai o aviso final (e a exportacao obrigatoria). */
+export const DIAS_AVISO_FINAL = 7;
+/** O purge real sai pelo menos 1 dia depois do ensaio (da para ler o relatorio antes). */
+const ESPERA_DO_PURGE_REAL_MS = DIA;
+
 /**
- * 5. Cancelada ha N dias: enfileira a exportacao e o purge (dry-run) da conta. O purge de verdade,
- * com auditoria e respeitando a Q16, e da M10; sem fila, so registra.
+ * 5a. Aviso final (M10-T4, Q7/Q16): 7 dias antes do fim do prazo da conta cancelada, gera a
+ * exportacao obrigatoria (o link sai por e-mail) e manda o aviso de exclusao ao dono. Uma vez por
+ * cancelamento (`cron:purge:aviso:<conta>:<cancelled_at>`). Prazo menor que 7 dias: avisa no dia
+ * do cancelamento.
+ * @param {import("../data/types.mjs").Db} db
+ * @param {{agora?: Date, enfileirar?: ((fila: string, dados: object, opts?: object) => Promise<any>)|null, mailer?: any, env?: Record<string, string|undefined>, log?: any}} [opts]
+ */
+export async function avisarExclusao(db, { agora = new Date(), enfileirar = null, mailer = null, env = process.env, log = console } = {}) {
+  const dias = diasAtePurge(env);
+  const limite = new Date(agora.getTime() - Math.max(0, dias - DIAS_AVISO_FINAL) * DIA).toISOString();
+  const contas = await db.all(
+    `SELECT a.id, a.cancelled_at, u.name, u.email FROM accounts a LEFT JOIN users u ON u.id = a.owner_user_id
+      WHERE a.status = 'cancelled' AND a.cancelled_at IS NOT NULL AND a.cancelled_at <= ? AND a.purged_at IS NULL ORDER BY a.id`,
+    [limite],
+  );
+  let avisadas = 0;
+  for (const c of contas) {
+    const eventId = `cron:purge:aviso:${c.id}:${c.cancelled_at}`;
+    if (await jaMarcado(db, eventId)) continue;
+    if (enfileirar) {
+      try {
+        await enfileirar("tenant.export", { accountId: c.id, origem: "offboarding", motivo: "aviso final antes da exclusão" });
+      } catch (e) {
+        log?.error?.(`[cobranca] exportacao obrigatoria da conta ${c.id} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`);
+        continue;
+      }
+    }
+    const fim = new Date(Date.parse(c.cancelled_at) + dias * DIA).toISOString();
+    if (!(await marcar(db, { eventId, tipo: "PURGE_FINAL_NOTICE", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, purgeAt: fim, fila: Boolean(enfileirar) } }))) continue;
+    avisadas += 1;
+    if (mailer && c.email) {
+      try {
+        const origem = await origemDoApp(db);
+        await mailer.sendEmail({ to: c.email, template: "aviso-exclusao", data: { nome: c.name || "", dataExclusao: dataBr(fim), link: `${origem}/admin/conta`, origem } });
+      } catch (e) {
+        log?.error?.(`[cobranca] aviso de exclusao da conta ${c.id} nao saiu: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+  }
+  return avisadas;
+}
+
+/**
+ * 5b. Cancelada ha N dias (90, Q7): enfileira o `tenant.purge` em ensaio (relatorio, marca
+ * `cron:purge:dry:`) e o real (`cron:purge:`), este com startAfter de pelo menos 1 dia depois do
+ * ensaio e 7 dias depois do aviso final. `PULSO_PURGE_REAL=0` deixa so o ensaio. O handler rele a
+ * conta antes de apagar (reativada aborta) e exige a exportacao obrigatoria (M10-T4).
  * @param {import("../data/types.mjs").Db} db
  * @param {{agora?: Date, enfileirar?: ((fila: string, dados: object, opts?: object) => Promise<any>)|null, env?: Record<string, string|undefined>, log?: any}} [opts]
  */
 export async function agendarPurges(db, { agora = new Date(), enfileirar = null, env = process.env, log = console } = {}) {
   const limite = new Date(agora.getTime() - diasAtePurge(env) * DIA).toISOString();
-  const contas = await db.all("SELECT id, cancelled_at FROM accounts WHERE status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_at <= ? ORDER BY id", [limite]);
+  const contas = await db.all(
+    "SELECT id, cancelled_at FROM accounts WHERE status = 'cancelled' AND cancelled_at IS NOT NULL AND cancelled_at <= ? AND purged_at IS NULL ORDER BY id",
+    [limite],
+  );
+  const real = env.PULSO_PURGE_REAL !== "0";
   let agendadas = 0;
   for (const c of contas) {
-    // Revisao M7b (Minor 4): marca do dry-run separada da do purge real (cron:purge:), para que
-    // ligar o purge de verdade na M10 nao seja barrado pela marca do ensaio.
-    const eventId = `cron:purge:dry:${c.id}:${c.cancelled_at}`;
-    if (await jaMarcado(db, eventId)) continue;
-    if (enfileirar) {
+    // Revisao M7b (Minor 4): marca do ensaio separada da do purge real.
+    const dry = `cron:purge:dry:${c.id}:${c.cancelled_at}`;
+    let mudou = false;
+    if (!(await jaMarcado(db, dry))) {
       try {
-        await enfileirar("tenant.export", { accountId: c.id, motivo: "cancelada" }, { singletonKey: `tenant.export:${c.id}` });
-        await enfileirar("tenant.purge", { accountId: c.id, motivo: "cancelada", dryRun: true }, { singletonKey: `tenant.purge:${c.id}` });
+        if (enfileirar) await enfileirar("tenant.purge", { accountId: c.id, motivo: "cancelada", dryRun: true, cancelledAt: c.cancelled_at }, { singletonKey: `tenant.purge:dry:${c.id}` });
       } catch (e) {
-        log?.error?.(`[cobranca] purge da conta ${c.id} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`);
+        log?.error?.(`[cobranca] purge (ensaio) da conta ${c.id} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`);
         continue;
       }
+      if (await marcar(db, { eventId: dry, tipo: "PURGE_SCHEDULED", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, fila: Boolean(enfileirar), dryRun: true } })) mudou = true;
     }
-    if (await marcar(db, { eventId, tipo: "PURGE_SCHEDULED", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, fila: Boolean(enfileirar) } })) agendadas += 1;
+    const marcaReal = `cron:purge:${c.id}:${c.cancelled_at}`;
+    if (real && enfileirar && !(await jaMarcado(db, marcaReal))) {
+      // Sem o aviso final registrado ainda (fila fora ontem), o real espera o proximo dia.
+      const aviso = await db.one("SELECT event_at FROM billing_events WHERE event_id = ?", [`cron:purge:aviso:${c.id}:${c.cancelled_at}`]);
+      if (aviso) {
+        const quando = new Date(Math.max(agora.getTime() + ESPERA_DO_PURGE_REAL_MS, Date.parse(aviso.event_at) + DIAS_AVISO_FINAL * DIA));
+        try {
+          await enfileirar("tenant.purge", { accountId: c.id, motivo: "cancelada", dryRun: false, cancelledAt: c.cancelled_at }, { singletonKey: `tenant.purge:${c.id}`, startAfter: quando });
+          if (await marcar(db, { eventId: marcaReal, tipo: "PURGE_SCHEDULED", accountId: c.id, agora, payload: { cancelledAt: c.cancelled_at, dryRun: false, startAfter: quando.toISOString() } })) mudou = true;
+        } catch (e) {
+          log?.error?.(`[cobranca] purge da conta ${c.id} nao entrou na fila: ${/** @type {any} */ (e)?.message || e}`);
+        }
+      }
+    }
+    if (mudou) agendadas += 1;
   }
   return agendadas;
 }
@@ -239,7 +308,7 @@ export async function agendarPurges(db, { agora = new Date(), enfileirar = null,
  * @param {import("../data/types.mjs").Db} db
  */
 export async function rodarCronsCobranca(db, { agora = new Date(), mailer = null, asaas = null, enfileirar = null, env = process.env, log = console } = {}) {
-  const out = { avisosTeste: 0, testesVencidos: 0, carenciasVencidas: 0, reconciliacao: { contas: 0, eventos: 0, erros: 0 }, purgesAgendados: 0, erros: [] };
+  const out = { avisosTeste: 0, testesVencidos: 0, carenciasVencidas: 0, reconciliacao: { contas: 0, eventos: 0, erros: 0 }, avisosExclusao: 0, purgesAgendados: 0, erros: [] };
   const etapa = async (nome, fn) => {
     try {
       return await fn();
@@ -253,6 +322,7 @@ export async function rodarCronsCobranca(db, { agora = new Date(), mailer = null
   out.testesVencidos = (await etapa("testes-vencidos", () => expirarTestes(db, { agora, mailer, log, env }))) ?? 0;
   out.carenciasVencidas = (await etapa("carencias-vencidas", () => expirarCarencias(db, { agora, mailer, log, env }))) ?? 0;
   out.reconciliacao = (await etapa("reconciliacao", () => reconciliar(db, { agora, asaas, log, env }))) ?? out.reconciliacao;
+  out.avisosExclusao = (await etapa("aviso-exclusao", () => avisarExclusao(db, { agora, enfileirar, mailer, env, log }))) ?? 0;
   out.purgesAgendados = (await etapa("purges", () => agendarPurges(db, { agora, enfileirar, env, log }))) ?? 0;
   return out;
 }

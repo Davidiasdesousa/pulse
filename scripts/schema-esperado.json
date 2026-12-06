@@ -13,6 +13,8 @@
       "overdue_payment_ids": {"tipo":"text","notnull":true,"def":"[]"},
       "owner_user_id": {"tipo":"text","notnull":false,"def":null},
       "plan_id": {"tipo":"text","notnull":false,"def":null},
+      "purge_started_at": {"tipo":"text","notnull":false,"def":null},
+      "purged_at": {"tipo":"text","notnull":false,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"trial"},
       "trial_ends_at": {"tipo":"text","notnull":false,"def":null},
       "updated_at": {"tipo":"text","notnull":true,"def":null}
