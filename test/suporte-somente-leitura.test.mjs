@@ -199,3 +199,19 @@ test("toda requisicao do suporte vai para a trilha da clinica, leitura inclusive
   assert.ok(linhas.some((l) => l.action === "access.denied_support"), "negacoes registradas");
   for (const l of linhas) assert.equal(JSON.parse(l.meta_json).suporte?.id, impId, `${l.action} ${l.path} sem meta.suporte`);
 });
+
+test("revisao M7a: /api/auth/me e o logout do suporte tambem vao para a trilha da clinica", async () => {
+  const me = await A.http("GET", "/api/auth/me", { cookie: cookieSuporte });
+  assert.equal(me.status, 200);
+  assert.ok(me.json.impersonation);
+  const sair = await A.http("POST", "/api/auth/logout", { cookie: cookieSuporte, body: {}, headers: { Origin: A.base } });
+  assert.equal(sair.status, 200);
+  await new Promise((res) => setTimeout(res, 100));
+  const linhas = await A.db.all("SELECT action, path, meta_json FROM audit_log WHERE user_id = ? AND clinic_id = 'cli_c' AND path LIKE '/api/auth/%'", [dono.userId]);
+  const leu = linhas.find((l) => l.action === "support.read" && l.path === "/api/auth/me");
+  const saiu = linhas.find((l) => l.action === "support.logout" && l.path === "/api/auth/logout");
+  assert.ok(leu, JSON.stringify(linhas));
+  assert.ok(saiu, JSON.stringify(linhas));
+  assert.deepEqual(JSON.parse(saiu.meta_json).suporte, { id: impId, admin: dono.userId, motivo: MOTIVO });
+  assert.ok((await A.db.one("SELECT ended_at FROM impersonations WHERE id = ?", [impId])).ended_at, "a impersonacao acabou");
+});

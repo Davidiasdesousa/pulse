@@ -843,6 +843,11 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       return res.json({ authenticated: false, user: null, ...meta });
     }
     const clinics = await listClinicsForSession(db, session);
+    if (session.impersonation) {
+      // Revisao M7a: a trilha do suporte para o dono da clinica inclui o /me (lista de clinicas).
+      req.impersonation = session.impersonation;
+      await audit(db, req, "support.read", { userId: session.user.id, clinicId: session.impersonation.clinicId, status: 200 });
+    }
     return res.json({
       authenticated: true,
       user: session.user,
@@ -1104,6 +1109,12 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     clearSessionCookie(req, res);
     // Sair durante o acesso de suporte (M6-T9) encerra a impersonacao tambem.
     if (cookies[SUPORTE_COOKIE_NAME]) {
+      const sup = await getSessionUser(db, req);
+      if (sup?.impersonation) {
+        // Revisao M7a: a saida do suporte tambem fica na trilha da clinica.
+        req.impersonation = sup.impersonation;
+        await audit(db, req, "support.logout", { userId: sup.user.id, clinicId: sup.impersonation.clinicId, status: 200 });
+      }
       await encerrarImpersonacao(db, req, cookies[SUPORTE_COOKIE_NAME]);
       clearSuporteCookie(req, res);
     }
