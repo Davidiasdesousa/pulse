@@ -234,3 +234,14 @@ test("revisão do M4, M1: cada upload agenda a guarda; ela só apaga objeto que 
   await assert.rejects(handler({ key: "../fora" }), TypeError);
   void jobs;
 });
+
+test("revisão do M4, M7: download só abre chave com o prefixo da clínica ativa", async () => {
+  const id = await novoExame();
+  const alheia = "clinics/cli_b/exames/exm_alheio.pdf";
+  await real.put(alheia, Buffer.from("%PDF-1.4 de outra clinica"));
+  await db.run("UPDATE exames SET status = 'chegou', file_path = ?, file_name = 'x.pdf', file_mime = 'application/pdf' WHERE id = ?", [alheia, id]);
+  const r = await api(`/exames/${id}/arquivo`);
+  assert.equal(r.status, 404);
+  assert.ok(!(await r.text()).includes("outra clinica"));
+  await real.del(alheia);
+});

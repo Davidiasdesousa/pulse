@@ -744,9 +744,11 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   });
 
   // Arquivo de paciente pelo `file_path`: chave do storage (M4) ou, so leitura, o caminho em disco
-  // de antes do M4 dentro de `raizAntiga`. null = nao existe.
-  async function abrirArquivo(ref, raizAntiga) {
+  // de antes do M4 dentro de `raizAntiga`. null = nao existe. Chave fora de `clinics/<clinica>/`
+  // da clinica ativa tambem e "nao existe" (revisao do M4, M7: segunda trava alem do WHERE clinic_id).
+  async function abrirArquivo(ref, raizAntiga, clinicId) {
     if (isStorageKey(ref)) {
+      if (!String(ref).startsWith(`clinics/${String(clinicId || "").replace(/[^\w-]/g, "")}/`)) return null;
       try {
         return await storage.getStream(ref);
       } catch (err) {
@@ -782,7 +784,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   async function servirArquivo(req, res, ref, raizAntiga, mime, nome) {
     let obj;
     try {
-      obj = await abrirArquivo(ref, raizAntiga);
+      obj = await abrirArquivo(ref, raizAntiga, req.clinic.id);
     } catch (err) {
       log.error?.(`[arquivos] storage falhou ao ler ${ref}: ${err?.message || err}`);
       return res.status(503).json(ARQUIVO_FORA);
