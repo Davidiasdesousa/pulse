@@ -1,0 +1,199 @@
+// M7-T7: handlers dos crons de cobranca com relogio injetado: avisos do teste (D-3 e D-0), teste
+// e carencia vencidos -> read_only, reconciliacao com listPayments, purge agendado depois de 90
+// dias do cancelamento, idempotencia (rodar duas vezes) e o registro no pg-boss.
+import { test, after, before } from "node:test";
+import assert from "node:assert/strict";
+import {
+  agendarPurges,
+  avisarFimDoTeste,
+  expirarCarencias,
+  expirarTestes,
+  reconciliar,
+  registerBillingCrons,
+  rodarCronsCobranca,
+} from "../server/billing/crons.mjs";
+import { createMailer, createOutboxDriver } from "../server/email/index.mjs";
+import { subirApp } from "./helpers/plataforma.mjs";
+
+const DIA = 86_400_000;
+// 06/12/2026 08:00 em Brasilia.
+const AGORA = new Date("2026-12-06T11:00:00.000Z");
+const em = (dias, horas = 0) => new Date(AGORA.getTime() + dias * DIA + horas * 3_600_000).toISOString();
+let A, mailer;
+let n = 0;
+
+before(async () => {
+  A = await subirApp("cobranca-crons");
+  mailer = createMailer(A.db, { driver: createOutboxDriver(), log: {} });
+});
+after(async () => {
+  await A?.fechar();
+});
+
+/** Conta nova com dono e o estado pedido. */
+async function conta(set, params = []) {
+  n += 1;
+  const id = `acc_cron_${n}`;
+  const dono = await A.criarUsuario(`dono${n}@crons.com`);
+  await A.criarClinicaComDono(`cli_cron_${n}`, dono, { accountId: id });
+  await A.db.run(`UPDATE accounts SET ${set} WHERE id = '${id}'`, params);
+  return id;
+}
+const status = async (id) => (await A.db.one("SELECT status FROM accounts WHERE id = ?", [id])).status;
+const emails = async (id, template) =>
+  Number(
+    (
+      await A.db.one(
+        "SELECT COUNT(*) AS n FROM email_outbox e JOIN users u ON u.email = e.to_email JOIN accounts a ON a.owner_user_id = u.id WHERE a.id = ? AND e.template = ?",
+        [id, template],
+      )
+    ).n,
+  );
+
+test("aviso de fim do teste: D-3 e D-0 por e-mail, uma vez so; D-2 e teste ja acabado nao", async () => {
+  const d3 = await conta("status = 'trial', trial_ends_at = ?", [em(3, 2)]);
+  const d2 = await conta("status = 'trial', trial_ends_at = ?", [em(2)]);
+  const d0 = await conta("status = 'trial', trial_ends_at = ?", [em(0, 6)]);
+  const acabou = await conta("status = 'trial', trial_ends_at = ?", [em(0, -2)]);
+  const ativa = await conta("status = 'active', trial_ends_at = ?", [em(3, 2)]);
+  const enviados = await avisarFimDoTeste(A.db, { agora: AGORA, mailer, log: {} });
+  assert.equal(enviados, 2);
+  assert.deepEqual(
+    [await emails(d3, "trial-acabando"), await emails(d2, "trial-acabando"), await emails(d0, "trial-acabando"), await emails(acabou, "trial-acabando"), await emails(ativa, "trial-acabando")],
+    [1, 0, 1, 0, 0],
+  );
+  const payload = JSON.parse((await A.db.one("SELECT payload_json FROM email_outbox WHERE template = 'trial-acabando' AND payload_json LIKE '%\"dias\":3%'")).payload_json);
+  assert.match(payload.link, /\/admin\/conta#assinatura$/);
+  assert.equal(await avisarFimDoTeste(A.db, { agora: AGORA, mailer, log: {} }), 0, "rodar de novo nao repete");
+  assert.equal(await avisarFimDoTeste(A.db, { agora: new Date(AGORA.getTime() + 3_600_000), mailer, log: {} }), 0, "nem uma hora depois");
+  // As contas deste teste nao entram nos proximos (que contam as que vencem).
+  await A.db.run("UPDATE accounts SET status = 'active' WHERE id IN (?, ?, ?, ?)", [d3, d2, d0, acabou]);
+});
+
+test("teste vencido vira read_only com e-mail; no SaaS teste sem data tambem; idempotente", async () => {
+  const vencido = await conta("status = 'trial', trial_ends_at = ?", [em(0, -1)]);
+  const vale = await conta("status = 'trial', trial_ends_at = ?", [em(1)]);
+  const semData = await conta("status = 'trial', trial_ends_at = NULL");
+  assert.equal(await expirarTestes(A.db, { agora: AGORA, mailer, log: {}, env: {} }), 1);
+  assert.deepEqual([await status(vencido), await status(vale), await status(semData)], ["read_only", "trial", "trial"]);
+  assert.equal(await emails(vencido, "somente-leitura"), 1);
+  assert.equal(await expirarTestes(A.db, { agora: AGORA, mailer, log: {}, env: { PULSO_SAAS: "1" } }), 1);
+  assert.equal(await status(semData), "read_only");
+  assert.equal(await expirarTestes(A.db, { agora: AGORA, mailer, log: {}, env: { PULSO_SAAS: "1" } }), 0);
+  assert.equal(await emails(vencido, "somente-leitura"), 1, "sem e-mail em dobro");
+  // O relogio decide: um dia depois, o teste que valia vence.
+  assert.equal(await expirarTestes(A.db, { agora: new Date(AGORA.getTime() + 2 * DIA), mailer, log: {}, env: {} }), 1);
+  assert.equal(await status(vale), "read_only");
+});
+
+test("carencia vencida vira read_only com e-mail; dentro da carencia nao", async () => {
+  const vencida = await conta("status = 'overdue', grace_until = ?", [em(0, -1)]);
+  const dentro = await conta("status = 'overdue', grace_until = ?", [em(2)]);
+  assert.equal(await expirarCarencias(A.db, { agora: AGORA, mailer, log: {}, env: {} }), 1);
+  assert.deepEqual([await status(vencida), await status(dentro)], ["read_only", "overdue"]);
+  assert.equal(await emails(vencida, "somente-leitura"), 1);
+  assert.equal(await expirarCarencias(A.db, { agora: AGORA, mailer, log: {}, env: {} }), 0);
+  assert.equal(await expirarCarencias(A.db, { agora: new Date(AGORA.getTime() + 3 * DIA), mailer, log: {}, env: {} }), 1);
+});
+
+test("reconciliacao: pagamento perdido pelo webhook ativa; atraso perdido abre carencia; ordem por data; erro do Asaas nao para as outras", async () => {
+  const pagou = await conta("status = 'read_only'");
+  const atrasou = await conta("status = 'active'");
+  const misto = await conta("status = 'overdue', grace_until = ?", [em(3)]);
+  const falha = await conta("status = 'overdue', grace_until = ?", [em(3)]);
+  const agora = new Date().toISOString();
+  for (const [acc, sub] of [[pagou, "sub_r1"], [atrasou, "sub_r2"], [misto, "sub_r3"], [falha, "sub_r4"]]) {
+    await A.db.run(
+      "INSERT INTO subscriptions (id, account_id, plan_id, status, asaas_subscription_id, created_at, updated_at) VALUES (?, ?, 'essencial', 'active', ?, ?, ?)",
+      [`s_${sub}`, acc, sub, agora, agora],
+    );
+  }
+  const cobrancas = {
+    sub_r1: [{ id: "pay_r1", status: "RECEIVED", paymentDate: "2026-12-05", dueDate: "2026-12-01" }],
+    sub_r2: [{ id: "pay_r2", status: "OVERDUE", dueDate: "2026-12-04" }],
+    // Pagou a de novembro e atrasou a de dezembro: o resultado final e o atraso (mais novo).
+    sub_r3: [
+      { id: "pay_r3b", status: "OVERDUE", dueDate: "2026-12-04" },
+      { id: "pay_r3a", status: "CONFIRMED", confirmedDate: "2026-11-04" },
+    ],
+  };
+  const pedidas = [];
+  const asaas = {
+    async listPayments({ subscription }) {
+      pedidas.push(subscription);
+      if (subscription === "sub_r4") throw Object.assign(new Error("fora"), { code: "ASAAS_TIMEOUT" });
+      return { data: cobrancas[subscription] || [], hasMore: false };
+    },
+  };
+  const r = await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  assert.equal(r.erros, 1);
+  assert.ok(pedidas.includes("sub_r4"));
+  assert.equal(await status(pagou), "active");
+  assert.equal(await status(atrasou), "overdue");
+  const g = (await A.db.one("SELECT grace_until FROM accounts WHERE id = ?", [atrasou])).grace_until;
+  assert.equal(g, new Date(AGORA.getTime() + 7 * DIA).toISOString(), "carencia de 7 dias a partir do cron");
+  assert.equal(await status(misto), "overdue");
+  assert.equal(await status(falha), "overdue");
+  // De novo: tudo ja registrado, nada muda.
+  await A.db.run("UPDATE accounts SET status = 'read_only' WHERE id = ?", [pagou]);
+  const r2 = await reconciliar(A.db, { agora: AGORA, asaas, log: {}, env: {} });
+  assert.equal(r2.eventos, 0);
+  assert.equal(await status(pagou), "read_only", "o evento sintetico ja aplicado nao reaplica");
+  assert.deepEqual(await reconciliar(A.db, { agora: AGORA, asaas: null }), { contas: 0, eventos: 0, erros: 0 });
+});
+
+test("cancelada ha 90 dias: enfileira tenant.export e tenant.purge (dry-run) uma vez; antes disso nada", async () => {
+  const velha = await conta("status = 'cancelled', cancelled_at = ?", [em(-91)]);
+  const nova = await conta("status = 'cancelled', cancelled_at = ?", [em(-10)]);
+  const fila = [];
+  const enfileirar = async (nome, dados, opts) => {
+    fila.push({ nome, dados, opts });
+    return "job";
+  };
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 1);
+  assert.deepEqual(
+    fila.map((f) => [f.nome, f.dados.accountId, f.opts.singletonKey, f.dados.dryRun ?? null]),
+    [
+      ["tenant.export", velha, `tenant.export:${velha}`, null],
+      ["tenant.purge", velha, `tenant.purge:${velha}`, true],
+    ],
+  );
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar, env: {}, log: {} }), 0);
+  assert.equal(fila.length, 2, "nao enfileira de novo");
+  assert.ok(!fila.some((f) => f.dados.accountId === nova));
+  // Prazo configuravel; fila que falha nao registra (tenta no dia seguinte).
+  const falhou = await agendarPurges(A.db, {
+    agora: AGORA,
+    enfileirar: async () => {
+      throw new Error("fila fora");
+    },
+    env: { PULSO_DIAS_ATE_PURGE: "5" },
+    log: {},
+  });
+  assert.equal(falhou, 0);
+  assert.equal(await agendarPurges(A.db, { agora: AGORA, enfileirar: null, env: { PULSO_DIAS_ATE_PURGE: "5" }, log: {} }), 1, "sem fila (antes da M10) so registra");
+});
+
+test("rodarCronsCobranca roda todas as etapas; registerBillingCrons agenda as 08:00 de Brasilia e liga o handler", async () => {
+  const r = await rodarCronsCobranca(A.db, { agora: AGORA, mailer, asaas: null, enfileirar: null, env: {}, log: {} });
+  assert.deepEqual(r.erros, []);
+  for (const k of ["avisosTeste", "testesVencidos", "carenciasVencidas", "purgesAgendados"]) assert.equal(typeof r[k], "number", k);
+
+  const chamadas = [];
+  let handler = null;
+  const boss = {
+    getQueue: async () => null,
+    createQueue: async (nome) => chamadas.push(["createQueue", nome]),
+    schedule: async (...a) => chamadas.push(["schedule", ...a]),
+    work: async (nome, fn) => {
+      chamadas.push(["work", nome]);
+      handler = fn;
+    },
+    send: async (...a) => chamadas.push(["send", ...a]),
+  };
+  await registerBillingCrons(boss, { db: A.db, mailer, log: {} });
+  assert.deepEqual(chamadas.filter((c) => c[0] === "createQueue").map((c) => c[1]), ["billing.daily", "tenant.export", "tenant.purge"]);
+  assert.deepEqual(chamadas.find((c) => c[0] === "schedule"), ["schedule", "billing.daily", "0 8 * * *", {}, { tz: "America/Sao_Paulo" }]);
+  const saida = await handler([{ id: "job1", data: {} }]);
+  assert.deepEqual(saida.erros, []);
+});
