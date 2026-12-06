@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
 import { text } from "node:stream/consumers";
-import { createLocalStorage, createS3Storage, createStorage, isNotFound, storageKey } from "../server/storage/index.mjs";
+import { createLocalStorage, createS3Storage, createStorage, isNotFound, prefixoDaClinica, storageKey } from "../server/storage/index.mjs";
 import { signV4 } from "../server/storage/s3.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-storage-"));
@@ -111,6 +111,27 @@ for (const d of drivers) {
       await storage().put(kb, Buffer.from("%PDF B"), { contentType: "application/pdf" });
       assert.equal(await text((await storage().getStream(ka)).stream), "%PDF A");
       assert.equal(await text((await storage().getStream(kb)).stream), "%PDF B");
+    });
+
+    test("list(prefixo): só os objetos da clínica, com tamanho, em ordem; prefixo ruim recusado (M10-T3)", async () => {
+      const lc = `${clinica}_lista`;
+      const outra = `${lc}x`; // começa igual, mas é outra pasta
+      const ks = [storageKey(lc, "exames", "b.pdf"), storageKey(lc, "anexos", "a.pdf"), storageKey(lc, "whatsapp", "m.ogg"), storageKey(outra, "exames", "z.pdf")];
+      for (const k of ks) criadas.add(k);
+      await storage().put(ks[0], Buffer.from("12345"), { contentType: "application/pdf" });
+      await storage().put(ks[1], Buffer.from("1"), { contentType: "application/pdf" });
+      await storage().put(ks[2], Buffer.from("123"), { contentType: "audio/ogg" });
+      await storage().put(ks[3], Buffer.from("x"), { contentType: "application/pdf" });
+      assert.deepEqual(await storage().list(prefixoDaClinica(lc)), [
+        { key: ks[1], size: 1 },
+        { key: ks[0], size: 5 },
+        { key: ks[2], size: 3 },
+      ]);
+      assert.deepEqual(await storage().list(`clinics/${lc}/exames/`), [{ key: ks[0], size: 5 }]);
+      assert.deepEqual(await storage().list(`clinics/${clinica}_nada/`), []);
+      for (const ruim of ["clinics/x", "../", "/clinics/", "clinics/../x/", ""]) await assert.rejects(() => storage().list(ruim), TypeError, ruim);
+      await storage().del(ks[1]);
+      assert.equal((await storage().list(prefixoDaClinica(lc))).length, 2);
     });
   });
 }

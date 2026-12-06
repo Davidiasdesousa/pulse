@@ -9,11 +9,16 @@
  */
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
-import { StorageNotFoundError, assertKey } from "./common.mjs";
+import { StorageNotFoundError, assertKey, assertPrefix } from "./common.mjs";
 
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const HEADERS_TIMEOUT_MS = 30_000;
 
+/** Entidades basicas do XML (o S3 escapa `&`, `<`, `>`, aspas e apostrofo). */
+const desescapar = (v) =>
+  String(v).replace(/&(amp|lt|gt|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (m, n, dec, hex) =>
+    dec ? String.fromCodePoint(Number(dec)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[n.toLowerCase()] ?? m,
+  );
 const codigoS3 = (txt) => /<Code>([^<]+)<\/Code>/.exec(String(txt || ""))?.[1] || "";
 const sha256Hex = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => crypto.createHmac("sha256", key).update(data).digest();
@@ -84,8 +89,8 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
    * Requisicao assinada; o timeout vale ate os cabecalhos chegarem (o corpo pode ser longo).
    * `key` null = o proprio bucket (checagem do boot e do /api/ready).
    */
-  async function enviar(method, key, { body = null, headers = {} } = {}) {
-    const url = key == null ? urlDoBucket : urlDe(key);
+  async function enviar(method, key, { body = null, headers = {}, query = "" } = {}) {
+    const url = (key == null ? urlDoBucket : urlDe(key)) + (query ? `?${query}` : "");
     const payloadHash = body ? sha256Hex(body) : EMPTY_SHA256;
     const assinados = signV4({ method, url, headers, payloadHash, region, accessKey, secretKey });
     const ctrl = new AbortController();
@@ -160,6 +165,32 @@ export function createS3Storage({ endpoint, bucket, region = "us-east-1", access
       const err = new Error(`storage s3: ${motivo}`);
       err.status = res.status;
       throw err;
+    },
+
+    /**
+     * ListObjectsV2 paginado (1000 por pagina). As chaves deste codigo so tem `[\w.-/]`, entao o
+     * XML nao traz entidades nelas; o token de continuacao e decodificado.
+     */
+    async list(prefix) {
+      const p = assertPrefix(prefix);
+      const out = [];
+      let token = null;
+      for (let pagina = 0; pagina < 10_000; pagina += 1) {
+        const q = [["list-type", "2"], ["prefix", p], ...(token ? [["continuation-token", token]] : [])];
+        const query = q.map(([k, v]) => `${uriEncode(k)}=${uriEncode(v)}`).join("&");
+        const res = await enviar("GET", null, { query });
+        const txt = await res.text().catch(() => "");
+        if (!res.ok) throw await falha(res, "LIST", p, txt);
+        for (const m of txt.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+          const key = /<Key>([^<]*)<\/Key>/.exec(m[1])?.[1];
+          const size = Number(/<Size>(\d+)<\/Size>/.exec(m[1])?.[1] || 0);
+          if (key) out.push({ key: desescapar(key), size });
+        }
+        const truncado = /<IsTruncated>true<\/IsTruncated>/.test(txt);
+        token = truncado ? desescapar(/<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(txt)?.[1] || "") : null;
+        if (!token) break;
+      }
+      return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     },
 
     // Revisao do M5a (menor 9): HEAD nao tem corpo, entao 404 de NoSuchKey e de NoSuchBucket sao
