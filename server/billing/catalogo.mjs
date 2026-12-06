@@ -24,6 +24,22 @@ export const LIMITES = ["clinics", "professionals", "members", "whatsapp_numbers
 
 export const INTERVALOS = ["month", "year"];
 
+/** features_json valido: lista de chaves conhecidas. Lanca em JSON quebrado (fail-closed em quem chama). */
+export function lerFeatures(json) {
+  const v = typeof json === "string" ? JSON.parse(json || "[]") : json;
+  if (!Array.isArray(v)) throw new Error("features_json do plano nao e uma lista");
+  return [...new Set(v.filter((k) => FEATURES.includes(k)))];
+}
+
+/** limits_json valido: so limites conhecidos com inteiro >= 0. Lanca em JSON quebrado. */
+export function lerLimites(json) {
+  const v = typeof json === "string" ? JSON.parse(json || "{}") : json;
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("limits_json do plano nao e um objeto");
+  const out = {};
+  for (const k of LIMITES) if (Number.isInteger(v[k]) && v[k] >= 0) out[k] = v[k];
+  return out;
+}
+
 /** Plano das contas sem plano no SaaS (teste gratis e contas antigas): o mais completo. */
 export function planoPadrao(env = process.env) {
   const v = String(env.PULSO_PLANO_PADRAO || "").trim();

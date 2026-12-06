@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { ensureDemoDay } from "./demo-day.mjs";
 import express from "express";
 import { isSaasMode, metaConta } from "./contas.mjs";
+import { conferirDireitos } from "./billing/entitlements.mjs";
 import { SUPORTE_COOKIE, clearSuporteCookie, encerrarImpersonacao } from "./platform/impersonacao.mjs";
 import {
   getDummyPasswordHash,
@@ -392,12 +393,24 @@ async function roleGuard(db, req, res, next) {
       await audit(db, req, "access.denied_support", { status: neg.status });
       return res.status(neg.status).json(neg.body);
     }
-    return next();
+    return direitosGuard(db, req, res, next);
   }
   if (!isAllowedByAccess(req)) {
     await audit(db, req, "access.denied_role", { meta: { accesses: [...(req.clinicAccesses || [])] }, status: 403 });
     return res.status(403).json({ error: "Seu acesso nesta clínica não inclui esta área.", code: "ROLE_FORBIDDEN" });
   }
+  return direitosGuard(db, req, res, next);
+}
+
+/**
+ * Direitos da conta (M7-T2, `enforceWriteAccess` no painel): recurso fora do plano da 403
+ * FEATURE_NOT_IN_PLAN, escrita em somente leitura da 423 ACCOUNT_READ_ONLY e erro ao ler os
+ * direitos nega (503). Vale para toda rota autenticada da clinica (as de plataforma, auth e
+ * cobranca ficam fora: outros routers ou liberadas no modulo).
+ */
+async function direitosGuard(db, req, res, next) {
+  const neg = await conferirDireitos(db, req);
+  if (neg) return res.status(neg.status).json(neg.body);
   return next();
 }
 
@@ -681,6 +694,10 @@ export function createRequireApiKey(db, requiredScope = "read") {
         code: "INSUFFICIENT_SCOPE",
       });
     }
+    // Direitos da conta da clinica da chave (M7-T2): recurso `api` e somente leitura.
+    const clinica = await db.one("SELECT account_id FROM clinics WHERE id = ?", [apiKey.clinicId]);
+    const neg = await conferirDireitos(db, { clinic: clinica || {}, method: req.method, originalUrl: req.originalUrl });
+    if (neg) return res.status(neg.status).json(neg.body);
     req.apiKey = apiKey;
     return next();
   };

@@ -2,7 +2,9 @@
 // assinatura ativa (ou em uso por alguma conta) nao se apaga: so se desativa.
 import { forUpdate } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
-import { FEATURES, INTERVALOS, LIMITES } from "./catalogo.mjs";
+import { FEATURES, INTERVALOS, LIMITES, lerFeatures, lerLimites } from "./catalogo.mjs";
+
+export { lerFeatures, lerLimites };
 
 const CODIGO = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const MAX_PRECO = 10_000_000;
@@ -30,22 +32,6 @@ export function formatPlano(r) {
     ...(r.accounts !== undefined ? { accounts: Number(r.accounts) } : {}),
     ...(r.active_subscriptions !== undefined ? { activeSubscriptions: Number(r.active_subscriptions) } : {}),
   };
-}
-
-/** features_json valido: lista de chaves conhecidas. Lanca em JSON quebrado (fail-closed em quem chama). */
-export function lerFeatures(json) {
-  const v = typeof json === "string" ? JSON.parse(json || "[]") : json;
-  if (!Array.isArray(v)) throw new Error("features_json do plano nao e uma lista");
-  return [...new Set(v.filter((k) => FEATURES.includes(k)))];
-}
-
-/** limits_json valido: so limites conhecidos com inteiro >= 0. Lanca em JSON quebrado. */
-export function lerLimites(json) {
-  const v = typeof json === "string" ? JSON.parse(json || "{}") : json;
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("limits_json do plano nao e um objeto");
-  const out = {};
-  for (const k of LIMITES) if (Number.isInteger(v[k]) && v[k] >= 0) out[k] = v[k];
-  return out;
 }
 
 /**
