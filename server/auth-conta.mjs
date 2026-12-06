@@ -258,19 +258,24 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       forgotIpLimiter.release(`forgot:${ip}`, ipGate.token);
       return res.status(400).json({ error: "Informe um e-mail válido.", code: "INVALID_EMAIL" });
     }
-    // Por e-mail: o limite estourado responde igual ao sucesso (nao revela se a conta existe).
-    const emailGate = forgotEmailLimiter.take(`forgot:${email}`);
-    if (emailGate.allowed) {
-      const user = await db.one("SELECT id, name, email FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [email]);
-      if (user) {
-        const raw = await emitirToken(db, user.id, "reset_password");
-        const origem = await origemPublica(db);
-        await enviar(user.email, "redefinir-senha", { nome: user.name, link: `${origem}/redefinir-senha#t=${raw}`, origem });
-        await audit(db, req, "auth.password_reset_requested", { userId: user.id, status: 200 });
-      }
-    }
-    return res.json(RESPOSTA_FORGOT);
+    // A resposta sai antes de qualquer trabalho (exista ou nao a conta, o tempo e o mesmo).
+    res.json(RESPOSTA_FORGOT);
+    // Por e-mail + IP: ninguem esgota o limite de outra pessoa; estourado, nao faz nada.
+    const emailGate = forgotEmailLimiter.take(`forgot:${email}:${ip}`);
+    if (!emailGate.allowed) return;
+    setImmediate(() => {
+      mandarRedefinicao(req, email).catch((e) => log.error?.(`[auth] forgot falhou: ${e?.message || e}`));
+    });
   });
+
+  async function mandarRedefinicao(req, email) {
+    const user = await db.one("SELECT id, name, email FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [email]);
+    if (!user) return;
+    const raw = await emitirToken(db, user.id, "reset_password");
+    const origem = await origemPublica(db);
+    await enviar(user.email, "redefinir-senha", { nome: user.name, link: `${origem}/redefinir-senha#t=${raw}`, origem });
+    await audit(db, req, "auth.password_reset_requested", { userId: user.id, status: 200 });
+  }
 
   router.post("/reset", async (req, res) => {
     const ip = getClientIp(req);

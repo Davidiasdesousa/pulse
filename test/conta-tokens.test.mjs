@@ -63,6 +63,18 @@ async function esperarEmail(email, template) {
   }
 }
 
+/** POST /forgot e espera o e-mail novo chegar (o trabalho roda depois da resposta). */
+async function forgot(email) {
+  const antes = (await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n;
+  const r = await post("/api/auth/forgot", { email });
+  for (let i = 0; i < 100; i += 1) {
+    const n = (await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n;
+    if (Number(n) > Number(antes)) break;
+    await new Promise((res) => setTimeout(res, 20));
+  }
+  return r;
+}
+
 /** Ultimo link mandado para o e-mail (template) -> token cru do fragmento #t=. */
 async function tokenDoEmail(email, template) {
   await esperarEmail(email, template);
@@ -118,8 +130,9 @@ test("verificacao: token expirado da 400 e o reenvio invalida o link anterior", 
 
 test("forgot responde igual exista ou nao o e-mail, e so manda e-mail para quem existe", async () => {
   await cadastrar("existe@exemplo.com");
-  const a = await post("/api/auth/forgot", { email: "existe@exemplo.com" });
+  const a = await forgot("existe@exemplo.com");
   const b = await post("/api/auth/forgot", { email: "fantasma@exemplo.com" });
+  await new Promise((r) => setTimeout(r, 100));
   assert.equal(a.status, 200);
   assert.equal(b.status, 200);
   assert.deepEqual(await a.json(), await b.json());
@@ -137,7 +150,7 @@ test("reset: token valido troca a senha, derruba as outras sessoes e loga; reuti
   assert.equal(await me(sessaoA), true);
   assert.equal(await me(sessaoB), true);
 
-  await post("/api/auth/forgot", { email });
+  await forgot(email);
   const token = await tokenDoEmail(email, "redefinir-senha");
   const row = await db.one("SELECT * FROM auth_tokens WHERE user_id = ? AND kind = 'reset_password' AND used_at IS NULL", [user.id]);
   assert.equal(new Date(row.expires_at) - new Date(row.created_at), 3600 * 1000, "validade de 1 h");
@@ -157,7 +170,7 @@ test("reset: token valido troca a senha, derruba as outras sessoes e loga; reuti
   assert.equal(reuso.status, 400);
   assert.equal((await reuso.json()).code, "TOKEN_USED");
 
-  await post("/api/auth/forgot", { email });
+  await forgot(email);
   const token2 = await tokenDoEmail(email, "redefinir-senha");
   await db.run("UPDATE auth_tokens SET expires_at = ? WHERE token_hash IS NOT NULL AND user_id = ? AND used_at IS NULL", [new Date(Date.now() - 1).toISOString(), user.id]);
   const exp = await post("/api/auth/reset", { token: token2, password: "outra-senha-123456" });
@@ -169,7 +182,7 @@ test("reset: token valido troca a senha, derruba as outras sessoes e loga; reuti
 test("reset simultaneo com o mesmo token: so um passa", async () => {
   const email = "corrida-reset@exemplo.com";
   await cadastrar(email);
-  await post("/api/auth/forgot", { email });
+  await forgot(email);
   const token = await tokenDoEmail(email, "redefinir-senha");
   const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => post("/api/auth/reset", { token, password: `senha-paralela-${i}-xyz` })));
   const status = rs.map((r) => r.status);
@@ -271,4 +284,23 @@ test("reset com token invalido, usado ou expirado responde 400 sem rodar o scryp
   } finally {
     crypto.scrypt = original;
   }
+});
+
+test("forgot: o limite e por e-mail + IP (outro IP ainda consegue pedir)", async () => {
+  const email = "limite-forgot@exemplo.com";
+  await cadastrar(email);
+  const deIp = (ip) =>
+    fetch(`${base}/api/auth/forgot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+      body: JSON.stringify({ email }),
+    });
+  for (let i = 0; i < 7; i += 1) assert.equal((await deIp("203.0.113.8")).status, 200);
+  await new Promise((r) => setTimeout(r, 300));
+  const n = async () => Number((await db.one("SELECT COUNT(*) AS n FROM email_outbox WHERE to_email = ? AND template = 'redefinir-senha'", [email])).n);
+  assert.equal(await n(), 5, "5 por hora do mesmo IP");
+  // Outro IP (o servidor confia no loopback como proxy: X-Forwarded-For vira o IP do cliente).
+  assert.equal((await deIp("203.0.113.9")).status, 200);
+  for (let i = 0; i < 50 && (await n()) < 6; i += 1) await new Promise((res) => setTimeout(res, 20));
+  assert.equal(await n(), 6, "o limite de um IP nao bloqueia o dono da conta em outro");
 });
