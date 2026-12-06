@@ -121,7 +121,7 @@ function formatDominio(row, clinic, env) {
 
 /**
  * @param {import("./data/types.mjs").Db} db
- * @param {{resolverTxt?: (nome: string) => Promise<string[][]>, aoMudar?: (motivo: string) => void, env?: Record<string, string|undefined>, agora?: () => Date}} [opts]
+ * @param {{resolverTxt?: (nome: string) => Promise<string[][]>, aoMudar?: (motivo: string) => (void | Promise<void>), env?: Record<string, string|undefined>, agora?: () => Date}} [opts]
  *   resolverTxt: os testes injetam um resolvedor falso. aoMudar: dispara o `domains.sync` (M8-T3).
  */
 export function createDomainsRouter(
@@ -187,7 +187,7 @@ export function createDomainsRouter(
     }
     await audit(db, req, "domain.add", { meta: { domain } });
     // O worker grava o router do desafio HTTP (so o caminho /.well-known/pulso/) para o pendente.
-    aoMudar("add");
+    await aoMudar("add");
     const row = await db.one("SELECT * FROM clinic_domains WHERE domain = ? AND clinic_id = ?", [domain, req.clinic.id]);
     return res.status(201).json({ domain: formatDominio(row, req.clinic, env) });
   });
@@ -202,7 +202,7 @@ export function createDomainsRouter(
     });
     if (!apagado) return erro(res, 404, "Domínio não encontrado.", "DOMAIN_NOT_FOUND");
     await audit(db, req, "domain.remove", { meta: { domain: row.domain, status: row.status } });
-    if (row.status === "active") aoMudar("remove");
+    if (row.status === "active") await aoMudar("remove");
     return res.json({ ok: true });
   });
 
@@ -248,7 +248,7 @@ export function createDomainsRouter(
     if (out.gone) return erro(res, 404, "Domínio não encontrado.", "DOMAIN_NOT_FOUND");
     if (out.ativou) {
       await audit(db, req, "domain.verify", { meta: { domain: row.domain } });
-      aoMudar("verify");
+      await aoMudar("verify");
     }
     return res.json({ verified: out.row.status === "active", reason: out.row.status === "active" ? null : out.row.last_error, domain: formatDominio(out.row, req.clinic, env) });
   });
