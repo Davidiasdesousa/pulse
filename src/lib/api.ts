@@ -2160,7 +2160,8 @@ export const api = {
         method: "DELETE",
       }),
 
-    primeiroAcesso: () => request<PrimeiroAcesso>("/api/admin/primeiro-acesso"),
+    primeiroAcesso: (opts?: { reabrir?: boolean }) =>
+      request<PrimeiroAcesso>("/api/admin/primeiro-acesso", opts?.reabrir ? { query: { reabrir: "1" } } : undefined),
     primeiroAcessoEuAtendo: (body: { funcao: string; registro: string }) =>
       request<{ ok: boolean; professionalId: string }>("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", body }),
     primeiroAcessoConcluir: () => request<{ ok: boolean }>("/api/admin/primeiro-acesso/concluir", { method: "POST", body: {} }),
@@ -2303,4 +2304,8 @@ export type PrimeiroAcesso = {
   usuario?: { nome: string };
   clinica?: { id: string; nome: string; especialidade: string; whatsapp: string; cidade: string; uf: string; endereco: string; slug: string } | null;
   feito?: { profissionais: number; servicos: number; pix: boolean; euAtendo: boolean };
+  /** Ainda não concluído (o menu oferece "Continuar configuração"). */
+  pendente?: boolean;
+  /** Cadastro de profissional da própria pessoa, para o passo "Quem atende" voltar preenchido. */
+  meuProfissional?: { id: string; funcao: string; registro: string } | null;
 };

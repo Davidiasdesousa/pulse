@@ -4,12 +4,22 @@ import { api, ApiError, type PrimeiroAcesso as Status } from "../lib/api";
 import { adminPathFor, navigate, type AdminSection } from "../lib/router";
 import { ClinicIcon, type ClinicTone } from "./ClinicStat";
 import type { ClinicIconName } from "../lib/clinic-icons";
+import { centavosDe, mascaraCnpj, mascaraCpf, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
 import "../styles/primeiro-acesso.css";
 
 type Dia = { enabled: boolean; start: string; end: string; lunchStart: string; lunchEnd: string };
 type Horas = Record<number, Dia>;
 type Servico = { nome: string; minutos: string; preco: string };
-type Pessoa = { nome: string; funcao: string };
+/** Profissional do passo "Quem atende". Com `id`, já está salvo (e `salvo` guarda o que foi gravado). */
+type Pessoa = { nome: string; funcao: string; id?: string; salvo?: { nome: string; funcao: string } };
+
+/** Chave Pix com a máscara do tipo escolhido (o servidor guarda só os dígitos de CPF/CNPJ/celular). */
+function mascaraPix(tipo: string, v: string): string {
+  if (tipo === "cpf") return mascaraCpf(v);
+  if (tipo === "cnpj") return mascaraCnpj(v);
+  if (tipo === "telefone") return mascaraTelefone(v);
+  return v;
+}
 
 const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const DIAS_LONGOS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
@@ -64,7 +74,7 @@ export function rotuloDoHorario(h: Horas): string {
     .join(" · ");
 }
 
-const centavos = (v: string) => Math.round(Number(String(v).replace(/\./g, "").replace(",", ".")) * 100) || 0;
+const centavos = centavosDe;
 const erroDe = (e: unknown) => (e instanceof ApiError ? e.message : "Não deu para salvar. Tente de novo.");
 
 /**
@@ -85,18 +95,24 @@ export const PrimeiroAcesso: React.FC<{
   const [clinica, setClinica] = useState({
     nome: c0?.nome || "",
     especialidade: c0?.especialidade || "",
-    whatsapp: c0?.whatsapp || "",
+    whatsapp: mascaraTelefone(c0?.whatsapp || ""),
     cidade: c0?.cidade || "",
     uf: c0?.uf || "",
     endereco: c0?.endereco || "",
   });
   const [criada, setCriada] = useState(!criar);
   const [horas, setHoras] = useState<Horas>(HORAS_PADRAO);
+  const meu = criar ? null : status.meuProfissional || null;
   const [euAtendo, setEuAtendo] = useState(true);
-  const [minhaFuncao, setMinhaFuncao] = useState("Médico(a)");
-  const [registro, setRegistro] = useState("");
+  const [minhaFuncao, setMinhaFuncao] = useState(meu?.funcao || "Médico(a)");
+  const [registro, setRegistro] = useState(meu?.registro || "");
   const [outros, setOutros] = useState<Pessoa[]>([]);
-  const [servicos, setServicos] = useState<Servico[]>([{ nome: "Consulta", minutos: "30", preco: "" }]);
+  const [removidos, setRemovidos] = useState<string[]>([]);
+  const [equipeSalva, setEquipeSalva] = useState(false);
+  // Serviço de exemplo só quando a clínica ainda não tem nenhum (reabrir não duplica a "Consulta").
+  const [servicos, setServicos] = useState<Servico[]>(
+    !criar && status.feito?.servicos ? [] : [{ nome: "Consulta", minutos: "30", preco: "" }],
+  );
   const [servicosCriados, setServicosCriados] = useState<string[]>([]);
   const [pix, setPix] = useState({ tipo: "cnpj", chave: "", nome: "", cidade: "" });
   const [sinal, setSinal] = useState(false);
@@ -113,9 +129,25 @@ export const PrimeiroAcesso: React.FC<{
       .then((r) => {
         const c = (r as { clinic?: Record<string, unknown> }).clinic || {};
         if (c.openingHours && typeof c.openingHours === "object") setHoras(c.openingHours as Horas);
+        // Quem já foi salvo volta na lista (com id): continuar de novo não cria outra vez.
+        const profs = ((r as { professionals?: Array<Record<string, unknown>> }).professionals || []).filter(
+          (p) => p.active !== false && String(p.id) !== meu?.id,
+        );
+        setOutros((atual) =>
+          atual.some((o) => o.id)
+            ? atual
+            : [
+                ...profs.map((p) => {
+                  const pessoa = { nome: String(p.name || ""), funcao: String(p.role || "Outro") };
+                  return { ...pessoa, id: String(p.id), salvo: pessoa };
+                }),
+                ...atual.filter((o) => !o.id),
+              ],
+        );
+        const tipoPix = String(c.pixKeyType || "cnpj");
         setPix((p) => ({
-          tipo: String(c.pixKeyType || p.tipo),
-          chave: String(c.pixKey || ""),
+          tipo: tipoPix,
+          chave: mascaraPix(tipoPix, String(c.pixKey || "")),
           nome: String(c.pixMerchantName || clinica.nome || "").slice(0, 25),
           cidade: String(c.pixMerchantCity || clinica.cidade || "").slice(0, 15),
         }));
@@ -137,7 +169,9 @@ export const PrimeiroAcesso: React.FC<{
   }, [passo, onFechar]);
 
   // No modo "criar" o que já existe é da clínica de exemplo: não conta.
-  const jaTinha = criar ? { profissionais: 0, servicos: 0, pix: false } : { profissionais: 0, servicos: 0, pix: false, ...status.feito };
+  const jaTinha = criar
+    ? { profissionais: 0, servicos: 0, pix: false, euAtendo: false }
+    : { profissionais: 0, servicos: 0, pix: false, euAtendo: false, ...status.feito };
   const primeiroNome = (status.usuario?.nome || "").trim().split(/\s+/)[0] || "";
   const rotulo = useMemo(() => rotuloDoHorario(horas), [horas]);
 
@@ -188,9 +222,27 @@ export const PrimeiroAcesso: React.FC<{
         return false;
       }
       if (euAtendo) await api.growth.primeiroAcessoEuAtendo({ funcao: minhaFuncao, registro: registro.trim() });
-      for (const o of extras) await api.growth.createProfessional({ name: o.nome.trim(), role: o.funcao });
-      setOutros([]);
-      setResumo((r) => ({ ...r, profissionais: r.profissionais + extras.length + (euAtendo ? 1 : 0) }));
+      // Quem saiu da lista (já salvo antes): sai da agenda. Com consulta marcada o servidor só desativa.
+      for (const id of removidos) await api.growth.deleteProfessional(id);
+      setRemovidos([]);
+      // Cada linha vira um cadastro uma vez só: nova cria, salva e alterada atualiza, salva e igual fica.
+      const gravados: Pessoa[] = [];
+      for (const o of extras) {
+        const dados = { nome: o.nome.trim(), funcao: o.funcao };
+        if (!o.id) {
+          const r = (await api.growth.createProfessional({ name: dados.nome, role: dados.funcao })) as { professional?: { id?: string } };
+          gravados.push({ ...dados, id: r.professional?.id, salvo: dados });
+        } else {
+          if (o.salvo?.nome !== dados.nome || o.salvo?.funcao !== dados.funcao) {
+            await api.growth.updateProfessional(o.id, { name: dados.nome, role: dados.funcao });
+          }
+          gravados.push({ ...dados, id: o.id, salvo: dados });
+        }
+      }
+      // A lista continua na tela: ao voltar a este passo a pessoa vê quem já está cadastrado.
+      setOutros(gravados);
+      setResumo((r) => ({ ...r, profissionais: gravados.length + (euAtendo || jaTinha.euAtendo ? 1 : 0) }));
+      setEquipeSalva(true);
       return true;
     }
 
@@ -360,7 +412,7 @@ export const PrimeiroAcesso: React.FC<{
               </label>
               <label className="pa-campo is-cheio">
                 <span>WhatsApp da clínica</span>
-                <input className="input" inputMode="tel" value={clinica.whatsapp} maxLength={40} onChange={(e) => setClinica({ ...clinica, whatsapp: e.target.value })} placeholder="(11) 90000-0000" />
+                <input className="input" inputMode="tel" value={clinica.whatsapp} maxLength={16} onChange={(e) => setClinica({ ...clinica, whatsapp: mascaraTelefone(e.target.value) })} placeholder="(11) 99999-9999" />
               </label>
               <label className="pa-campo">
                 <span>Cidade</span>
@@ -420,7 +472,7 @@ export const PrimeiroAcesso: React.FC<{
                   <label className="pa-campo">
                     <span>Sua função</span>
                     <select className="select" value={minhaFuncao} onChange={(e) => setMinhaFuncao(e.target.value)}>
-                      {FUNCOES.map((f) => (
+                      {(FUNCOES.includes(minhaFuncao) ? FUNCOES : [minhaFuncao, ...FUNCOES]).map((f) => (
                         <option key={f}>{f}</option>
                       ))}
                     </select>
@@ -432,15 +484,26 @@ export const PrimeiroAcesso: React.FC<{
                 </div>
               )}
               <div className="pa-linhas">
+                {outros.some((o) => o.id) && <p className="pa-nota">Já cadastrados na agenda. Pode corrigir o nome e a função aqui.</p>}
                 {outros.map((o, i) => (
-                  <div key={i} className="pa-linha">
-                    <input className="input" value={o.nome} autoFocus={i === outros.length - 1} maxLength={120} placeholder="Nome do profissional" aria-label="Nome do profissional" onChange={(e) => setOutros(outros.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} />
+                  <div key={o.id || `novo-${i}`} className="pa-linha">
+                    <input className="input" value={o.nome} autoFocus={!o.id && i === outros.length - 1} maxLength={120} placeholder="Nome do profissional" aria-label="Nome do profissional" onChange={(e) => setOutros(outros.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} />
                     <select className="select" value={o.funcao} aria-label="Função" onChange={(e) => setOutros(outros.map((x, j) => (j === i ? { ...x, funcao: e.target.value } : x)))}>
-                      {FUNCOES.map((f) => (
+                      {/* Função cadastrada fora desta lista (ex.: pela tela de equipe) aparece como está. */}
+                      {(FUNCOES.includes(o.funcao) ? FUNCOES : [o.funcao, ...FUNCOES]).map((f) => (
                         <option key={f}>{f}</option>
                       ))}
                     </select>
-                    <button type="button" className="pa-tirar" aria-label="Tirar" onClick={() => setOutros(outros.filter((_, j) => j !== i))}>
+                    <button
+                      type="button"
+                      className="pa-tirar"
+                      aria-label={o.id ? `Tirar ${o.salvo?.nome || o.nome} da agenda` : "Tirar"}
+                      title={o.id ? "Sai da agenda ao continuar" : undefined}
+                      onClick={() => {
+                        if (o.id) setRemovidos((r) => [...r, o.id as string]);
+                        setOutros(outros.filter((_, j) => j !== i));
+                      }}
+                    >
                       <Trash2 size={15} />
                     </button>
                   </div>
@@ -454,7 +517,12 @@ export const PrimeiroAcesso: React.FC<{
 
           {atual.id === "servicos" && (
             <div className="pa-linhas">
-              {servicosCriados.length > 0 && <p className="pa-nota">{servicosCriados.length} serviço(s) já salvo(s).</p>}
+              {jaTinha.servicos + servicosCriados.length > 0 && (
+                <p className="pa-nota">
+                  A clínica já tem {jaTinha.servicos + servicosCriados.length} serviço(s). Para mudar preço ou duração, use o menu Serviços; aqui dá para
+                  acrescentar outros.
+                </p>
+              )}
               {servicos.map((s, i) => (
                 <div key={i} className="pa-linha is-servico">
                   <input className="input" value={s.nome} maxLength={120} placeholder="Nome do serviço" aria-label="Nome do serviço" onChange={(e) => setServicos(servicos.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} />
@@ -464,7 +532,7 @@ export const PrimeiroAcesso: React.FC<{
                   </label>
                   <label className="pa-mini is-preco">
                     <span>R$</span>
-                    <input className="input" inputMode="decimal" value={s.preco} placeholder="0,00" aria-label="Preço" onChange={(e) => setServicos(servicos.map((x, j) => (j === i ? { ...x, preco: e.target.value.replace(/[^\d,.]/g, "") } : x)))} />
+                    <input className="input" inputMode="decimal" value={s.preco} placeholder="0,00" aria-label="Preço" onChange={(e) => setServicos(servicos.map((x, j) => (j === i ? { ...x, preco: mascaraDinheiro(e.target.value) } : x)))} />
                   </label>
                   <button type="button" className="pa-tirar" aria-label="Tirar" onClick={() => setServicos(servicos.filter((_, j) => j !== i))}>
                     <Trash2 size={15} />
@@ -482,7 +550,7 @@ export const PrimeiroAcesso: React.FC<{
               <div className="pa-form">
                 <label className="pa-campo">
                   <span>Tipo de chave Pix</span>
-                  <select className="select" value={pix.tipo} onChange={(e) => setPix({ ...pix, tipo: e.target.value })}>
+                  <select className="select" value={pix.tipo} onChange={(e) => setPix({ ...pix, tipo: e.target.value, chave: mascaraPix(e.target.value, pix.chave) })}>
                     {TIPOS_PIX.map(([v, l]) => (
                       <option key={v} value={v}>
                         {l}
@@ -492,7 +560,14 @@ export const PrimeiroAcesso: React.FC<{
                 </label>
                 <label className="pa-campo">
                   <span>Chave</span>
-                  <input className="input" value={pix.chave} maxLength={140} onChange={(e) => setPix({ ...pix, chave: e.target.value })} placeholder="Opcional" />
+                  <input
+                    className="input"
+                    value={pix.chave}
+                    maxLength={140}
+                    inputMode={pix.tipo === "cpf" || pix.tipo === "cnpj" ? "numeric" : pix.tipo === "telefone" ? "tel" : undefined}
+                    onChange={(e) => setPix({ ...pix, chave: mascaraPix(pix.tipo, e.target.value) })}
+                    placeholder={pix.tipo === "cpf" ? "000.000.000-00" : pix.tipo === "cnpj" ? "00.000.000/0000-00" : pix.tipo === "telefone" ? "(11) 99999-9999" : "Opcional"}
+                  />
                 </label>
                 {pix.chave.trim() && (
                   <>
@@ -531,7 +606,7 @@ export const PrimeiroAcesso: React.FC<{
                   <span>Valor do sinal</span>
                   <span className="pa-mini is-preco">
                     <span>R$</span>
-                    <input className="input" inputMode="decimal" value={valorSinal} onChange={(e) => setValorSinal(e.target.value.replace(/[^\d,.]/g, ""))} />
+                    <input className="input" inputMode="decimal" value={valorSinal} onChange={(e) => setValorSinal(mascaraDinheiro(e.target.value))} />
                   </span>
                 </label>
               )}
@@ -544,7 +619,7 @@ export const PrimeiroAcesso: React.FC<{
                 <div className="pa-num t-menta">
                   <ClinicIcon name="stethoscope" tone="menta" size={44} />
                   <small>Profissionais</small>
-                  <strong>{jaTinha.profissionais + resumo.profissionais}</strong>
+                  <strong>{equipeSalva ? resumo.profissionais : jaTinha.profissionais}</strong>
                 </div>
                 <div className="pa-num t-ambar">
                   <ClinicIcon name="listChecks" tone="ambar" size={44} />

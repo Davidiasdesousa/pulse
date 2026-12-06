@@ -128,6 +128,7 @@ export const App: React.FC = () => {
   const [adminError, setAdminError] = useState<string>("");
   const [adminRefreshing, setAdminRefreshing] = useState<boolean>(false);
   const [primeiroAcesso, setPrimeiroAcesso] = useState<PrimeiroAcessoStatus | null>(null);
+  const [configPendente, setConfigPendente] = useState(false);
 
   useEffect(() => {
     applyThemeToDom(theme);
@@ -192,12 +193,26 @@ export const App: React.FC = () => {
   }, []);
 
   const verPrimeiroAcesso = useCallback(async () => {
+    const st = await api.growth.primeiroAcesso().catch(() => null);
+    // O atalho "Configuração inicial" do menu aparece mesmo depois de "Fazer depois".
+    setConfigPendente(Boolean(st?.pendente));
+    let adiado = false;
     try {
-      if (window.sessionStorage.getItem(PRIMEIRO_ACESSO_DEPOIS)) return;
+      adiado = Boolean(window.sessionStorage.getItem(PRIMEIRO_ACESSO_DEPOIS));
     } catch {
       // ignore
     }
-    const st = await api.growth.primeiroAcesso().catch(() => null);
+    if (st?.mostrar && !adiado) setPrimeiroAcesso(st);
+  }, []);
+
+  /** Menu: abre o assistente de novo, concluído ou não. */
+  const abrirConfiguracao = useCallback(async () => {
+    try {
+      window.sessionStorage.removeItem(PRIMEIRO_ACESSO_DEPOIS);
+    } catch {
+      // ignore
+    }
+    const st = await api.growth.primeiroAcesso({ reabrir: true }).catch(() => null);
     if (st?.mostrar) setPrimeiroAcesso(st);
   }, []);
 
@@ -249,9 +264,10 @@ export const App: React.FC = () => {
 
   const handleSelectClinic = useCallback(
     (clinicId: string) => {
-      void loadAdminState(clinicId);
+      // O atalho "Configuração inicial" é da clínica: confere de novo na troca.
+      void loadAdminState(clinicId).then(() => verPrimeiroAcesso());
     },
-    [loadAdminState],
+    [loadAdminState, verPrimeiroAcesso],
   );
 
   const handleLogout = useCallback(async () => {
@@ -272,6 +288,7 @@ export const App: React.FC = () => {
 
   const fecharPrimeiroAcesso = (concluiu: boolean) => {
     setPrimeiroAcesso(null);
+    if (concluiu) setConfigPendente(false);
     if (!concluiu) {
       try {
         window.sessionStorage.setItem(PRIMEIRO_ACESSO_DEPOIS, "1");
@@ -390,6 +407,8 @@ export const App: React.FC = () => {
       space={space}
       accesses={accesses}
       onSpaceChange={changeSpace}
+      onAbrirConfiguracao={accesses.includes("gestao") ? () => void abrirConfiguracao() : undefined}
+      configuracaoPendente={configPendente}
       theme={theme}
       badges={badges}
       onSelectClinic={handleSelectClinic}

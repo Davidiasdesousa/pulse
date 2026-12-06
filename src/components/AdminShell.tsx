@@ -30,6 +30,7 @@ import {
   FileSignature,
   Sparkles,
   IdCard,
+  Wand2,
 } from "lucide-react";
 import { api, type AuthUser, type ClinicBrief } from "../lib/api";
 import { SPACES, type Access } from "../lib/spaces";
@@ -55,6 +56,10 @@ interface AdminShellProps {
   space: Access;
   accesses: Access[];
   onSpaceChange: (space: Access) => void;
+  /** Assistente de configuração inicial: abre de novo (gestão). Sem a função, o atalho não aparece. */
+  onAbrirConfiguracao?: () => void;
+  /** Configuração inicial ainda não concluída: mostra o cartão "Continuar configuração". */
+  configuracaoPendente?: boolean;
   children: React.ReactNode;
 }
 
@@ -236,6 +241,8 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   space,
   accesses,
   onSpaceChange,
+  onAbrirConfiguracao,
+  configuracaoPendente = false,
   children,
 }) => {
   const spaceDef = SPACES[space] || SPACES.gestao;
@@ -569,6 +576,24 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             </div>
           )}
 
+          {!mini && onAbrirConfiguracao && configuracaoPendente && (
+            <button
+              type="button"
+              className="px-config-pendente"
+              onClick={() => {
+                setMobileOpen(false);
+                onAbrirConfiguracao();
+              }}
+            >
+              <Sparkles size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span>
+                <strong>Configuração inicial</strong>
+                <small>Horário, quem atende, serviços e Pix</small>
+              </span>
+              <em>Continuar</em>
+            </button>
+          )}
+
           <nav className="fx-nav" aria-label="Módulos do painel">
             {groups.map((grp) => (
               <div key={grp} className="fx-nav-group">
@@ -602,6 +627,20 @@ export const AdminShell: React.FC<AdminShellProps> = ({
           </nav>
 
           <div className="px-foot">
+            {onAbrirConfiguracao && (
+              <button
+                type="button"
+                className="px-icon-btn"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onAbrirConfiguracao();
+                }}
+                title="Assistente de configuração inicial"
+                aria-label="Abrir o assistente de configuração inicial"
+              >
+                <Wand2 size={16} strokeWidth={1.9} />
+              </button>
+            )}
             {tvOk && (
             <a
               href={`/tv/${clinicSlug}`}
