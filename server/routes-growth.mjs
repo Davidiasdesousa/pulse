@@ -2260,12 +2260,14 @@ export function createGrowthAdminRouter(db) {
       if (cloneSampleData && firstProfId && firstSrv && firstSrvId) {
         const todayStr = getSaoPauloTodayDateStr();
         const tomorrowStr = addDaysToDateStr(todayStr, 1);
-        const oldVisitDate = `${addDaysToDateStr(todayStr, -195)}T10:00:00-03:00`;
+        // Instantes em UTC com Z (D4), como o app grava; so a agenda (starts_at/ends_at) fica local.
+        const utc = (local) => new Date(local).toISOString();
+        const oldVisitDate = utc(`${addDaysToDateStr(todayStr, -195)}T10:00:00-03:00`);
 
         const demoPatients = [
           { id: makeId("pat"), name: "Carolina Mendes (Demo)", phone: "5511991112201", stage: "confirmado", lastVisit: null },
           { id: makeId("pat"), name: "Eduardo Nogueira (Demo)", phone: "5511991112202", stage: "agendado", lastVisit: null },
-          { id: makeId("pat"), name: "Fernanda Braga (Demo)", phone: "5511991112203", stage: "avaliado", lastVisit: `${addDaysToDateStr(todayStr, -5)}T14:00:00-03:00` },
+          { id: makeId("pat"), name: "Fernanda Braga (Demo)", phone: "5511991112203", stage: "avaliado", lastVisit: utc(`${addDaysToDateStr(todayStr, -5)}T14:00:00-03:00`) },
           { id: makeId("pat"), name: "Roberto Lemos (Demo)", phone: "5511991112204", stage: "retorno_vip", lastVisit: oldVisitDate },
         ];
 
@@ -2343,7 +2345,7 @@ export function createGrowthAdminRouter(db) {
           nowIso,
           nowIso]);
 
-        const sent5dAgo = `${addDaysToDateStr(todayStr, -5)}T15:00:00-03:00`;
+        const sent5dAgo = utc(`${addDaysToDateStr(todayStr, -5)}T15:00:00-03:00`);
         await tx.run(`
           INSERT INTO proposals (
             id, clinic_id, patient_id, professional_id, token, title, summary, items_json,

@@ -35,6 +35,15 @@ function makeDateOffset(daysOffset, hh = 9, mm = 0, baseDate = new Date()) {
   return `${yy}-${mo}-${da}T${H}:${M}:00-03:00`;
 }
 
+/**
+ * Instante (created_at, paid_at, confirmed_at...) em UTC com Z, como o app grava (D4): as
+ * consultas por faixa comparam texto (ex.: mes de SP em UTC, `monthRangeSp`). So a agenda
+ * (starts_at/ends_at) fica no horario local com -03:00, porque e comparada pela data local.
+ */
+function makeInstant(daysOffset, hh = 9, mm = 0, baseDate = new Date()) {
+  return new Date(makeDateOffset(daysOffset, hh, mm, baseDate)).toISOString();
+}
+
 function makeDateOnly(daysOffset, baseDate = new Date()) {
   return makeDateOffset(daysOffset, 12, 0, baseDate).slice(0, 10);
 }
@@ -111,7 +120,9 @@ async function inserirHistoricoFinanceiro(tx, now) {
     const mm = pad(dt.getUTCMonth() + 1);
     const ultimoDia = k === 0 ? d - 1 : 28;
     if (ultimoDia < 1) continue;
+    // Horario local de SP; vira instante UTC (Z) no INSERT, e o vencimento e a data local.
     const quando = (dia, h = 10) => `${yy}-${mm}-${pad(dia)}T${pad(h)}:${pad(Math.floor(rnd() * 60))}:00-03:00`;
+    const utc = (local) => new Date(local).toISOString();
     // Receitas: o volume sobe uns 4% ao mês, com um mês fraco no meio do ano.
     const volume = Math.round((30 + (11 - k) * 1.6) * (k === 6 ? 0.8 : 1) * (ultimoDia / 28));
     for (let i = 0; i < volume; i += 1) {
@@ -120,7 +131,7 @@ async function inserirHistoricoFinanceiro(tx, now) {
       const dia = 1 + Math.floor(rnd() * ultimoDia);
       const at = quando(dia, 8 + Math.floor(rnd() * 10));
       n += 1;
-      await tx.run(ins, [`tx_hist_${yy}${mm}_${i}`, p.id, pick(profs), "income", "consulta", `${nome} (${p.name})`, preco, pick(metodos), at.slice(0, 10), at, at]);
+      await tx.run(ins, [`tx_hist_${yy}${mm}_${i}`, p.id, pick(profs), "income", "consulta", `${nome} (${p.name})`, preco, pick(metodos), at.slice(0, 10), utc(at), utc(at)]);
     }
     if (k === 0) continue;
     // Despesas do mês.
@@ -134,7 +145,7 @@ async function inserirHistoricoFinanceiro(tx, now) {
     for (const [i, [cat, desc, valor, met, dia]] of desp.entries()) {
       const at = quando(dia, 9);
       n += 1;
-      await tx.run(ins, [`tx_hist_${yy}${mm}_d${i}`, null, null, "expense", cat, desc, valor, met, at.slice(0, 10), at, at]);
+      await tx.run(ins, [`tx_hist_${yy}${mm}_d${i}`, null, null, "expense", cat, desc, valor, met, at.slice(0, 10), utc(at), utc(at)]);
     }
   }
   return n;
@@ -627,7 +638,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Levotiroxina 50mcg em jejum",
         blood_type: "A+",
         chief_complaint: "Check-up anual e cansaço no fim da tarde",
-        last_visit_at: makeDateOffset(-140, 10, 0, now),
+        last_visit_at: makeInstant(-140, 10, 0, now),
         created_days_ago: 12,
       },
       {
@@ -647,7 +658,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Losartana 50mg 1x/dia",
         blood_type: "O+",
         chief_complaint: "Acompanhamento cardiológico e retorno para corrida",
-        last_visit_at: makeDateOffset(-6, 15, 0, now),
+        last_visit_at: makeInstant(-6, 15, 0, now),
         created_days_ago: 45,
       },
       {
@@ -667,7 +678,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Vitamina D 2000 UI",
         blood_type: "B+",
         chief_complaint: "Queda de cabelo, sono leve e resistência insulínica",
-        last_visit_at: makeDateOffset(-6, 11, 0, now),
+        last_visit_at: makeInstant(-6, 11, 0, now),
         created_days_ago: 18,
       },
       {
@@ -707,7 +718,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Magnésio dimalato",
         blood_type: "AB+",
         chief_complaint: "Reorganização nutricional e avaliação de ferritina",
-        last_visit_at: makeDateOffset(-95, 14, 0, now),
+        last_visit_at: makeInstant(-95, 14, 0, now),
         created_days_ago: 100,
       },
       {
@@ -727,7 +738,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Nenhum",
         blood_type: "A-",
         chief_complaint: "Fadiga crônica e exames alterados de colesterol",
-        last_visit_at: makeDateOffset(-8, 16, 0, now),
+        last_visit_at: makeInstant(-8, 16, 0, now),
         created_days_ago: 14,
       },
       {
@@ -747,7 +758,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Vitamina B12 sublingual",
         blood_type: "A+",
         chief_complaint: "Revisão semestral de exames e longevidade",
-        last_visit_at: makeDateOffset(-212, 10, 0, now),
+        last_visit_at: makeInstant(-212, 10, 0, now),
         created_days_ago: 220,
       },
       {
@@ -767,7 +778,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Olmesartana 20mg",
         blood_type: "O+",
         chief_complaint: "Controle semestral de pressão arterial",
-        last_visit_at: makeDateOffset(-198, 14, 30, now),
+        last_visit_at: makeInstant(-198, 14, 30, now),
         created_days_ago: 210,
       },
       {
@@ -847,7 +858,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Creatina 5g",
         blood_type: "O+",
         chief_complaint: "Bioimpedância e ajuste de plano alimentar para maratona",
-        last_visit_at: makeDateOffset(-72, 16, 0, now),
+        last_visit_at: makeInstant(-72, 16, 0, now),
         created_days_ago: 75,
       },
       {
@@ -867,7 +878,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Ômega 3",
         blood_type: "A+",
         chief_complaint: "Acompanhamento metabólico trimestral",
-        last_visit_at: makeDateOffset(-126, 9, 30, now),
+        last_visit_at: makeInstant(-126, 9, 30, now),
         created_days_ago: 130,
       },
       {
@@ -907,7 +918,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Nenhum",
         blood_type: "O+",
         chief_complaint: "Reabilitação com 2 implantes guiados",
-        last_visit_at: makeDateOffset(-10, 10, 0, now),
+        last_visit_at: makeInstant(-10, 10, 0, now),
         created_days_ago: 30,
       },
       {
@@ -927,7 +938,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Nenhum",
         blood_type: "A+",
         chief_complaint: "Planejamento de 6 lentes em porcelana",
-        last_visit_at: makeDateOffset(-5, 14, 0, now),
+        last_visit_at: makeInstant(-5, 14, 0, now),
         created_days_ago: 12,
       },
       {
@@ -947,7 +958,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "Nenhum",
         blood_type: "B+",
         chief_complaint: "Clareamento a laser para casamento",
-        last_visit_at: makeDateOffset(-40, 11, 0, now),
+        last_visit_at: makeInstant(-40, 11, 0, now),
         created_days_ago: 45,
       },
       {
@@ -987,7 +998,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         medications: "AAS 100mg",
         blood_type: "A+",
         chief_complaint: "Manutenção semestral de implantes",
-        last_visit_at: makeDateOffset(-205, 9, 0, now),
+        last_visit_at: makeInstant(-205, 9, 0, now),
         created_days_ago: 210,
       },
       {
@@ -1023,7 +1034,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
     `;
 
     for (const p of patients) {
-      const created = makeDateOffset(-p.created_days_ago, 10, 0, now);
+      const created = makeInstant(-p.created_days_ago, 10, 0, now);
       const history = JSON.stringify([
         { stage: p.stage, at: created, note: "Cadastro inicial no funil" },
       ]);
@@ -1371,17 +1382,17 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
             )
           : { txid: "", payload: "" };
 
-      const paidAt = a.deposit_status === "paid" ? makeDateOffset(a.dayOffset - 1, 14, 20, now) : null;
+      const paidAt = a.deposit_status === "paid" ? makeInstant(a.dayOffset - 1, 14, 20, now) : null;
       const confirmedAt = ["confirmed", "waiting", "called", "in_progress", "completed"].includes(a.status)
-        ? makeDateOffset(a.dayOffset - 1, 15, 0, now)
+        ? makeInstant(a.dayOffset - 1, 15, 0, now)
         : null;
       const checkedInAt = ["waiting", "called", "in_progress", "completed"].includes(a.status)
-        ? makeDateOffset(a.dayOffset, a.hh, Math.max(0, a.mm - 10), now)
+        ? makeInstant(a.dayOffset, a.hh, Math.max(0, a.mm - 10), now)
         : null;
       const calledAt = ["called", "in_progress", "completed"].includes(a.status)
-        ? makeDateOffset(a.dayOffset, a.hh, a.mm, now)
+        ? makeInstant(a.dayOffset, a.hh, a.mm, now)
         : null;
-      const triageCompletedAt = a.triage_done ? makeDateOffset(a.dayOffset - 1, 18, 10, now) : null;
+      const triageCompletedAt = a.triage_done ? makeInstant(a.dayOffset - 1, 18, 10, now) : null;
 
       await tx.run(insertAppointment, [
         a.id,
@@ -1411,7 +1422,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         a.complaint || "",
         "site",
         "",
-        makeDateOffset(a.dayOffset - 2, 11, 0, now),
+        makeInstant(a.dayOffset - 2, 11, 0, now),
         nowIso
 ]);
     }
@@ -1494,7 +1505,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       await tx.run(insertNote, [
         n.id, n.clinic_id, n.patient_id, n.appointment_id, n.professional_id,
         n.author_name, n.note_type, n.title, n.subjective, n.objective,
-        n.assessment, n.plan, n.content, makeDateOffset(n.dayOffset, 11, 30, now)
+        n.assessment, n.plan, n.content, makeInstant(n.dayOffset, 11, 30, now)
 ]);
     }
 
@@ -1616,9 +1627,9 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
         `PROP${pr.id.replace(/[^a-zA-Z0-9]/g, "").toUpperCase()}`,
         `Sinal ${pr.title}`,
       );
-      const sentAt = makeDateOffset(-pr.sent_days_ago, 15, 0, now);
-      const viewedAt = pr.viewed_days_ago != null ? makeDateOffset(-pr.viewed_days_ago, 19, 15, now) : null;
-      const acceptedAt = pr.accepted_days_ago != null ? makeDateOffset(-pr.accepted_days_ago, 10, 40, now) : null;
+      const sentAt = makeInstant(-pr.sent_days_ago, 15, 0, now);
+      const viewedAt = pr.viewed_days_ago != null ? makeInstant(-pr.viewed_days_ago, 19, 15, now) : null;
+      const acceptedAt = pr.accepted_days_ago != null ? makeInstant(-pr.accepted_days_ago, 10, 40, now) : null;
       const validUntil = makeDateOnly(10, now);
 
       await tx.run(insertProposal, [
@@ -1667,11 +1678,11 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
           ? buildPix(clinic, t.amount_cents, `TX${t.id.replace(/[^a-zA-Z0-9]/g, "").toUpperCase()}`, t.description.slice(0, 32))
           : { txid: "", payload: "" };
       const dueDate = makeDateOnly(t.dayOffset, now);
-      const paidAt = t.status === "paid" ? makeDateOffset(t.dayOffset, 12, 15, now) : null;
+      const paidAt = t.status === "paid" ? makeInstant(t.dayOffset, 12, 15, now) : null;
       await tx.run(insertTx, [
         t.id, t.clinic_id, t.patient_id, t.appointment_id, t.proposal_id, t.professional_id,
         t.type, t.category, t.description, t.amount_cents, t.method, t.status,
-        pix.txid, pix.payload, dueDate, paidAt, makeDateOffset(t.dayOffset - 1, 10, 0, now)
+        pix.txid, pix.payload, dueDate, paidAt, makeInstant(t.dayOffset - 1, 10, 0, now)
 ]);
     }
 
@@ -1688,13 +1699,13 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       "rec_01", "cli_helena", "pat_02", null, "prop_03", "stalled_proposal", "recovered",
       240000, 240000, "Resgate de Proposta · Garantia de Retorno", "whatsapp",
       "Paciente fechou plano cardiológico semestral após envio do link direto com Pix.",
-      makeDateOffset(-11, 16, 0, now), makeDateOffset(-10, 10, 40, now)
+      makeInstant(-11, 16, 0, now), makeInstant(-10, 10, 40, now)
 ]);
     await tx.run(insertRecovery, [
       "rec_02", "cli_helena", "pat_01", "apt_today_02", null, "anti_noshow", "recovered",
       68000, 68000, "Confirmação 1-Clique + Sinal Pix", "whatsapp",
       "Confirmou presença e quitou sinal de R$ 150 em 4 minutos.",
-      makeDateOffset(-1, 14, 0, now), makeDateOffset(-1, 14, 20, now)
+      makeInstant(-1, 14, 0, now), makeInstant(-1, 14, 20, now)
 ]);
 
     await tx.run(`
@@ -1726,7 +1737,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       JSON.stringify({ event: "appointment.confirmed", clinic: "dra-helena-vilar", patient: "Mariana Albuquerque" }),
       JSON.stringify({ received: true }),
       "",
-      makeDateOffset(-1, 15, 1, now)
+      makeInstant(-1, 15, 1, now)
 ]);
 
     const demoKeyRaw = "pls_live_demo_helena_2026_pulso";
