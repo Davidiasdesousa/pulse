@@ -1517,6 +1517,7 @@ try {
       assert.equal(fotoDona.status, 200);
       assert.equal(fotoDona.headers.get("content-type"), "image/jpeg");
       assert.equal(fotoDona.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(fotoDona.headers.get("content-security-policy"), "default-src 'none'; sandbox", "revisão do M4, M5: mídia em caixa de areia");
       assert.ok(Buffer.from(await fotoDona.arrayBuffer()).equals(Buffer.from([0xff, 0xd8, 0xff, 0xd9])));
       // Setor sem ninguem fixo: toda a recepcao ve. Conversa que esta com a Ana: ela ve em qualquer setor.
       const pos = (await httpJson("/api/admin/whatsapp/departments", { method: "POST", headers: H, body: JSON.stringify({ name: "Pós-consulta", memberIds: [] }) })).json.departments.find((d) => d.name === "Pós-consulta");

@@ -732,6 +732,8 @@ export function createWhatsAppAdminRouter(db, wa, ai, team) {
     res.setHeader("Content-Disposition", inline ? "inline" : "attachment");
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    // Arquivo mandado pelo paciente: nada dele roda no navegador, nem aberto direto (revisão do M4, M5).
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     return pipeToResponse(res, obj, { head: req.method === "HEAD" });
   });
 
