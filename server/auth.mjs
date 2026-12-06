@@ -36,10 +36,31 @@ const LOGIN_MAX_FAILS_PER_IP = 30; // por IP, somando todas as contas
 const MIN_PASSWORD_LENGTH = 10;
 const LAST_SEEN_WRITE_INTERVAL_MS = 60 * 1000;
 
+/**
+ * Limitador de tentativas por chave dentro de uma janela fixa. Interface:
+ *   check(key) -> { allowed, remaining, retryAfterSec }
+ *   hit(key)                 conta uma tentativa
+ *   take(key) -> { ...check, token }  reserva atomica (check + hit); token identifica a janela
+ *   release(key, token)      devolve a reserva, so se a janela ainda for a mesma
+ *   reset(key)
+ *
+ * Com `db` (o app sempre passa, spec D8/M3-T5): contagem na tabela `rate_limits`, compartilhada
+ * entre as instancias da API; os metodos devolvem Promise (chame com `await`). Sem `db` (testes
+ * de unidade e scripts): Map no processo, sincrono. `scope` separa limitadores diferentes que
+ * usam a mesma tabela.
+ */
 export function createRateLimiter({
   windowMs = RATE_LIMIT_WINDOW_MS,
   maxAttempts = RATE_LIMIT_MAX_ATTEMPTS,
+  db = null,
+  scope = "",
+  now = Date.now,
 } = {}) {
+  if (db) return createDbRateLimiter({ db, windowMs, maxAttempts, scope, now });
+  return createMemoryRateLimiter({ windowMs, maxAttempts });
+}
+
+function createMemoryRateLimiter({ windowMs, maxAttempts }) {
   const buckets = new Map();
   let seq = 0; // identifica a janela de cada reserva
 
@@ -92,6 +113,61 @@ export function createRateLimiter({
     },
     reset(key) {
       buckets.delete(key);
+    },
+  };
+}
+
+// Janela nova (nao existe ou venceu) ou mais uma tentativa na atual, numa instrucao so: duas
+// instancias (ou duas requisicoes) na mesma chave nunca leem o mesmo contador. `excluded`
+// traz o "agora" (window_start) e a janela nova. Com o WHERE (so no take), a linha cheia nao e
+// atualizada e o RETURNING vem vazio: tentativa negada.
+const RL_UPSERT = `
+  INSERT INTO rate_limits (key, window_id, window_start, count, expires_at) VALUES (?, ?, ?, 1, ?)
+  ON CONFLICT (key) DO UPDATE SET
+    count = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN 1 ELSE rate_limits.count + 1 END,
+    window_id = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.window_id ELSE rate_limits.window_id END,
+    window_start = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.window_start ELSE rate_limits.window_start END,
+    expires_at = CASE WHEN rate_limits.expires_at <= excluded.window_start THEN excluded.expires_at ELSE rate_limits.expires_at END`;
+const RL_TAKE = `${RL_UPSERT}
+  WHERE rate_limits.expires_at <= excluded.window_start OR rate_limits.count < ?
+  RETURNING count, window_id`;
+
+function createDbRateLimiter({ db, windowMs, maxAttempts, scope, now }) {
+  const chave = (key) => (scope ? `${scope}|${key}` : String(key));
+  const novaJanela = () => crypto.randomBytes(8).toString("hex");
+
+  async function check(key) {
+    const t = now();
+    const row = await db.one("SELECT count, expires_at FROM rate_limits WHERE key = ?", [chave(key)]);
+    if (!row || Number(row.expires_at) <= t) return { allowed: true, remaining: maxAttempts, retryAfterSec: 0 };
+    const count = Number(row.count);
+    if (count >= maxAttempts) {
+      return { allowed: false, remaining: 0, retryAfterSec: Math.max(1, Math.ceil((Number(row.expires_at) - t) / 1000)) };
+    }
+    return { allowed: true, remaining: maxAttempts - count, retryAfterSec: 0 };
+  }
+
+  return {
+    check,
+    async hit(key) {
+      const t = now();
+      await db.run(RL_UPSERT, [chave(key), novaJanela(), t, t + windowMs]);
+    },
+    async take(key) {
+      const t = now();
+      const row = await db.one(RL_TAKE, [chave(key), novaJanela(), t, t + windowMs, maxAttempts]);
+      if (!row) {
+        const gate = await check(key);
+        return { allowed: false, remaining: 0, retryAfterSec: gate.retryAfterSec || 1, token: null };
+      }
+      return { allowed: true, remaining: maxAttempts - Number(row.count) + 1, retryAfterSec: 0, token: row.window_id };
+    },
+    async release(key, token) {
+      if (token == null) return;
+      await db.run("UPDATE rate_limits SET count = count - 1 WHERE key = ? AND window_id = ? AND count > 0", [chave(key), token]);
+    },
+    async reset(key) {
+      await db.run("DELETE FROM rate_limits WHERE key = ?", [chave(key)]);
     },
   };
 }
@@ -534,23 +610,33 @@ export function createRequireAuth(db) {
   };
 }
 
-// Chave errada em sequência (adivinhação): 20 tentativas por IP a cada 10 minutos.
-const apiKeyFailures = createRateLimiter({ windowMs: 10 * 60 * 1000, maxAttempts: 20 });
+// Chave errada em sequência (adivinhação): 20 tentativas por IP a cada 10 minutos. Um limitador
+// por banco (a contagem mora na tabela rate_limits, compartilhada entre as instâncias).
+const apiKeyFailuresPorDb = new WeakMap();
+function apiKeyFailuresDe(db) {
+  let rl = apiKeyFailuresPorDb.get(db);
+  if (!rl) {
+    rl = createRateLimiter({ db, scope: "apikey", windowMs: 10 * 60 * 1000, maxAttempts: 20 });
+    apiKeyFailuresPorDb.set(db, rl);
+  }
+  return rl;
+}
 
 export function createRequireApiKey(db, requiredScope = "read") {
+  const apiKeyFailures = apiKeyFailuresDe(db);
   return async function requireApiKey(req, res, next) {
     const ipKey = `apikey:${getClientIp(req)}`;
     const tooMany = (limite) => {
       res.setHeader("Retry-After", String(limite.retryAfterSec));
       return res.status(429).json({ error: "Muitas tentativas com chave inválida. Espere alguns minutos.", code: "RATE_LIMITED" });
     };
-    const limite = apiKeyFailures.check(ipKey);
+    const limite = await apiKeyFailures.check(ipKey);
     if (!limite.allowed) return tooMany(limite);
     const apiKey = await authenticateApiKey(db, req);
     if (!apiKey) {
       // Chave valida nunca reserva vaga; so a falha conta, reservada aqui de forma sincrona
       // (rajada paralela de chaves invalidas: so `maxAttempts` recebem 401, o resto 429).
-      const falha = apiKeyFailures.take(ipKey);
+      const falha = await apiKeyFailures.take(ipKey);
       if (!falha.allowed) return tooMany(falha);
       return res.status(401).json({
         error: "Chave API ausente ou invalida. Envie Authorization: Bearer pls_...",
@@ -655,10 +741,10 @@ function tooMany(res, retryAfterSec, message) {
   });
 }
 
-export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {}) {
+export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, scope: "demo" }) } = {}) {
   const router = express.Router();
-  const accountLimiter = createRateLimiter({ maxAttempts: LOGIN_MAX_FAILS_PER_ACCOUNT });
-  const ipLimiter = createRateLimiter({ maxAttempts: LOGIN_MAX_FAILS_PER_IP });
+  const accountLimiter = createRateLimiter({ db, scope: "conta", maxAttempts: LOGIN_MAX_FAILS_PER_ACCOUNT });
+  const ipLimiter = createRateLimiter({ db, scope: "ip", maxAttempts: LOGIN_MAX_FAILS_PER_IP });
 
   async function getAuthMeta() {
     const userCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
@@ -712,23 +798,28 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
   router.post("/setup", async (req, res) => {
     const ip = getClientIp(req);
-    const gate = ipLimiter.take(`setup:${ip}`);
+    const gate = await ipLimiter.take(`setup:${ip}`);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
     let setupLiberado = false;
-    const liberarSetup = () => { if (!setupLiberado) { setupLiberado = true; ipLimiter.release(`setup:${ip}`, gate.token); } };
+    const liberarSetup = async () => {
+      if (setupLiberado) return;
+      setupLiberado = true;
+      await ipLimiter.release(`setup:${ip}`, gate.token);
+    };
 
-    const alreadyConfigured = (res) =>
-      liberarSetup() ||
-      res.status(409).json({
+    const alreadyConfigured = async (res) => {
+      await liberarSetup();
+      return res.status(409).json({
         error: "O administrador inicial ja foi configurado. Use a tela de login.",
         code: "ALREADY_CONFIGURED",
       });
+    };
 
     let existingCount;
     try {
       existingCount = (await db.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
     } catch (err) {
-      liberarSetup(); // erro interno nao e tentativa
+      await liberarSetup(); // erro interno nao e tentativa
       throw err;
     }
     if (existingCount > 0) return alreadyConfigured(res);
@@ -741,7 +832,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       });
     }
 
-    liberarSetup(); // codigo certo: so falha de codigo conta
+    await liberarSetup(); // codigo certo: so falha de codigo conta
     const name = String(req.body?.name || "").trim().slice(0, 120);
     const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
     const password = String(req.body?.password || "");
@@ -795,11 +886,11 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const accountKey = `login-acct:${email || "_"}`;
 
     // Tentativa reservada antes do primeiro await; devolvida se nao for falha (sucesso, erro interno).
-    const ipGate = ipLimiter.take(ipKey);
+    const ipGate = await ipLimiter.take(ipKey);
     if (!ipGate.allowed) return tooMany(res, ipGate.retryAfterSec);
-    const accountGate = accountLimiter.take(accountKey);
+    const accountGate = await accountLimiter.take(accountKey);
     if (!accountGate.allowed) {
-      ipLimiter.release(ipKey, ipGate.token);
+      await ipLimiter.release(ipKey, ipGate.token);
       await audit(db, req, "auth.login_locked", { status: 429, meta: { email } });
       return tooMany(
         res,
@@ -809,7 +900,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     }
 
     if (!email || !password) {
-      accountLimiter.release(accountKey, accountGate.token);
+      await accountLimiter.release(accountKey, accountGate.token);
       return res.status(400).json({
         error: "Informe e-mail e senha para entrar.",
         code: "MISSING_CREDENTIALS",
@@ -823,8 +914,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       // Sempre calcula um hash, mesmo sem usuario: tempo de resposta igual nos dois casos.
       ok = await verifyPasswordAsync(password, userRow ? userRow.password_hash : getDummyPasswordHash());
     } catch (err) {
-      ipLimiter.release(ipKey, ipGate.token);
-      accountLimiter.release(accountKey, accountGate.token);
+      await ipLimiter.release(ipKey, ipGate.token);
+      await accountLimiter.release(accountKey, accountGate.token);
       throw err;
     }
 
@@ -836,8 +927,8 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       });
     }
 
-    ipLimiter.release(ipKey, ipGate.token);
-    accountLimiter.reset(accountKey);
+    await ipLimiter.release(ipKey, ipGate.token);
+    await accountLimiter.reset(accountKey);
     if (passwordNeedsRehash(userRow.password_hash)) {
       await db.run("UPDATE users SET password_hash = ? WHERE id = ?", [hashPassword(password), userRow.id]);
     }
@@ -858,7 +949,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
 
     const ip = getClientIp(req);
     const rateKey = `demo:${ip}`;
-    const gate = rateLimiter.take(rateKey);
+    const gate = await rateLimiter.take(rateKey);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
     // Somente a conta demo. Nunca cai para "o primeiro usuario" (isso entregaria o dono real).
@@ -866,25 +957,25 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     try {
       owner = await db.one("SELECT * FROM users WHERE lower(email) = ? AND active = 1 LIMIT 1", [DEMO_EMAIL]);
     } catch (err) {
-      rateLimiter.release(rateKey, gate.token);
+      await rateLimiter.release(rateKey, gate.token);
       throw err;
     }
     // Entrar como alguém da equipe demo (recepção, enfermagem, médico). Só se a dona demo existe.
     const as = String(req.body?.as || "").trim();
     if (as && as !== "gestao" && !DEMO_TEAM[as]) {
-      rateLimiter.release(rateKey, gate.token);
+      await rateLimiter.release(rateKey, gate.token);
       return res.status(400).json({ error: "Escolha recepção, enfermagem ou médico.", code: "INVALID_DEMO_ROLE" });
     }
     let demoUser;
     try {
       demoUser = owner && DEMO_TEAM[as] ? await ensureDemoMember(db, as) : owner;
     } catch (err) {
-      rateLimiter.release(rateKey, gate.token);
+      await rateLimiter.release(rateKey, gate.token);
       throw err;
     }
 
     if (!demoUser) {
-      rateLimiter.release(rateKey, gate.token);
+      await rateLimiter.release(rateKey, gate.token);
       return res.status(404).json({
         error: "Nenhuma conta de demonstracao disponivel.",
         code: "DEMO_NOT_FOUND",
@@ -911,7 +1002,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
     const current = String(req.body?.currentPassword || "").slice(0, 256);
     const next = String(req.body?.newPassword || "");
     const accountKey = `login-acct:${String(session.user.email).toLowerCase()}`;
-    const gate = accountLimiter.take(accountKey);
+    const gate = await accountLimiter.take(accountKey);
     if (!gate.allowed) return tooMany(res, gate.retryAfterSec);
 
     let row;
@@ -920,14 +1011,14 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       row = await db.one("SELECT * FROM users WHERE id = ?", [session.user.id]);
       senhaOk = Boolean(row) && (await verifyPasswordAsync(current, row.password_hash));
     } catch (err) {
-      accountLimiter.release(accountKey, gate.token);
+      await accountLimiter.release(accountKey, gate.token);
       throw err;
     }
     if (!senhaOk) {
       await audit(db, req, "auth.password_change_failed", { userId: session.user.id, status: 401 });
       return res.status(401).json({ error: "Senha atual incorreta.", code: "INVALID_CREDENTIALS" });
     }
-    accountLimiter.release(accountKey, gate.token);
+    await accountLimiter.release(accountKey, gate.token);
     if (next.length < MIN_PASSWORD_LENGTH || next.length > 256) {
       return res.status(400).json({
         error: `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`,

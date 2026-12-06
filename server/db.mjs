@@ -543,6 +543,17 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   // Serviço ligado ao procedimento da tabela SUS (SIGTAP): código de 10 dígitos e o nome oficial.
   ensureColumn(raw, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(raw, "services", "sigtap_name", "TEXT NOT NULL DEFAULT ''");
+  // M3-T5 (migracao 20261206T1100 no Postgres): limitador de tentativas no banco.
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      key TEXT PRIMARY KEY,
+      window_id TEXT NOT NULL,
+      window_start INTEGER NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits (expires_at);
+  `);
   return raw;
 }
 

@@ -76,7 +76,8 @@ export async function createApp({
   susDbPath = process.env.PULSO_SUS_DB_PATH,
   datasusDir = process.env.PULSO_DATASUS_DIR,
   autoSeed = true,
-  rateLimiter = createRateLimiter(),
+  // [trilha A] sem limitador explicito: o do app conta na tabela rate_limits (M3-T5).
+  rateLimiter = null,
   silent = false,
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
@@ -188,7 +189,7 @@ export async function createApp({
   });
 
   // Rotas de autenticacao e rotas publicas
-  app.use("/api/auth", createAuthRouter(db, { rateLimiter }));
+  app.use("/api/auth", createAuthRouter(db, { rateLimiter: rateLimiter ?? createRateLimiter({ db, scope: "demo" }) })); // [trilha A]
   app.use("/api/public/whatsapp", createWhatsAppWebhookRouter(db, wa, { jobs })); // [trilha A] wa.inbound
   app.use("/api/public", createPublicRouter(db));
   app.use("/api/admin", createClinicalRedactor());
