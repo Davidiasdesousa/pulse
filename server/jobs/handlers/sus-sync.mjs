@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { limparRestosDoSync } from "../../datasus.mjs";
+import { limparRestosDoSync, podarPacotesBaixados } from "../../datasus.mjs";
 
 /** Uma sincronização por vez entre todas as instâncias (fila `exclusive` + esta chave). */
 export const SUS_SYNC_KEY = "sus.sync";
@@ -24,9 +24,12 @@ export class SusSyncInterrompido extends Error {
  * Falha da própria sincronização (sem pacote, FTP fora) não retenta: o job termina com
  * `{ falhou: true, message }` e a rota de acompanhamento mostra como falha.
  *
- * @param {{ susDbPath?: string, datasusDir?: string, threadUrl?: URL, log?: any, limpar?: (o: any) => string[] }} deps
+ * Revisao M11 (filas, I-1): importacao que deu certo poda a pasta dos pacotes (fica com os 2 mais
+ * novos); a pasta e o volume dividido entre a API e o worker.
+ *
+ * @param {{ susDbPath?: string, datasusDir?: string, threadUrl?: URL, log?: any, limpar?: (o: any) => string[], podar?: (o: any) => string[] }} deps
  */
-export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD_URL, log = console, limpar = limparRestosDoSync }) {
+export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD_URL, log = console, limpar = limparRestosDoSync, podar = podarPacotesBaixados }) {
   /** @type {Set<{ worker: Worker, interrompido: boolean }>} */
   const ativas = new Set();
 
@@ -66,6 +69,15 @@ export function createSusSyncHandler({ susDbPath, datasusDir, threadUrl = THREAD
     if (!resposta.ok) {
       log.error?.(`[sus.sync] falhou: ${resposta.message}`);
       return { falhou: true, message: resposta.message };
+    }
+    // So depois de importar de fato (pacote ja indexado volta `skipped: true` e nao mexe na pasta).
+    if (resposta.result?.skipped === false) {
+      try {
+        const podados = podar(datasusDir ? { packagesDir: datasusDir } : {});
+        if (podados.length) log.log?.(`[sus.sync] pacotes antigos apagados: ${podados.length}`);
+      } catch (err) {
+        log.error?.(`[sus.sync] poda dos pacotes falhou: ${err?.message || err}`);
+      }
     }
     return resposta.result;
   };

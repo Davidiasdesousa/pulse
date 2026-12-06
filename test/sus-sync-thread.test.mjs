@@ -9,7 +9,7 @@ import { criarBancoDeTeste } from "./helpers/pg.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { limparRestosDoSync } from "../server/datasus.mjs";
+import { limparRestosDoSync, podarPacotesBaixados } from "../server/datasus.mjs";
 
 const threadUrl = new URL("./helpers/sus-sync-lento.mjs", import.meta.url);
 
@@ -96,6 +96,30 @@ test("revisão do M4, M6: o sus.sync limpa pulso-bdsia-* e .part-* antigos no co
     const handler = createSusSyncHandler({ threadUrl, log: {}, datasusDir: pacotes, limpar: (o) => ((chamou = o), []) });
     await handler({ filename: "falha" });
     assert.deepEqual(chamou, { packagesDir: pacotes }, "o handler limpa antes de começar");
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
+});
+
+test("revisao M11 (filas, I-1): depois de importar, a pasta dos pacotes fica so com os 2 mais novos", async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-poda-"));
+  try {
+    const nomes = ["BDSIA202609a.exe", "BDSIA202610a.exe", "BDSIA202611a.exe", "BDSIA202611b.exe", "BDSIA202612a.exe.part-9", "leia-me.txt"];
+    for (const n of nomes) fs.writeFileSync(path.join(raiz, n), "x");
+    const apagados = podarPacotesBaixados({ packagesDir: raiz });
+    assert.deepEqual(apagados.map((p) => path.basename(p)).sort(), ["BDSIA202609a.exe", "BDSIA202610a.exe"]);
+    assert.deepEqual(fs.readdirSync(raiz).sort(), ["BDSIA202611a.exe", "BDSIA202611b.exe", "BDSIA202612a.exe.part-9", "leia-me.txt"], "so pacote BDSIA completo sai");
+    assert.deepEqual(podarPacotesBaixados({ packagesDir: path.join(raiz, "nao-existe") }), []);
+
+    // O handler poda so depois de uma importacao que deu certo.
+    for (const n of ["BDSIA202601a.exe", "BDSIA202602a.exe"]) fs.writeFileSync(path.join(raiz, n), "x");
+    const handler = createSusSyncHandler({ threadUrl, log: {}, datasusDir: raiz, limpar: () => [] });
+    await handler({ filename: "falha" });
+    assert.ok(fs.existsSync(path.join(raiz, "BDSIA202601a.exe")), "falha nao poda");
+    await handler({ filename: "10" });
+    assert.ok(fs.existsSync(path.join(raiz, "BDSIA202601a.exe")), "sem importacao (pacote ja indexado) nao poda");
+    await handler({ filename: "importou" });
+    assert.deepEqual(fs.readdirSync(raiz).filter((n) => n.endsWith(".exe")).sort(), ["BDSIA202611a.exe", "BDSIA202611b.exe"]);
   } finally {
     fs.rmSync(raiz, { recursive: true, force: true });
   }

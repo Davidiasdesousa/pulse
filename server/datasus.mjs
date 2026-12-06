@@ -632,6 +632,29 @@ export function limparRestosDoSync({ packagesDir = resolveDatasusDir(), tmpDir =
   return apagados;
 }
 
+/**
+ * Revisao M11 (filas, I-1): depois de uma importacao que deu certo, a pasta dos pacotes fica so
+ * com os `manter` mais novos (competencia e revisao). O conteudo ja esta em sus.sqlite; o pacote
+ * mais novo fica para a origem `local` e o anterior para reindexar sem baixar de novo. Download
+ * parcial (`.part-*`) e o resto da pasta nao entram. Devolve o que apagou.
+ */
+export function podarPacotesBaixados({ packagesDir = resolveDatasusDir(), manter = 2 } = {}) {
+  const apagados = [];
+  let pacotes = [];
+  try {
+    pacotes = listLocalPackages(packagesDir);
+  } catch {
+    return apagados;
+  }
+  for (const p of pacotes.slice(Math.max(0, manter))) {
+    try {
+      fs.rmSync(p.path, { force: true });
+      apagados.push(p.path);
+    } catch {}
+  }
+  return apagados;
+}
+
 export async function downloadRemotePackage(
   filename,
   destDir = resolveDatasusDir(),
