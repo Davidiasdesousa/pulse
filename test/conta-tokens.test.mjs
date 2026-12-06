@@ -1,6 +1,7 @@
 // M6-T4: verificacao de e-mail e redefinicao de senha (tokens com hash, validade, uso unico).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -253,4 +254,21 @@ test("cadastro e redefinicao nao regravam a origem publica (nem no SaaS, nem for
   await db.run("DELETE FROM pulso_config WHERE key = 'origem_publica'");
   assert.equal((await postComHost("/api/auth/login", { email, password: "senha-nova-123456" }, "evil.example")).status, 200);
   assert.equal(await origem(), null, "login no SaaS");
+});
+
+test("reset com token invalido, usado ou expirado responde 400 sem rodar o scrypt", async () => {
+  const original = crypto.scrypt;
+  let chamadas = 0;
+  crypto.scrypt = (...a) => {
+    chamadas += 1;
+    return original(...a);
+  };
+  try {
+    const r = await post("/api/auth/reset", { token: "x".repeat(43), password: "senha-nova-123456" });
+    assert.equal(r.status, 400);
+    assert.equal((await r.json()).code, "INVALID_TOKEN");
+    assert.equal(chamadas, 0);
+  } finally {
+    crypto.scrypt = original;
+  }
 });

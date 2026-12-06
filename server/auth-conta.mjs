@@ -69,6 +69,17 @@ const ERRO_TOKEN = {
   TOKEN_EXPIRED: "Este link expirou. Peça um novo.",
 };
 
+/** Confere o token sem consumir (fora da tx): barra lixo antes de gastar CPU com scrypt. */
+async function conferirToken(db, raw, kind) {
+  const token = typeof raw === "string" ? raw.trim() : "";
+  if (!token || token.length > 200) return { code: "INVALID_TOKEN" };
+  const row = await db.one("SELECT used_at, expires_at FROM auth_tokens WHERE token_hash = ? AND kind = ?", [hashSecret(token), kind]);
+  if (!row) return { code: "INVALID_TOKEN" };
+  if (row.used_at) return { code: "TOKEN_USED" };
+  if (new Date(row.expires_at).getTime() <= Date.now()) return { code: "TOKEN_EXPIRED" };
+  return {};
+}
+
 /**
  * Consome o token dentro da tx (relido com FOR UPDATE: dois usos simultaneos, um so passa).
  * @returns {Promise<{userId: string} | {code: keyof typeof ERRO_TOKEN}>}
@@ -270,6 +281,9 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
       tokenIpLimiter.release(`reset:${ip}`, gate.token);
       return res.status(400).json({ error: `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`, code: "WEAK_PASSWORD" });
     }
+    // Token primeiro: o scrypt so roda para um link valido (a tx confere de novo com FOR UPDATE).
+    const previo = await conferirToken(db, req.body?.token, "reset_password");
+    if ("code" in previo) return res.status(400).json({ error: ERRO_TOKEN[previo.code], code: previo.code });
     const passwordHash = await hashPasswordAsync(password);
     const out = await db.tx(async (tx) => {
       const r = await consumirToken(tx, req.body?.token, "reset_password");
