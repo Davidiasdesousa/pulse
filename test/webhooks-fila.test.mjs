@@ -9,7 +9,7 @@ import { dispatchWebhookEvent } from "../server/webhooks.mjs";
 import { DEAD_LETTER, QUEUES } from "../server/jobs/boss.mjs";
 import { createWebhookDeliverHandler } from "../server/jobs/handlers/webhook-deliver.mjs";
 import { __netGuardTest } from "../server/net-guard.mjs";
-import { PG_TEST_URL, apagarDbsDeTeste, criarBancoDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, criarBancoDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wh-fila-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -52,16 +52,16 @@ async function criarWebhook(db, url) {
 }
 
 test("falha temporária é retentada", async () => {
-  // Com Postgres, o app abre o banco pela URL e a fila é o pg-boss (durável); sem, fila no processo.
-  const banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
-  if (banco) bancos.push(banco);
+  // O app abre o banco pela URL e a fila é o pg-boss (durável).
+  const banco = await criarBancoDeTeste();
+  bancos.push(banco);
   const { db, jobs } = await createApp({
     ...base("a"),
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "a.sqlite") }),
-    jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WEBHOOK_DELIVER]: { retryDelay: banco ? 1 : 0.05 } } },
+    databaseUrl: banco.url,
+    jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WEBHOOK_DELIVER]: { retryDelay: 1 } } },
   });
   fechar.push(() => db.close());
-  assert.equal(jobs.driver, banco ? "pgboss" : "memory");
+  assert.equal(jobs.driver, "pgboss");
   const r = await receptor([503]);
   fechar.push(r.close);
   const { id, clinicId } = await criarWebhook(db, r.url);
@@ -79,31 +79,26 @@ test("falha temporária é retentada", async () => {
   assert.deepEqual(logs.map((l) => [Number(l.status_code), Number(l.ok)]), [[503, 0], [200, 1]]);
 });
 
-test("webhook sempre fora do ar: 5 tentativas e desiste; webhook desligado não recebe", async () => {
-  const dbBase = await dbDeTeste(path.join(tmpDir, "b.sqlite"));
-  const { db, jobs } = await createApp({
-    ...base("b"),
-    db: dbBase,
-    jobsOptions: { overrides: { [QUEUES.WEBHOOK_DELIVER]: { retryDelay: 0.02 } } },
-  });
-  fechar.push(async () => { await jobs.stop(); await db.close(); });
-  assert.equal(jobs.driver, "memory");
-  const r = await receptor([500, 500, 500, 500, 500, 500, 500]);
+test("createApp com db pronto: a fila é o pg-boss do mesmo banco; webhook desligado não recebe", async () => {
+  const dbBase = await dbDeTeste();
+  const { db, jobs } = await createApp({ ...base("b"), db: dbBase, jobsOptions: { pollingIntervalSeconds: 0.5 } });
+  fechar.push(() => db.close());
+  assert.equal(jobs.driver, "pgboss");
+  const r = await receptor([]);
   fechar.push(r.close);
   const { id, clinicId } = await criarWebhook(db, r.url);
   await dispatchWebhookEvent(db, clinicId, "appointment.created", { n: 1 });
-  await jobs.drain({ timeoutMs: 10_000 });
-  assert.equal(r.recebidos.length, 5);
-  assert.equal((await db.one("SELECT COUNT(*) AS n FROM webhook_logs WHERE webhook_id = ?", [id])).n, 5);
+  await jobs.drain({ queues: [QUEUES.WEBHOOK_DELIVER], timeoutMs: 20_000 });
+  assert.equal(r.recebidos.length, 1);
 
   // Desligado entre o evento e a entrega: o job não entrega.
   await db.run("UPDATE webhooks SET active = 0 WHERE id = ?", [id]);
   await jobs.enqueue(QUEUES.WEBHOOK_DELIVER, { webhookId: id, clinicId, event: "appointment.created", payload: { n: 2 } });
-  await jobs.drain({ timeoutMs: 10_000 });
-  assert.equal(r.recebidos.length, 5);
+  await jobs.drain({ queues: [QUEUES.WEBHOOK_DELIVER], timeoutMs: 20_000 });
+  assert.equal(r.recebidos.length, 1);
 });
 
-test("pg-boss: 5 tentativas, desiste e o job vai para a fila de falhas", { skip: PG_TEST_URL ? false : "sem PULSO_TEST_DATABASE_URL" }, async () => {
+test("pg-boss: 5 tentativas, desiste e o job vai para a fila de falhas", async () => {
   const banco = await criarBancoDeTeste();
   bancos.push(banco);
   const { db, jobs } = await createApp({

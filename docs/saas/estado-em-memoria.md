@@ -30,7 +30,7 @@ Legenda da coluna "Com 2+ instâncias": o que quebra se duas réplicas da API ro
 
 - O limitador de taxa mora em `auth.mjs` (`createRateLimiter`), não em `security.mjs`; o item 4 cobre as quatro instâncias dele.
 - `dispatchWebhookEvent` é fire-and-forget (sem timer ou fila local além de `webhooks.mjs:65`, que é o `AbortController` de uma entrega). **Resolvido na M3-T2:** com a fila do app vinculada ao `db`, cada webhook inscrito vira um job `webhook.deliver` (5 tentativas, backoff exponencial); sobrevive a reinício.
-- **Novo (M3-T1):** a fila `memory` de `server/jobs/boss.mjs` (timers no processo) só é usada sem `DATABASE_URL` (SQLite até a M2-T7) ou quando o app recebe um `db` pronto (testes). Com `DATABASE_URL` a fila é o pg-boss. O `setTimeout` de `enqueue` no driver pg-boss só acorda o worker local mais cedo; a durabilidade vem do banco.
+- **Novo (M3-T1):** a fila é sempre o pg-boss (o driver `memory`, que servia ao SQLite e aos testes com `db` pronto, saiu na integração da trilha A com a M2-T7; com `db` pronto o app abre a fila pela URL dele). O `setTimeout` de `enqueue` no driver pg-boss só acorda o worker local mais cedo; a durabilidade vem do banco.
 - Itens sem tarefa explícita no BACKLOG: **#14 `setupToken`** (decidir no M2/M6 como o SaaS faz o primeiro acesso) e **#16** (coberto só implicitamente pela troca de driver). `#12` depende da M3-T7 para o arquivo, não para o Map.
 - Cada limpeza de M3/M5 deve riscar a linha correspondente aqui; a M3-T9 confere o `grep` abaixo contra esta lista (menos o Baileys, que sai na M5).
 - **Sessões:** já moram no banco (tabela `sessions`; `getSessionUser` lê e grava `last_seen_at` a cada minuto). Nada a mover para a API sem estado; o `housekeeping` (M3-T8) apaga as vencidas todo dia.
@@ -44,7 +44,6 @@ Legenda da coluna "Com 2+ instâncias": o que quebra se duas réplicas da API ro
 | `auth.mjs:64` `buckets` | limitador sem `db` | Só scripts e testes de unidade; o app passa o `db` (item 4 resolvido) |
 | `datasus.mjs:176` `susDbCache` | conexões abertas de `sus.sqlite` | Conexão, não estado (item 12) |
 | `whatsapp.mjs:137` `sessions` e `:640` (`sentIds`, `queues`, `upsertTail`) | sessão Baileys | Itens 6 a 10: saem com o Baileys na M5. Até lá, Baileys só funciona no papel `all` |
-| `jobs/boss.mjs:187,193,204` (`handlers`, `infos`, `grupos`) | fila `memory` | Só sem `DATABASE_URL` (SQLite até a M2-T7) e em testes com `db` pronto; com Postgres a fila é o pg-boss |
 | `jobs/boss.mjs:318` `workers` | ids dos workers do pg-boss deste processo | Só para acordar o worker local mais cedo; o job mora no banco |
 | `data/pg.mjs:63` `cacheTraducao` | SQL `?` -> `$n` já traduzido | Derivado e imutável, limitado a 2000 entradas |
 

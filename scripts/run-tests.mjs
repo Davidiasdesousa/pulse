@@ -34,12 +34,18 @@ import {
 } from "../server/datasus.mjs";
 import { createApp } from "../server/index.mjs";
 import { seedDatabase } from "../server/seed.mjs";
-import { backfillClinicMembers, hashPassword, ordemMensagem } from "../server/db.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
+import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
+import { MSG_SEM_PG, PG_TEST_URL, criarBancoDeTeste } from "../test/helpers/pg.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
 import { origemPublica } from "../server/security.mjs";
 import { storageKey } from "../server/storage/index.mjs";
 import crypto from "node:crypto";
+
+// A suite roda em Postgres (M2-T7): sem a env, para aqui com a instrucao de como subir o banco.
+if (!PG_TEST_URL) {
+  console.error(MSG_SEM_PG);
+  process.exit(1);
+}
 
 let passed = 0;
 let failed = 0;
@@ -221,22 +227,19 @@ await test("Parser DBF nativo: valida leitura de arquivo DBF dBase III sintetico
   }
 });
 
-// 3. Testes HTTP Integrados: Postgres descartavel (PULSO_TEST_DATABASE_URL) ou SQLite temporario
-const tmpDb = path.join(os.tmpdir(), `pulso-e2e-${Date.now()}.sqlite`);
+// 3. Testes HTTP Integrados: Postgres descartavel (PULSO_TEST_DATABASE_URL)
 const tmpWaDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpWaDir, ".secret.key");
 // Um banco por execucao: criado aqui, migrado no boot do app e apagado no fim (inclusive em
 // falha, ver o finally e o handler de saida).
-const bancoPg = PG_TEST_URL ? await criarBancoDeTeste() : null;
+const bancoPg = await criarBancoDeTeste();
 const apagarBancoPg = async () => {
-  if (bancoPg) await bancoPg.apagar().catch((e) => console.error("[e2e] falha ao apagar o banco de teste:", e?.message || e));
+  await bancoPg.apagar().catch((e) => console.error("[e2e] falha ao apagar o banco de teste:", e?.message || e));
 };
 // Ctrl+C no meio da suite tambem apaga o banco.
-if (bancoPg) {
-  process.once("SIGINT", () => {
-    apagarBancoPg().finally(() => process.exit(130));
-  });
-}
+process.once("SIGINT", () => {
+  apagarBancoPg().finally(() => process.exit(130));
+});
 let app;
 let db;
 /** @type {import("../server/jobs/boss.mjs").Jobs} */
@@ -245,7 +248,7 @@ let jobs;
 let storage;
 try {
   ({ app, db, jobs, storage } = await createApp({
-    ...(bancoPg ? { databaseUrl: bancoPg.url } : { dbPath: tmpDb }),
+    databaseUrl: bancoPg.url,
     silent: true, whatsappDir: tmpWaDir, examesDir: path.join(tmpWaDir, "exames"), midiaDir: path.join(tmpWaDir, "midia"),
     // M4: arquivos no storage (local numa pasta do teste; com PULSO_STORAGE=s3 no ambiente, o MinIO).
     storageDir: path.join(tmpWaDir, "storage"),
@@ -256,9 +259,9 @@ try {
   await apagarBancoPg();
   throw e;
 }
-console.log(`  banco do e2e: ${bancoPg ? `postgres ${bancoPg.nome}` : "sqlite"}`);
-/** Desempate de mensagens com o mesmo created_at (seq no Postgres, rowid no SQLite). */
-const ORDEM_MSG = ordemMensagem(db);
+console.log(`  banco do e2e: postgres ${bancoPg.nome}`);
+/** Desempate de mensagens com o mesmo created_at (wa_messages.seq). */
+const ORDEM_MSG = "seq";
 const server = app.listen(0, "127.0.0.1");
 await new Promise((r) => server.once("listening", r));
 const port = server.address().port;
@@ -2471,7 +2474,7 @@ try {
       ultimoModelo = JSON.parse(init.body).model;
       return new Response(JSON.stringify({ content: [{ type: "text", text: "Hipóteses: A, B." }], usage: { input_tokens: 1000, output_tokens: 500 } }), { status: 200 });
     };
-    const ai = createAiService(db, { setHooks() {} }, { log: {}, fetchImpl: fetchFalso });
+    const ai = createAiService(db, { setHooks() {} }, { log: {}, fetchImpl: fetchFalso, jobs });
     await ai.salvarProviderConfig(clinicId, { provider: "anthropic", apiKey: "chave-de-teste", model: "claude-sonnet-5-5" });
     await ai.salvarSettings(clinicId, { modelos: { medico: "claude-haiku-5-5" }, custos: { dolar: 5, tetoMensalReais: 0 } });
     const r = await ai.assistenteMedico(clinicId, { contexto: "Idade: 40 anos", messages: [{ role: "user", content: "Diferenciais?" }], who: "Dra. Teste" });
@@ -2813,9 +2816,6 @@ try {
   try { await db.close(); } catch {}
   await apagarBancoPg();
   try { closeSusDatabase(); } catch {}
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try { fs.unlinkSync(tmpDb + suffix); } catch {}
-  }
   try { fs.rmSync(tmpWaDir, { recursive: true, force: true }); } catch {}
 }
 

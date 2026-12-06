@@ -9,9 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
-import { ordemMensagem } from "../server/db.mjs";
 import { instanteDoProvedor, parseWebhookMessages } from "../server/whatsapp.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-ordem-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -24,9 +23,9 @@ let clinicId;
 let token;
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  banco = await criarBancoDeTeste();
   app = await createApp({
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "ordem.sqlite") }),
+    databaseUrl: banco.url,
     silent: true, whatsappDir: tmpDir, storageDir: path.join(tmpDir, "storage"),
     // Retentativa em 1 s (a política real começa em 2 s com backoff).
     jobsOptions: { pollingIntervalSeconds: 0.5, overrides: { [QUEUES.WA_INBOUND]: { retryDelay: 1, retryBackoff: false } } },
@@ -41,7 +40,7 @@ before(async () => {
 after(async () => {
   server?.close();
   try { await app?.db.close(); } catch {}
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
@@ -55,14 +54,11 @@ test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só 
   const t0 = Math.floor(Date.now() / 1000) - 60;
   const evo = (id, texto, ts) => ({ data: { key: { remoteJid: `${fone}@s.whatsapp.net`, id }, message: { conversation: texto }, messageTimestamp: ts }, pushName: "Olga" });
 
-  // pg-boss: a 1ª tentativa do job da primeira mensagem falha; as seguintes passam. A fila em
-  // memória segura o grupo durante a retentativa, então lá o mesmo efeito vem do provedor
-  // entregando a primeira por último.
-  const pgboss = app.jobs.driver === "pgboss";
+  // pg-boss: a 1ª tentativa do job da primeira mensagem falha; as seguintes passam.
   const original = app.wa.processInbound;
   let falhas = 0;
   app.wa.processInbound = async (cid, msgs, opts) => {
-    if (pgboss && falhas === 0 && msgs.some((m) => m.waId === "ORD-1")) {
+    if (falhas === 0 && msgs.some((m) => m.waId === "ORD-1")) {
       falhas += 1;
       throw new Error("falha simulada na 1ª tentativa");
     }
@@ -73,7 +69,6 @@ test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só 
 
   try {
     const entregas = [["ORD-1", "primeira", t0], ["ORD-2", "segunda", t0 + 1], ["ORD-3", "terceira", t0 + 2]];
-    if (!pgboss) entregas.push(entregas.shift());
     for (const [id, texto, ts] of entregas) {
       assert.equal((await postar(evo(id, texto, ts))).status, 200);
     }
@@ -81,14 +76,14 @@ test("retentativa do wa.inbound: a conversa sai na ordem do provedor e a IA só 
   } finally {
     app.wa.processInbound = original;
   }
-  assert.equal(falhas, pgboss ? 1 : 0, "pg-boss: a primeira mensagem falhou uma vez e foi retentada");
+  assert.equal(falhas, 1, "pg-boss: a primeira mensagem falhou uma vez e foi retentada");
 
   const contato = await app.db.one("SELECT id, ai_ticket, last_preview, last_message_at FROM wa_contacts WHERE clinic_id = ? AND phone = ?", [clinicId, fone]);
-  // Gravação: a primeira entrou por último (a retentativa liberou o grupo, ou chegou por último).
-  const porGravacao = await app.db.all(`SELECT wa_id FROM wa_messages WHERE contact_id = ? ORDER BY ${ordemMensagem(app.db)}`, [contato.id]);
+  // Gravação: a primeira entrou por último (a retentativa liberou o grupo).
+  const porGravacao = await app.db.all(`SELECT wa_id FROM wa_messages WHERE contact_id = ? ORDER BY seq`, [contato.id]);
   assert.deepEqual(porGravacao.map((m) => m.wa_id), ["ORD-2", "ORD-3", "ORD-1"], "cenário da revisão reproduzido");
   // Conversa (mesma ordem da tela): hora do provedor.
-  const conversa = await app.db.all(`SELECT wa_id, created_at FROM wa_messages WHERE contact_id = ? AND direction = 'in' ORDER BY created_at, ${ordemMensagem(app.db)}`, [contato.id]);
+  const conversa = await app.db.all(`SELECT wa_id, created_at FROM wa_messages WHERE contact_id = ? AND direction = 'in' ORDER BY created_at, seq`, [contato.id]);
   assert.deepEqual(conversa.map((m) => m.wa_id), ["ORD-1", "ORD-2", "ORD-3"]);
   assert.equal(conversa[0].created_at, new Date(t0 * 1000).toISOString());
   // O resumo do contato não volta para a mensagem antiga.

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import pg from "pg";
 import { QUEUES, createJobs } from "../server/jobs/boss.mjs";
 import { SusSyncInterrompido, createSusSyncHandler } from "../server/jobs/handlers/sus-sync.mjs";
-import { PG_SKIP, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const threadUrl = new URL("./helpers/sus-sync-lento.mjs", import.meta.url);
 
@@ -39,7 +39,7 @@ test("sus.sync em thread: parar() termina a thread e o handler lança SusSyncInt
   assert.ok(Date.now() - t0 < 3000, "terminou na hora, sem esperar os 10 s");
 });
 
-test("pg-boss: stop() da fila (SIGTERM do worker) devolve o sus.sync em andamento para retentativa", { skip: PG_SKIP }, async () => {
+test("pg-boss: stop() da fila (SIGTERM do worker) devolve o sus.sync em andamento para retentativa", async () => {
   const banco = await criarBancoDeTeste();
   const jobs = await createJobs({ databaseUrl: banco.url, pollingIntervalSeconds: 0.5, log: {} });
   try {

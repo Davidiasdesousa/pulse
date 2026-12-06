@@ -9,13 +9,13 @@
  *   para a equipe quando nao sabe. Para a IA vai so o necessario (nada de prontuario).
  */
 import crypto from "node:crypto";
-import { ordemMensagem } from "./db.mjs";
+import { forNoKeyUpdate, forUpdate } from "./data/locks.mjs";
 import { humanizeText } from "./humanize.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
 import { isProduction } from "./security.mjs";
-import { QUEUES, createMemoryJobs } from "./jobs/boss.mjs";
-import { DOLAR_PADRAO, MODELOS_SUGERIDOS, ensureIaUsageTable, gastoDoMesCents, precoDoModelo, registrarUso, resumoGastosIa } from "./ia-custos.mjs";
+import { QUEUES } from "./jobs/boss.mjs";
+import { DOLAR_PADRAO, MODELOS_SUGERIDOS, gastoDoMesCents, precoDoModelo, registrarUso, resumoGastosIa } from "./ia-custos.mjs";
 
 export const AI_PROVIDERS = {
   anthropic: { label: "Anthropic (Claude)", defaultModel: "claude-sonnet-5-5", needsKey: true },
@@ -140,47 +140,13 @@ function allowPrivateAiUrl() {
   return !isProduction();
 }
 
-export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args), jobs = null } = {}) {
-  // Fila do debounce (M3-T3). Sem fila do app (testes que montam o servico sozinho): uma fila
-  // no processo, com o handler registrado aqui mesmo.
-  const filaPropria = !jobs;
-  const fila = jobs || createMemoryJobs({ log });
-  if (db.dialect === "sqlite") {
-    // M2-T7: remover ramo sqlite (Postgres: o schema vem das migracoes)
-    db.raw.exec(`
-      CREATE TABLE IF NOT EXISTS clinic_ai (
-        clinic_id TEXT PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
-        config_enc TEXT NOT NULL DEFAULT '',
-        settings_json TEXT NOT NULL DEFAULT '{}',
-        updated_at TEXT NOT NULL
-      )
-    `);
-
-    // Agentes de IA: cada um com nome, instruções e setor. Entram na distribuição como um atendente.
-    db.raw.exec(`
-      CREATE TABLE IF NOT EXISTS wa_ai_agents (
-        id TEXT PRIMARY KEY,
-        clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        instructions TEXT NOT NULL DEFAULT '',
-        department_id TEXT DEFAULT NULL,
-        active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL
-      )
-    `);
-    ensureIaUsageTable(db.raw);
-    try {
-      db.raw.prepare("SELECT model FROM wa_ai_agents LIMIT 1").get();
-    } catch {
-      db.raw.exec("ALTER TABLE wa_ai_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''");
-    }
-    try {
-      db.raw.prepare("SELECT assigned_agent_id FROM wa_contacts LIMIT 1").get();
-    } catch {
-      db.raw.exec("ALTER TABLE wa_contacts ADD COLUMN assigned_agent_id TEXT DEFAULT NULL");
-    }
-  }
-
+/**
+ * `jobs`: a fila do app (pg-boss). A resposta da IA e a mensagem de regra saem pelo job `ai.reply`,
+ * que o worker consome com `processReplyJob` (registrado em `jobs/handlers`).
+ */
+export function createAiService(db, wa, { log = console, fetchImpl = (...args) => globalThis.fetch(...args), jobs } = {}) {
+  if (!jobs) throw new Error("createAiService: jobs (fila do app) obrigatorio");
+  const fila = jobs;
   /** Ponte com o multiatendimento (atendimento.mjs liga isto): passar para a equipe e trocar de setor. */
   let teamBridge = { handoff: () => {}, route: () => false };
   function setTeamBridge(bridge) {
@@ -227,7 +193,7 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
     const modelo = String(model || "").trim().slice(0, 120);
     if (id) {
       await db.tx(async (tx) => {
-        const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [id, clinicId]);
+        const cur = await tx.one(`SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [id, clinicId]);
         if (!cur) throw fail(404, "Agente não encontrado.", "NOT_FOUND");
         await tx.run("UPDATE wa_ai_agents SET name = ?, instructions = ?, department_id = ?, active = ?, model = ? WHERE id = ?", [cleanName, text, dep, on, modelo, id]);
         // Desligado ou mudou de setor: as conversas dele voltam para a fila do setor.
@@ -251,7 +217,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
 
   async function deleteAgent(clinicId, agentId) {
     await db.tx(async (tx) => {
-      const cur = await tx.one("SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?", [agentId, clinicId]);
+      // FOR UPDATE (nao NO KEY): esta tx apaga a linha.
+      const cur = await tx.one(`SELECT id FROM wa_ai_agents WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [agentId, clinicId]);
       if (!cur) throw Object.assign(new Error("Agente não encontrado."), { status: 404, code: "NOT_FOUND" });
       await tx.run("UPDATE wa_contacts SET assigned_agent_id = NULL WHERE clinic_id = ? AND assigned_agent_id = ?", [clinicId, agentId]);
       await tx.run("DELETE FROM wa_ai_agents WHERE id = ?", [agentId]);
@@ -264,6 +231,12 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   // ---------------------------------------------------------------------------
   // Configuracao
   // ---------------------------------------------------------------------------
+
+  /** Dentro de uma tx: garante a linha de clinic_ai e a trava (D20) antes de ler-mesclar-gravar. */
+  async function travarRow(tx, clinicId) {
+    await getRow(clinicId);
+    await tx.one(`SELECT clinic_id FROM clinic_ai WHERE clinic_id = ?${forNoKeyUpdate(tx)}`, [clinicId]);
+  }
 
   async function getRow(clinicId) {
     let row = await db.one("SELECT * FROM clinic_ai WHERE clinic_id = ?", [clinicId]);
@@ -363,8 +336,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
   async function salvarSettings(clinicId, input = {}) {
     // Le-mescla-grava na mesma tx: gravacoes simultaneas nao perdem campos umas das outras.
     return await db.tx(async (tx) => {
+      await travarRow(tx, clinicId);
       const next = calcSettings(await lerSettings(clinicId), input);
-      await getRow(clinicId);
       await tx.run("UPDATE clinic_ai SET settings_json = ?, updated_at = ? WHERE clinic_id = ?", [
         JSON.stringify(next),
         new Date().toISOString(),
@@ -442,8 +415,8 @@ export function createAiService(db, wa, { log = console, fetchImpl = (...args) =
 
   async function salvarProviderConfig(clinicId, input = {}) {
     return await db.tx(async (tx) => {
+      await travarRow(tx, clinicId);
       const next = calcProviderConfig(await lerProviderConfig(clinicId), input);
-      await getRow(clinicId);
       await tx.run("UPDATE clinic_ai SET config_enc = ?, updated_at = ? WHERE clinic_id = ?", [
         encryptJson(next),
         new Date().toISOString(),
@@ -690,7 +663,7 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
   async function buildHistory(contactId) {
     const rows = (
       await db.all(
-        `SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, ${ordemMensagem(db)} DESC LIMIT 16`,
+        `SELECT direction, body, meta_json FROM wa_messages WHERE contact_id = ? AND direction IN ('in', 'out') AND status != 'failed' ORDER BY created_at DESC, seq DESC LIMIT 16`,
         [contactId],
       )
     ).reverse();
@@ -927,7 +900,6 @@ ${settings.instructions ? `\nINSTRUÇÕES DA CLÍNICA:\n${settings.instructions}
     }
     return { respondido: true };
   }
-  if (filaPropria) fila.handle(QUEUES.AI_REPLY, processReplyJob);
 
   /** Atendente respondeu (pelo Pulso ou pelo celular): a IA sai de cena por um tempo. */
   async function onHumanReply({ clinicId, contactId }) {

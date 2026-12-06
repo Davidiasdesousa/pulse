@@ -22,7 +22,6 @@ import {
   getSetupToken,
   isDemoEnabled,
   isSetupTokenRequired,
-  ensureOrigemTabela,
   lembrarOrigem,
 } from "./security.mjs";
 
@@ -135,17 +134,14 @@ const rlTake = (agora, expira) => `${rlUpsert(agora, expira)}
   RETURNING count, window_id`;
 
 /** "Agora" em ms desde a epoca, no relogio do banco. */
-const agoraMsSql = (db) =>
-  db.dialect === "postgres"
-    ? "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)"
-    : "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"; // M2-T7: remover ramo sqlite
+const AGORA_MS_SQL = "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
 
 function createDbRateLimiter({ db, windowMs, maxAttempts, scope, now }) {
   const chave = (key) => (scope ? `${scope}|${key}` : String(key));
   const novaJanela = () => crypto.randomBytes(8).toString("hex");
   const janela = Math.max(1, Math.round(Number(windowMs)));
   // Relogio do banco (padrao) ou o injetado (testes): o mesmo SQL, com o instante como parametro.
-  const agoraSql = now ? "?" : agoraMsSql(db);
+  const agoraSql = now ? "?" : AGORA_MS_SQL;
   const expiraSql = now ? "?" : `${agoraSql} + ${janela}`;
   const instantes = () => (now ? [now(), now() + janela] : []);
   const UPSERT = rlUpsert(agoraSql, expiraSql);
@@ -711,7 +707,6 @@ async function ensureDemoMember(db, key) {
 }
 
 export async function hardenInstallation(db, { log = console } = {}) {
-  if (db.dialect === "sqlite") ensureOrigemTabela(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   if (!isDemoEnabled()) {
     // Equipe da demo fora do ar quando a demo está desligada.
     for (const p of Object.values(DEMO_TEAM)) {
@@ -869,6 +864,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
 
     // Contagem de usuarios + insercao na mesma transacao: setups simultaneos criam um so dono.
     const created = await db.tx(async (tx) => {
+      // Postgres (D20): trava a tabela contra INSERT de qualquer origem ate o COMMIT; dois
+      // setups (ou setup e outro cadastro) fazem fila e o segundo ve a contagem certa.
+      await tx.run("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
       const count = (await tx.one("SELECT COUNT(*) AS total FROM users"))?.total || 0;
       if (count > 0) return false;
       const firstClinic = await tx.one("SELECT id FROM clinics ORDER BY created_at ASC LIMIT 1");

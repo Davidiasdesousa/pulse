@@ -11,7 +11,7 @@ export const WEBHOOK_LOGS_DIAS = 90;
  * (`conversation_viewers`) com mais de 60 s e `webhook_logs` com mais de 90 dias. Devolve
  * quantas linhas saíram de cada tabela (fica no job).
  *
- * @param {{ db: import("../../data/db.mjs").Db, log?: any }} deps
+ * @param {{ db: import("../../data/types.mjs").Db, log?: any }} deps
  * @param {{ agora?: () => number }} [opts]
  */
 export function createHousekeepingHandler({ db, log = console }, { agora = Date.now } = {}) {

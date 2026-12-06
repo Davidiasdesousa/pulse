@@ -2,7 +2,6 @@ import { audit, origemDoPainel } from "./security.mjs";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { createActiveClinicMiddleware, createRequireAuth, hasClinicalAccess, listClinicsForUser } from "./auth.mjs";
 import { CLINICAL_PATIENT_BODY_FIELDS } from "./fila.mjs";
@@ -19,9 +18,10 @@ import {
   toSaoPauloIso,
 } from "./routes-public.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
-import { openSusDatabase, resolveSusDbPath } from "./datasus.mjs";
+import { openSusDatabase, openSusDatabaseReadOnly, resolveSusDbPath } from "./datasus.mjs";
 import { countClinicSusAlerts } from "./sus-clinica.mjs";
 import { touchProblemFromNote } from "./problemas.mjs";
+import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -413,7 +413,7 @@ async function promotePatientStage(db, patientId, targetStage, note, by = "siste
   if (!patientId || !STAGE_KEYS.has(targetStage)) return;
   // Leitura e escrita dependente na mesma transacao (D20).
   await db.tx(async (tx) => {
-    const row = await tx.one("SELECT id, stage, stage_history_json FROM patients WHERE id = ? LIMIT 1", [patientId]);
+    const row = await tx.one(`SELECT id, stage, stage_history_json FROM patients WHERE id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [patientId]);
     if (!row) return;
     const currentOrder = STAGE_ORDER[row.stage] ?? -1;
     const targetOrder = STAGE_ORDER[targetStage] ?? -1;
@@ -510,7 +510,7 @@ function readSusOverviewSummary() {
 
   let susDb = null;
   try {
-    susDb = new DatabaseSync(susDbPath, { readOnly: true });
+    susDb = openSusDatabaseReadOnly(susDbPath);
     const tables = new Set(
       susDb
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -1387,6 +1387,8 @@ export function createAdminRouter(db) {
         const notes = String(body.notes || "").trim().slice(0, 500);
         // Rechecagem de conflito na mesma transacao da escrita (D20): duas requisicoes simultaneas.
         const conflito = await db.tx(async (tx) => {
+          // Trava a agenda do profissional antes de reler o conflito (D20, Postgres).
+          await lockResource(tx, "agenda", professional.id);
           if (!allowOverlap) {
             const recheck = await findAppointmentConflict(tx, clinic.id, professional.id, startsIso, endsIso);
             if (recheck.conflict) return recheck.conflict;
@@ -1489,6 +1491,12 @@ export function createAdminRouter(db) {
 
       // Rechecagem de conflito na mesma transacao da escrita (D20): duas requisicoes simultaneas.
       const conflito = await db.tx(async (tx) => {
+        // Travas antes das releituras (D20, Postgres): agenda do profissional e, no paciente
+        // novo, o telefone na clinica. lockResources ordena (agenda < paciente-tel).
+        await lockResources(tx, [
+          ["agenda", professional.id],
+          ...(novoPaciente ? [["paciente-tel", `${clinic.id}:${novoPaciente.pPhone}`]] : []),
+        ]);
         if (!allowOverlap) {
           const recheck = await findAppointmentConflict(tx, clinic.id, professional.id, startsIso, endsIso);
           if (recheck.conflict) return recheck.conflict;
@@ -1715,119 +1723,144 @@ export function createAdminRouter(db) {
     let statusAntes = current.status;
     let statusDepois = current.status;
     // Rechecagem de conflito na mesma transacao da escrita (D20).
-    const conflito = await db.tx(async (tx) => {
-      // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx (ex.: cancelamento ou
-      // remarcacao publica concorrente nao e desfeita por uma edicao de duracao/notas).
-      // Cada campo de horario e resolvido sozinho: corpo ?? linha relida.
-      const fresh = (await tx.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
-      const nextStatus = body.status !== undefined ? body.status : fresh.status;
-      statusAntes = fresh.status;
-      statusDepois = nextStatus;
-      const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : fresh.title;
-      const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : fresh.notes;
-      const nextComplaint =
-        body.chiefComplaint !== undefined
-          ? String(body.chiefComplaint).trim().slice(0, 400)
-          : fresh.chief_complaint;
-      const nextPriceCents =
-        body.priceCents !== undefined ? Math.max(0, Number(body.priceCents)) : fresh.price_cents;
-      const nextDepositCents =
-        body.depositCents !== undefined ? Math.max(0, Number(body.depositCents)) : fresh.deposit_cents;
-      const nextCalledRoom =
-        body.calledRoom !== undefined ? String(body.calledRoom).trim().slice(0, 80) : fresh.called_room;
-      const confirmedAt =
-        nextStatus === "confirmed" && !fresh.confirmed_at ? nowIso : fresh.confirmed_at;
-      const checkedInAt =
-        nextStatus === "waiting" && !fresh.checked_in_at ? nowIso : fresh.checked_in_at;
-      const calledAt = nextStatus === "called" && !fresh.called_at ? nowIso : fresh.called_at;
-      const profId = body.professionalId ? String(body.professionalId).trim() : fresh.professional_id;
-      const startsIso = bodyStartsIso ?? fresh.starts_at;
-      const durMin = bodyDurationMin ?? fresh.duration_min;
-      // Fim: endsAt do corpo; senao inicio + duracao quando o corpo mexeu em um dos dois; senao o fim atual.
-      const endsIso =
-        body.endsAt !== undefined
-          ? toSaoPauloIso(body.endsAt)
-          : bodyStartsIso !== null || bodyDurationMin !== null
-            ? toSaoPauloIso(new Date(new Date(startsIso).getTime() + durMin * 60 * 1000))
-            : fresh.ends_at;
-      if (!endsIso || new Date(endsIso).getTime() <= new Date(startsIso).getTime()) {
-        fimInvalido = true;
-        return null;
-      }
-      const timeChangedFresh =
-        startsIso !== fresh.starts_at || endsIso !== fresh.ends_at || profId !== fresh.professional_id;
-      if (timeChangedFresh && !body.allowOverlap) {
-        const recheck = await findAppointmentConflict(
-          tx,
-          clinic.id,
-          profId,
-          startsIso,
-          endsIso,
-          current.id,
-        );
-        if (recheck.conflict) return recheck.conflict;
-      }
-      await tx.run(`
-        UPDATE appointments
-        SET
-          professional_id = ?,
-          title = ?,
-          starts_at = ?,
-          ends_at = ?,
-          duration_min = ?,
-          status = ?,
-          price_cents = ?,
-          deposit_cents = ?,
-          confirmed_at = ?,
-          checked_in_at = ?,
-          called_at = ?,
-          called_room = ?,
-          chief_complaint = ?,
-          notes = ?,
-          updated_at = ?
-        WHERE id = ? AND clinic_id = ?
-      `, [profId,
-        nextTitle,
-        startsIso,
-        endsIso,
-        durMin,
-        nextStatus,
-        nextPriceCents,
-        nextDepositCents,
-        confirmedAt,
-        checkedInAt,
-        calledAt,
-        nextCalledRoom,
-        nextComplaint,
-        nextNotes,
-        nowIso,
-        current.id,
-        clinic.id,]);
-
-      if (current.patient_id) {
-        if (nextStatus === "completed") {
-          await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [startsIso,
+    const REPETIR = new Error("PATCH /appointments: repetir a tx com mais agendas travadas");
+    const agendasExtras = [];
+    let conflito = null;
+    for (let tentativa = 0; ; tentativa += 1) {
+      fimInvalido = false;
+      try {
+        conflito = await db.tx(async (tx) => {
+          // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx (ex.: cancelamento ou
+          // remarcacao publica concorrente nao e desfeita por uma edicao de duracao/notas).
+          // Cada campo de horario e resolvido sozinho: corpo ?? linha relida.
+          // Travas (D20, Postgres): agenda do profissional atual e do novo (ordem canonica), depois
+          // a linha da consulta.
+          const travadas = new Set([current.professional_id, nextProfessionalId, ...agendasExtras]);
+          await lockResources(tx, [...travadas].map((id) => ["agenda", id]));
+          const fresh = (await tx.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [current.id, clinic.id])) || current;
+          const nextStatus = body.status !== undefined ? body.status : fresh.status;
+          statusAntes = fresh.status;
+          statusDepois = nextStatus;
+          const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 140) : fresh.title;
+          const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : fresh.notes;
+          const nextComplaint =
+            body.chiefComplaint !== undefined
+              ? String(body.chiefComplaint).trim().slice(0, 400)
+              : fresh.chief_complaint;
+          const nextPriceCents =
+            body.priceCents !== undefined ? Math.max(0, Number(body.priceCents)) : fresh.price_cents;
+          const nextDepositCents =
+            body.depositCents !== undefined ? Math.max(0, Number(body.depositCents)) : fresh.deposit_cents;
+          const nextCalledRoom =
+            body.calledRoom !== undefined ? String(body.calledRoom).trim().slice(0, 80) : fresh.called_room;
+          const confirmedAt =
+            nextStatus === "confirmed" && !fresh.confirmed_at ? nowIso : fresh.confirmed_at;
+          const checkedInAt =
+            nextStatus === "waiting" && !fresh.checked_in_at ? nowIso : fresh.checked_in_at;
+          const calledAt = nextStatus === "called" && !fresh.called_at ? nowIso : fresh.called_at;
+          const profId = body.professionalId ? String(body.professionalId).trim() : fresh.professional_id;
+          // Profissional trocado por outra edicao no meio-tempo: a agenda dele nao esta travada. Trava
+          // consultiva depois da trava de linha quebraria a ordem fixa; desfaz e repete a tx com o
+          // conjunto maior (depois de 3 voltas, trava assim mesmo).
+          if (!travadas.has(profId)) {
+            if (tentativa < 3) {
+              agendasExtras.push(profId);
+              throw REPETIR;
+            }
+            await lockResource(tx, "agenda", profId);
+          }
+          const startsIso = bodyStartsIso ?? fresh.starts_at;
+          const durMin = bodyDurationMin ?? fresh.duration_min;
+          // Fim: endsAt do corpo; senao inicio + duracao quando o corpo mexeu em um dos dois; senao o fim atual.
+          const endsIso =
+            body.endsAt !== undefined
+              ? toSaoPauloIso(body.endsAt)
+              : bodyStartsIso !== null || bodyDurationMin !== null
+                ? toSaoPauloIso(new Date(new Date(startsIso).getTime() + durMin * 60 * 1000))
+                : fresh.ends_at;
+          if (!endsIso || new Date(endsIso).getTime() <= new Date(startsIso).getTime()) {
+            fimInvalido = true;
+            return null;
+          }
+          const timeChangedFresh =
+            startsIso !== fresh.starts_at || endsIso !== fresh.ends_at || profId !== fresh.professional_id;
+          if (timeChangedFresh && !body.allowOverlap) {
+            const recheck = await findAppointmentConflict(
+              tx,
+              clinic.id,
+              profId,
+              startsIso,
+              endsIso,
+              current.id,
+            );
+            if (recheck.conflict) return recheck.conflict;
+          }
+          await tx.run(`
+            UPDATE appointments
+            SET
+              professional_id = ?,
+              title = ?,
+              starts_at = ?,
+              ends_at = ?,
+              duration_min = ?,
+              status = ?,
+              price_cents = ?,
+              deposit_cents = ?,
+              confirmed_at = ?,
+              checked_in_at = ?,
+              called_at = ?,
+              called_room = ?,
+              chief_complaint = ?,
+              notes = ?,
+              updated_at = ?
+            WHERE id = ? AND clinic_id = ?
+          `, [profId,
+            nextTitle,
+            startsIso,
+            endsIso,
+            durMin,
+            nextStatus,
+            nextPriceCents,
+            nextDepositCents,
+            confirmedAt,
+            checkedInAt,
+            calledAt,
+            nextCalledRoom,
+            nextComplaint,
+            nextNotes,
             nowIso,
-            current.patient_id,]);
-          await promotePatientStage(
-            tx,
-            current.patient_id,
-            "avaliado",
-            `Atendimento concluido (${nextTitle})`,
-            req.user?.name || "admin",
-          );
-        } else if (nextStatus === "confirmed") {
-          await promotePatientStage(
-            tx,
-            current.patient_id,
-            "confirmado",
-            "Consulta confirmada na agenda",
-            req.user?.name || "admin",
-          );
-        }
+            current.id,
+            clinic.id,]);
+
+          if (current.patient_id) {
+            if (nextStatus === "completed") {
+              await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [startsIso,
+                nowIso,
+                current.patient_id,]);
+              await promotePatientStage(
+                tx,
+                current.patient_id,
+                "avaliado",
+                `Atendimento concluido (${nextTitle})`,
+                req.user?.name || "admin",
+              );
+            } else if (nextStatus === "confirmed") {
+              await promotePatientStage(
+                tx,
+                current.patient_id,
+                "confirmado",
+                "Consulta confirmada na agenda",
+                req.user?.name || "admin",
+              );
+            }
+          }
+          return null;
+        });
+        break;
+      } catch (e) {
+        if (e !== REPETIR) throw e;
       }
-      return null;
-    });
+    }
     if (fimInvalido) {
       return res.status(400).json({ error: "Horario final invalido.", code: "INVALID_END_TIME" });
     }
@@ -1908,38 +1941,44 @@ export function createAdminRouter(db) {
       return res.status(400).json({ error: "Status invalido.", code: "INVALID_STATUS" });
     }
 
-    const current = await db.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
-    if (!current) {
+    const nowIso = new Date().toISOString();
+    // Releitura travada e escritas numa tx (D20): os campos que nao mudam saem da linha atual,
+    // nao de uma leitura velha (ex.: remarcacao ou cancelamento no meio-tempo).
+    const out = await db.tx(async (tx) => {
+      const current = await tx.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.id, clinic.id]);
+      if (!current) return null;
+      const prof = await tx.one("SELECT room_name FROM professionals WHERE id = ?", [current.professional_id]);
+
+      const confirmedAt = status === "confirmed" ? current.confirmed_at || nowIso : current.confirmed_at;
+      const checkedInAt = status === "waiting" ? current.checked_in_at || nowIso : current.checked_in_at;
+      const calledAt = status === "called" ? nowIso : current.called_at;
+      const calledRoom =
+        status === "called"
+          ? String(req.body?.roomName || current.called_room || prof?.room_name || "Consultorio 01").slice(0, 80)
+          : current.called_room;
+
+      await tx.run(`
+        UPDATE appointments
+        SET status = ?, confirmed_at = ?, checked_in_at = ?, called_at = ?, called_room = ?, updated_at = ?
+        WHERE id = ?
+      `, [status, confirmedAt, checkedInAt, calledAt, calledRoom, nowIso, current.id]);
+
+      if (current.patient_id) {
+        if (status === "completed") {
+          await tx.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [current.starts_at,
+            nowIso,
+            current.patient_id,]);
+          await promotePatientStage(tx, current.patient_id, "avaliado", "Consulta concluida", req.user?.name || "admin");
+        } else if (status === "confirmed") {
+          await promotePatientStage(tx, current.patient_id, "confirmado", "Consulta confirmada", req.user?.name || "admin");
+        }
+      }
+      return { current, calledRoom };
+    });
+    if (!out) {
       return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
     }
-
-    const nowIso = new Date().toISOString();
-    const prof = await db.one("SELECT room_name FROM professionals WHERE id = ?", [current.professional_id]);
-
-    const confirmedAt = status === "confirmed" ? current.confirmed_at || nowIso : current.confirmed_at;
-    const checkedInAt = status === "waiting" ? current.checked_in_at || nowIso : current.checked_in_at;
-    const calledAt = status === "called" ? nowIso : current.called_at;
-    const calledRoom =
-      status === "called"
-        ? String(req.body?.roomName || current.called_room || prof?.room_name || "Consultorio 01").slice(0, 80)
-        : current.called_room;
-
-    await db.run(`
-      UPDATE appointments
-      SET status = ?, confirmed_at = ?, checked_in_at = ?, called_at = ?, called_room = ?, updated_at = ?
-      WHERE id = ?
-    `, [status, confirmedAt, checkedInAt, calledAt, calledRoom, nowIso, current.id]);
-
-    if (current.patient_id) {
-      if (status === "completed") {
-        await db.run("UPDATE patients SET last_visit_at = ?, updated_at = ? WHERE id = ?", [current.starts_at,
-          nowIso,
-          current.patient_id,]);
-        await promotePatientStage(db, current.patient_id, "avaliado", "Consulta concluida", req.user?.name || "admin");
-      } else if (status === "confirmed") {
-        await promotePatientStage(db, current.patient_id, "confirmado", "Consulta confirmada", req.user?.name || "admin");
-      }
-    }
+    const { current, calledRoom } = out;
 
     const updatedRow = await db.one(`
         SELECT
@@ -1973,24 +2012,24 @@ export function createAdminRouter(db) {
   router.post("/appointments/:id/checkin", async (req, res) => {
     const clinic = req.clinic;
     const baseOrigin = getBaseOrigin(req);
-    const current = await db.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
-    if (!current) {
-      return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
-    }
-    if (current.kind === "block") {
-      return res.status(400).json({ error: "Bloqueios nao possuem check-in.", code: "IS_BLOCK" });
-    }
-
     const nowIso = new Date().toISOString();
-    await db.run(`
-      UPDATE appointments
-      SET status = 'waiting', checked_in_at = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
-      WHERE id = ?
-    `, [nowIso, nowIso, nowIso, current.id]);
-
-    if (current.patient_id) {
-      await promotePatientStage(db, current.patient_id, "confirmado", "Check-in na recepcao", req.user?.name || "admin");
-    }
+    // Releitura travada, checagens e escritas numa tx (D20).
+    const out = await db.tx(async (tx) => {
+      const current = await tx.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.id, clinic.id]);
+      if (!current) return { erro: [404, { error: "Agendamento nao encontrado.", code: "NOT_FOUND" }] };
+      if (current.kind === "block") return { erro: [400, { error: "Bloqueios nao possuem check-in.", code: "IS_BLOCK" }] };
+      await tx.run(`
+        UPDATE appointments
+        SET status = 'waiting', checked_in_at = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
+        WHERE id = ?
+      `, [nowIso, nowIso, nowIso, current.id]);
+      if (current.patient_id) {
+        await promotePatientStage(tx, current.patient_id, "confirmado", "Check-in na recepcao", req.user?.name || "admin");
+      }
+      return { current };
+    });
+    if (out.erro) return res.status(out.erro[0]).json(out.erro[1]);
+    const { current } = out;
 
     const updatedRow = await db.one(`
         SELECT
@@ -2024,30 +2063,30 @@ export function createAdminRouter(db) {
   router.post("/appointments/:id/call-tv", async (req, res) => {
     const clinic = req.clinic;
     const baseOrigin = getBaseOrigin(req);
-    const current = await db.one("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
-    if (!current) {
-      return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
-    }
-    if (current.kind === "block") {
-      return res.status(400).json({ error: "Bloqueios nao podem ser chamados na TV.", code: "IS_BLOCK" });
-    }
-
-    const prof = await db.one("SELECT name, room_name FROM professionals WHERE id = ?", [current.professional_id]);
-    const roomName = String(req.body?.roomName || prof?.room_name || current.called_room || "Consultorio 01")
-      .trim()
-      .slice(0, 80);
     const nowIso = new Date().toISOString();
-
-    await db.run(`
-      UPDATE appointments
-      SET
-        status = 'called',
-        called_at = ?,
-        called_room = ?,
-        checked_in_at = COALESCE(checked_in_at, ?),
-        updated_at = ?
-      WHERE id = ?
-    `, [nowIso, roomName, nowIso, nowIso, current.id]);
+    // Releitura travada, checagens e escrita numa tx (D20).
+    const out = await db.tx(async (tx) => {
+      const current = await tx.one(`SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.id, clinic.id]);
+      if (!current) return { erro: [404, { error: "Agendamento nao encontrado.", code: "NOT_FOUND" }] };
+      if (current.kind === "block") return { erro: [400, { error: "Bloqueios nao podem ser chamados na TV.", code: "IS_BLOCK" }] };
+      const prof = await tx.one("SELECT name, room_name FROM professionals WHERE id = ?", [current.professional_id]);
+      const roomName = String(req.body?.roomName || prof?.room_name || current.called_room || "Consultorio 01")
+        .trim()
+        .slice(0, 80);
+      await tx.run(`
+        UPDATE appointments
+        SET
+          status = 'called',
+          called_at = ?,
+          called_room = ?,
+          checked_in_at = COALESCE(checked_in_at, ?),
+          updated_at = ?
+        WHERE id = ?
+      `, [nowIso, roomName, nowIso, nowIso, current.id]);
+      return { current, prof, roomName };
+    });
+    if (out.erro) return res.status(out.erro[0]).json(out.erro[1]);
+    const { current, prof, roomName } = out;
 
     const updatedRow = await db.one(`
         SELECT
@@ -2109,7 +2148,7 @@ export function createAdminRouter(db) {
 
     // Leitura do status, da transacao existente e escrita dependente na mesma transacao (D20).
     await db.tx(async (tx) => {
-      const fresh = (await tx.one("SELECT status FROM appointments WHERE id = ?", [current.id])) || current;
+      const fresh = (await tx.one(`SELECT status FROM appointments WHERE id = ?${forNoKeyUpdate(tx)}`, [current.id])) || current;
       const nextStatus = fresh.status === "scheduled" ? "confirmed" : fresh.status;
       await tx.run(`
         UPDATE appointments
@@ -2125,9 +2164,9 @@ export function createAdminRouter(db) {
 
       const existingTx = await tx.one(`
           SELECT id FROM transactions
-          WHERE appointment_id = ? AND category = 'sinal_pix'
+          WHERE appointment_id = ? AND clinic_id = ? AND category = 'sinal_pix'
           ORDER BY created_at DESC LIMIT 1
-        `, [current.id]);
+        `, [current.id, clinic.id]);
 
       if (existingTx) {
         await tx.run(`
@@ -2368,6 +2407,8 @@ export function createAdminRouter(db) {
 
     // Checagem de duplicidade e insercao na mesma transacao (D20).
     const duplicate = await db.tx(async (tx) => {
+      // Trava o telefone na clinica antes da releitura (D20, Postgres).
+      await lockResource(tx, "paciente-tel", `${clinic.id}:${phone}`);
       const dup = await tx.one("SELECT id, name, phone, stage FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
       if (dup) return dup;
       await tx.run(`
@@ -2641,7 +2682,9 @@ export function createAdminRouter(db) {
     const clash = await db.tx(async (tx) => {
       // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx: uma escrita concorrente
       // (POST /patients/:id/stage, triagem publica) nao e sobrescrita por um PATCH que nao a pediu.
-      const fresco = (await tx.one("SELECT * FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      // Travas (D20, Postgres): o telefone novo na clinica, depois a linha do paciente.
+      if (body.phone !== undefined) await lockResource(tx, "paciente-tel", `${clinic.id}:${nextPhone}`);
+      const fresco = (await tx.one(`SELECT * FROM patients WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [current.id, clinic.id])) || current;
       const phoneFinal = body.phone !== undefined ? nextPhone : fresco.phone;
       if (phoneFinal !== fresco.phone) {
         const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, phoneFinal, current.id]);
@@ -2763,6 +2806,8 @@ export function createAdminRouter(db) {
     // Contagem e escrita dependente (arquivar ou apagar) na mesma transacao (D20).
     const temProntuario = await db.tx(async (tx) => {
       // Sem try/catch: no Postgres um erro de SQL aborta a transação inteira. Todas as tabelas vêm da baseline.
+      // Linha do paciente travada (D20): um registro clinico novo (FK) espera a decisao.
+      await tx.one(`SELECT id FROM patients WHERE id = ? AND clinic_id = ?${forUpdate(tx)}`, [current.id, clinic.id]);
       const conta = async (sql) => Number((await tx.one(sql, [current.id])).n) || 0;
       const tem =
         (await conta("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?")) +
@@ -2832,7 +2877,7 @@ export function createAdminRouter(db) {
     for (const c of contatos) {
       dados.whatsapp.push({
         contato: c,
-        mensagens: await todos("SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at", c.id, clinic.id),
+        mensagens: await todos(`SELECT direction, author, body, created_at FROM wa_messages WHERE contact_id = ? AND clinic_id = ? ORDER BY created_at, seq`, c.id, clinic.id),
       });
     }
     await audit(db, req, "patient.export", { userId: req.user.id, clinicId: clinic.id, status: 200, meta: { patientId: patient.id } });
@@ -2865,7 +2910,7 @@ export function createAdminRouter(db) {
     const nowIso = new Date().toISOString();
     // Leitura do historico e UPDATE na mesma transacao (D20).
     const nextHistory = await db.tx(async (tx) => {
-      const fresh = (await tx.one("SELECT stage, stage_history_json FROM patients WHERE id = ? AND clinic_id = ?", [current.id, clinic.id])) || current;
+      const fresh = (await tx.one(`SELECT stage, stage_history_json FROM patients WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [current.id, clinic.id])) || current;
       const history = appendStageHistory(fresh.stage_history_json, {
         from: fresh.stage,
         stage,
@@ -3193,46 +3238,50 @@ export function createAdminRouter(db) {
         pixQrDataUrl = pix.qrDataUrl;
       }
 
-      await db.run(`
-        INSERT INTO proposals (
-          id, clinic_id, patient_id, professional_id, token, title, summary,
-          items_json, total_cents, discount_cents, final_cents, deposit_cents,
-          installments_label, guarantee_text, status, pix_txid, pix_payload,
-          valid_until, sent_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `, [proposalId,
-        clinic.id,
-        patient.id,
-        professionalId,
-        token,
-        title.slice(0, 180),
-        String(body.summary || "").trim().slice(0, 1000),
-        JSON.stringify(items),
-        totalCents,
-        discountCents,
-        finalCents,
-        depositCents,
-        String(body.installmentsLabel || "Ate 6x sem juros ou 10% a vista no Pix").trim().slice(0, 180),
-        String(body.guaranteeText || "Acompanhamento de retorno incluso por 90 dias.").trim().slice(0, 400),
-        status,
-        pixTxid,
-        pixPayload,
-        validUntil,
-        status === "sent" ? nowIso : null,
-        nowIso,
-        nowIso,]);
+      // Proposta, valor estimado e etapa do paciente juntos (D20).
+      await db.tx(async (tx) => {
+        await tx.run(`
+          INSERT INTO proposals (
+            id, clinic_id, patient_id, professional_id, token, title, summary,
+            items_json, total_cents, discount_cents, final_cents, deposit_cents,
+            installments_label, guarantee_text, status, pix_txid, pix_payload,
+            valid_until, sent_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [proposalId,
+          clinic.id,
+          patient.id,
+          professionalId,
+          token,
+          title.slice(0, 180),
+          String(body.summary || "").trim().slice(0, 1000),
+          JSON.stringify(items),
+          totalCents,
+          discountCents,
+          finalCents,
+          depositCents,
+          String(body.installmentsLabel || "Ate 6x sem juros ou 10% a vista no Pix").trim().slice(0, 180),
+          String(body.guaranteeText || "Acompanhamento de retorno incluso por 90 dias.").trim().slice(0, 400),
+          status,
+          pixTxid,
+          pixPayload,
+          validUntil,
+          status === "sent" ? nowIso : null,
+          nowIso,
+          nowIso,]);
 
-      const nextEstimated = Math.max(Number(patient.estimated_value_cents || 0), finalCents);
-      await db.run("UPDATE patients SET estimated_value_cents = ?, updated_at = ? WHERE id = ?", [nextEstimated,
-        nowIso,
-        patient.id,]);
-      await promotePatientStage(
-        db,
-        patient.id,
-        "avaliado",
-        `Proposta criada: ${title} (${formatMoneyBr(finalCents)})`,
-        req.user?.name || "admin",
-      );
+        // Maior valor estimado decidido no proprio UPDATE (D20): sem ler-e-gravar com valor velho.
+        await tx.run(
+          "UPDATE patients SET estimated_value_cents = CASE WHEN COALESCE(estimated_value_cents, 0) >= ? THEN estimated_value_cents ELSE ? END, updated_at = ? WHERE id = ?",
+          [finalCents, finalCents, nowIso, patient.id],
+        );
+        await promotePatientStage(
+          tx,
+          patient.id,
+          "avaliado",
+          `Proposta criada: ${title} (${formatMoneyBr(finalCents)})`,
+          req.user?.name || "admin",
+        );
+      });
 
       const createdRow = await db.one(`
           SELECT pr.*, p.name AS patient_name, p.phone AS patient_phone, prof.name AS professional_name
@@ -3284,7 +3333,7 @@ export function createAdminRouter(db) {
     // Estado relido dentro da tx: so quem muda de fato para "accepted" dispara o webhook.
     const aceitoAgora = await db.tx(async (tx) => {
       // Campos que o corpo nao definiu vem da leitura dentro da tx (aceite publico concorrente).
-      const fresh = (await tx.one("SELECT * FROM proposals WHERE id = ?", [current.id])) || current;
+      const fresh = (await tx.one(`SELECT * FROM proposals WHERE id = ?${forNoKeyUpdate(tx)}`, [current.id])) || current;
       const nextStatus = body.status !== undefined ? body.status : fresh.status;
       const sentAt = nextStatus === "sent" && !fresh.sent_at ? nowIso : fresh.sent_at;
       const acceptedAt = nextStatus === "accepted" && !fresh.accepted_at ? nowIso : fresh.accepted_at;
@@ -3318,7 +3367,7 @@ export function createAdminRouter(db) {
           req.user?.name || "admin",
         );
 
-        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? LIMIT 1", [current.id]);
+        const existingTx = await tx.one("SELECT id FROM transactions WHERE proposal_id = ? AND clinic_id = ? LIMIT 1", [current.id, clinic.id]);
         if (!existingTx) {
           await tx.run(`
             INSERT INTO transactions (

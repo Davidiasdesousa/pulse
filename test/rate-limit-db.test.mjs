@@ -1,6 +1,5 @@
 // M3-T5: o limitador de tentativas conta na tabela rate_limits (spec D8), entao vale entre
-// instancias da API. Com PULSO_TEST_DATABASE_URL: dois apps (pools e filas proprios) no mesmo
-// Postgres. Sem: dois apps no mesmo arquivo SQLite (M2-T7: remover ramo sqlite).
+// instancias da API: dois apps (pools e filas proprios) no mesmo Postgres.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { createRateLimiter } from "../server/auth.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-rl-db-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -20,7 +19,7 @@ const bases = [];
 
 async function subir(seed) {
   const a = await createApp({
-    ...(banco ? { databaseUrl: banco.url, role: "api" } : { dbPath: path.join(tmpDir, "rl.sqlite") }),
+    databaseUrl: banco.url, role: "api",
     autoSeed: seed, silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
   });
   apps.push(a);
@@ -31,7 +30,7 @@ async function subir(seed) {
 }
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  banco = await criarBancoDeTeste();
   await subir(true);
   await subir(false);
 });
@@ -41,7 +40,7 @@ after(async () => {
   for (const a of apps) {
     try { await a.db.close(); } catch {}
   }
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 

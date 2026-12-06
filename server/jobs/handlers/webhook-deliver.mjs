@@ -7,7 +7,7 @@ import { conferirUrlDeWebhook, deliverWebhook } from "../../webhooks.mjs";
  * fazer. Endereço que o porteiro de SSRF recusa (`PULSO_SSRF_BLOCKED`) é erro de cadastro, não de
  * rede: não retenta. Qualquer outro erro (inclusive de DNS) retenta.
  *
- * @param {{ db: import("../../data/db.mjs").Db }} deps
+ * @param {{ db: import("../../data/types.mjs").Db }} deps
  */
 export function createWebhookDeliverHandler({ db }) {
   return async (data) => {

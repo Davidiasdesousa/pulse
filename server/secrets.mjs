@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * Cofre de segredos: criptografa credenciais (token da Meta, chave de gateway) com AES-256-GCM
- * antes de irem para o banco. Quem copiar so o pulso.sqlite nao consegue ler.
+ * antes de irem para o banco. Quem copiar so o banco nao consegue ler.
  *
  * Chave: PULSO_SECRET_KEY (64 caracteres hex ou base64 de 32 bytes) ou, se ausente,
  * data/.pulso-secret.key gerado na primeira execucao (permissao 600). Em producao prefira
@@ -41,6 +41,23 @@ function getKey() {
   fs.writeFileSync(file, key.toString("hex"), { mode: 0o600 });
   cachedKey = key;
   return cachedKey;
+}
+
+/**
+ * Assinatura curta (HMAC-SHA256, base64url) com uma subchave derivada da chave do cofre. Serve para
+ * amarrar um identificador a um dono sem guardar nada (ex.: o jobId do sus.sync a uma clinica).
+ * Todas as instancias precisam da mesma chave (PULSO_SECRET_KEY), como para ler as credenciais.
+ */
+export function assinar(texto) {
+  const sub = crypto.createHmac("sha256", getKey()).update("pulso:assinatura:v1").digest();
+  return crypto.createHmac("sha256", sub).update(String(texto)).digest("base64url").slice(0, 32);
+}
+
+/** Confere `assinar(texto)` em tempo constante. */
+export function assinaturaConfere(texto, assinatura) {
+  const esperada = Buffer.from(assinar(texto));
+  const recebida = Buffer.from(String(assinatura || ""));
+  return recebida.length === esperada.length && crypto.timingSafeEqual(recebida, esperada);
 }
 
 export function encryptSecret(plain) {

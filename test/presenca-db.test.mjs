@@ -1,6 +1,5 @@
 // M3-T6: "quem está vendo" a conversa mora na tabela conversation_viewers (spec D8), então
-// aparece entre instâncias da API. Com PULSO_TEST_DATABASE_URL: dois apps no mesmo Postgres.
-// Sem: dois apps no mesmo arquivo SQLite (M2-T7: remover ramo sqlite).
+// aparece entre instâncias da API: dois apps no mesmo Postgres.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,7 +9,7 @@ import { createApp } from "../server/index.mjs";
 import { addClinicMember } from "../server/auth.mjs";
 import { hashPassword } from "../server/db.mjs";
 import { VIEWER_TTL_MS } from "../server/atendimento.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-presenca-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -26,7 +25,7 @@ const ids = {};
 
 async function subir(seed) {
   const a = await createApp({
-    ...(banco ? { databaseUrl: banco.url, role: "api" } : { dbPath: path.join(tmpDir, "p.sqlite") }),
+    databaseUrl: banco.url, role: "api",
     autoSeed: seed, silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
   });
   apps.push(a);
@@ -52,7 +51,7 @@ async function entrar(base, email) {
 }
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  banco = await criarBancoDeTeste();
   await subir(true);
   await subir(false);
   const db = apps[0].db;
@@ -70,7 +69,7 @@ after(async () => {
   for (const a of apps) {
     try { await a.db.close(); } catch {}
   }
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 

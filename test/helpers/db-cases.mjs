@@ -1,6 +1,6 @@
-// Casos de semantica da interface Db (spec §4.1) compartilhados pelos dois adaptadores.
-// Cada adaptador chama `registrarCasosDb` com:
-// - nome: prefixo do teste ("sqlite" | "postgres");
+// Casos de semantica da interface Db (spec §4.1). O adaptador (Postgres) chama
+// `registrarCasosDb` com:
+// - nome: prefixo do teste ("postgres");
 // - novoDb(): Db novo e isolado, com a tabela `t (id inteiro autoincremento, v TEXT)` vazia;
 // - semTxAberta(db): confere que nenhuma transacao ficou aberta no banco;
 // - skip: false ou o motivo (string) para pular todos os casos.

@@ -6,13 +6,13 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
 import { parseWebhookMessages } from "../server/whatsapp.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-fila-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
 
 let banco = null;
-/** Com Postgres: API (`role: api`, só enfileira) e worker (`role: worker`) separados. */
+/** API (`role: api`, só enfileira) e worker (`role: worker`) separados. */
 let api;
 let worker;
 let server;
@@ -23,14 +23,9 @@ let token;
 const dirs = (n) => ({ silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, n, "e"), midiaDir: path.join(tmpDir, n, "m") });
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
-  if (banco) {
-    api = await createApp({ databaseUrl: banco.url, role: "api", ...dirs("api") });
-    worker = await createApp({ databaseUrl: banco.url, role: "worker", autoSeed: false, ...dirs("w"), jobsOptions: { pollingIntervalSeconds: 0.5 } });
-  } else {
-    api = await createApp({ dbPath: path.join(tmpDir, "wa.sqlite"), ...dirs("api") });
-    worker = api;
-  }
+  banco = await criarBancoDeTeste();
+  api = await createApp({ databaseUrl: banco.url, role: "api", ...dirs("api") });
+  worker = await createApp({ databaseUrl: banco.url, role: "worker", autoSeed: false, ...dirs("w"), jobsOptions: { pollingIntervalSeconds: 0.5 } });
   clinicId = (await api.db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
   token = (await api.wa.getConnection(clinicId)).webhook_token;
   server = api.app.listen(0, "127.0.0.1");
@@ -40,10 +35,10 @@ before(async () => {
 
 after(async () => {
   server?.close();
-  for (const a of new Set([api, worker])) {
+  for (const a of [api, worker]) {
     try { await a?.db.close(); } catch {}
   }
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 

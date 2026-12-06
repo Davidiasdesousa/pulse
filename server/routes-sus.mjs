@@ -19,9 +19,27 @@ import {
 } from "./datasus.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
 import { SUS_SYNC_KEY } from "./jobs/handlers/sus-sync.mjs";
+import { assinar, assinaturaConfere } from "./secrets.mjs";
 
 /** Estado do job pg-boss -> estado para a tela. */
 const ESTADO_SYNC = { created: "queued", retry: "queued", active: "running", completed: "done", failed: "failed", cancelled: "failed" };
+
+/**
+ * Ticket do sus.sync devolvido a clinica: `<id do job>.<assinatura(clinica, id)>`. A fila e uma
+ * so (base SUS global, singletonKey): duas clinicas pedindo juntas caem no mesmo job, mas cada
+ * uma recebe o proprio ticket, e o ticket de uma nao abre o andamento na outra.
+ */
+function ticketDoSync(clinicId, jobId) {
+  return `${jobId}.${assinar(`sus.sync|${clinicId}|${jobId}`)}`;
+}
+
+/** Id do job se o ticket foi emitido para esta clinica; senao null. */
+function idDoTicket(clinicId, ticket) {
+  const i = ticket.lastIndexOf(".");
+  if (i <= 0) return null;
+  const id = ticket.slice(0, i);
+  return assinaturaConfere(`sus.sync|${clinicId}|${id}`, ticket.slice(i + 1)) ? id : null;
+}
 
 /**
  * @param {any} db
@@ -130,8 +148,8 @@ export function createSusAdminRouter(
       const force = Boolean(body.force);
 
       if (jobs) {
-        const jobId = await jobs.enqueue(QUEUES.SUS_SYNC, { filename, source, force }, { singletonKey: SUS_SYNC_KEY });
-        return res.status(202).json({ ok: true, jobId, status: "queued" });
+        const id = await jobs.enqueue(QUEUES.SUS_SYNC, { filename, source, force }, { singletonKey: SUS_SYNC_KEY });
+        return res.status(202).json({ ok: true, jobId: ticketDoSync(req.clinic.id, id), status: "queued" });
       }
 
       const result = await syncDatasusPackage({
@@ -159,13 +177,15 @@ export function createSusAdminRouter(
   // GET /api/admin/sus/sync/:jobId — andamento da sincronização pedida.
   router.get("/sync/:jobId", async (req, res) => {
     if (!jobs) return res.status(404).json({ error: "Sincronização sem fila neste servidor.", code: "NOT_FOUND" });
-    const job = await jobs.getJob(QUEUES.SUS_SYNC, String(req.params.jobId || ""));
+    // O ticket e o id do job assinado para a clinica que pediu: id de outra clinica (ou inventado) da 404.
+    const id = idDoTicket(req.clinic.id, String(req.params.jobId || ""));
+    const job = id ? await jobs.getJob(QUEUES.SUS_SYNC, id) : null;
     if (!job) return res.status(404).json({ error: "Sincronização não encontrada.", code: "SUS_SYNC_NOT_FOUND" });
     // A falha da sincronização termina o job com { falhou, message } (sem retentativa).
     const falhou = job.state === "completed" && job.output?.falhou === true;
     const status = falhou ? "failed" : ESTADO_SYNC[job.state] || job.state;
     return res.json({
-      jobId: job.id,
+      jobId: String(req.params.jobId),
       status,
       createdAt: job.createdOn,
       startedAt: job.startedOn,

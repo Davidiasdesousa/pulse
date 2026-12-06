@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-ia-deb-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -31,22 +31,19 @@ before(async () => {
   });
   llm.listen(0, "127.0.0.1");
   await new Promise((r) => llm.once("listening", r));
-  // Com Postgres, fila pg-boss de verdade (o startAfter mora no banco); sem, fila no processo.
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  // Fila pg-boss de verdade (o startAfter mora no banco).
+  banco = await criarBancoDeTeste();
   app = await createApp({
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "ia.sqlite") }),
+    databaseUrl: banco.url,
     silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
     jobsOptions: { pollingIntervalSeconds: 0.5 },
   });
-  // Segunda instância da API no mesmo banco (spec D8: o debounce vale entre instâncias). No
-  // SQLite (uma instância só, até a M2-T7) as duas mensagens entram pela mesma.
-  app2 = banco
-    ? await createApp({
-      databaseUrl: banco.url, autoSeed: false, silent: true,
-      whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
-      jobsOptions: { pollingIntervalSeconds: 0.5 },
-    })
-    : app;
+  // Segunda instância da API no mesmo banco (spec D8: o debounce vale entre instâncias).
+  app2 = await createApp({
+    databaseUrl: banco.url, autoSeed: false, silent: true,
+    whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
+    jobsOptions: { pollingIntervalSeconds: 0.5 },
+  });
   clinicId = (await app.db.one("SELECT id FROM clinics ORDER BY created_at LIMIT 1")).id;
   await app.wa.setActiveProvider(clinicId, "baileys");
   await app.ai.salvarProviderConfig(clinicId, { provider: "openai", apiKey: "sk-teste", model: "gpt-4o-mini", baseUrl: `http://127.0.0.1:${/** @type {any} */ (llm.address()).port}/v1` });
@@ -58,7 +55,7 @@ after(async () => {
     try { await a?.db.close(); } catch {}
   }
   llm?.close();
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 

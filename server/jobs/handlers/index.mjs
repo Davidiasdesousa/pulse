@@ -12,7 +12,7 @@ export const CRON_TZ = "America/Sao_Paulo";
 
 /**
  * @param {import("../boss.mjs").Jobs} jobs
- * @param {{ db: import("../../data/db.mjs").Db, wa: any, ai: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
+ * @param {{ db: import("../../data/types.mjs").Db, wa: any, ai: any, log?: any, susDbPath?: string, datasusDir?: string }} deps
  */
 export function registrarHandlers(jobs, deps) {
   jobs.handle(QUEUES.WEBHOOK_DELIVER, createWebhookDeliverHandler(deps));

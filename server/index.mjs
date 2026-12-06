@@ -1,4 +1,4 @@
-import { createMidiaRouter, createMidiaStatic, ensureMidiaSchema } from "./midia.mjs";
+import { createMidiaRouter, createMidiaStatic } from "./midia.mjs";
 import { createGestaoRouter } from "./routes-gestao.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,8 +7,7 @@ import cors from "cors";
 import express from "express";
 import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, createRequireAuth, hardenInstallation } from "./auth.mjs";
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
-import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
-import { wrapSqlite } from "./data/db.mjs";
+import { backfillClinicMembers } from "./db.mjs";
 import { createPgDb } from "./data/pg.mjs";
 import { migrate } from "./migrate.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
@@ -25,8 +24,7 @@ import { createJobs, vincularJobs } from "./jobs/boss.mjs";
 import { registrarCrons, registrarHandlers } from "./jobs/handlers/index.mjs";
 // [trilha A] arquivos em object storage (M4)
 import { createStorage } from "./storage/index.mjs";
-import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
-import { ensureProblemSchema } from "./problemas.mjs";
+import { createPrimeiroAcessoRouter } from "./primeiro-acesso.mjs";
 import {
   buildAllowedOrigins,
   createAuditMiddleware,
@@ -43,10 +41,12 @@ const PUBLIC_DIR = path.join(PROJECT_ROOT, "public");
 const CLINICA_ASSETS_DIR = path.join(PUBLIC_DIR, "clinica");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
 
-/** Numero inteiro positivo de uma env, ou o padrao. */
-function envInt(name, padrao) {
-  const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : padrao;
+/** Numero inteiro positivo de uma env, ou o padrao. Com `aceitaZero`, 0 vale (ex.: desligado). */
+function envInt(name, padrao, { aceitaZero = false } = {}) {
+  const bruto = process.env[name];
+  if (bruto === undefined || String(bruto).trim() === "") return padrao;
+  const n = Number(bruto);
+  return Number.isInteger(n) && (n > 0 || (aceitaZero && n === 0)) ? n : padrao;
 }
 
 /**
@@ -58,22 +58,23 @@ export function pgPoolOptions(log = console) {
     max: envInt("PULSO_PG_POOL_MAX", 10),
     connectionTimeoutMillis: envInt("PULSO_PG_CONNECTION_TIMEOUT_MS", 10_000),
     idleTimeoutMillis: envInt("PULSO_PG_IDLE_TIMEOUT_MS", 30_000),
-    idle_in_transaction_session_timeout: envInt("PULSO_PG_IDLE_IN_TX_TIMEOUT_MS", 60_000),
+    // 0 desliga o limite no Postgres.
+    idle_in_transaction_session_timeout: envInt("PULSO_PG_IDLE_IN_TX_TIMEOUT_MS", 60_000, { aceitaZero: true }),
     onIdleError: (err) => log.error?.(`[pg] conexao ociosa do pool caiu: ${err?.message || err}`),
   };
 }
 
 /**
- * Banco do app, por ordem: `db` pronto; `databaseUrl` explicito; `dbPath` explicito (SQLite);
- * `DATABASE_URL` do ambiente (Postgres); `PULSO_DB_PATH`/arquivo padrao (SQLite).
- * Um `dbPath` explicito vence o `DATABASE_URL` do ambiente: testes e scripts que pedem um
- * arquivo SQLite nunca caem no banco de verdade por causa da env. `databaseUrl: ""` desliga
- * o Postgres. Com Postgres o schema vem das migracoes (`migrate` no boot; a M2-T7 restringe
- * a dev) e nenhuma `ensure*`/PRAGMA roda.
+ * Banco do app (so Postgres): `db` pronto (Db de `createPgDb`, ja migrado) ou
+ * `databaseUrl` (padrao: `DATABASE_URL` do ambiente). Sem nenhum dos dois, erro.
+ * Com URL o app abre o pool e, fora de producao (`NODE_ENV !== "production"`), roda `migrate`
+ * no boot. Em producao o schema vem de `npm run migrate` (`node server/migrate.mjs`) antes de
+ * subir o app. A fila (pg-boss) mora no mesmo banco: `jobs` pronto, ou o app abre a dele pela URL
+ * (a do `db` pronto, `db.url`); fechar o `db` do app tambem para essa fila.
  */
 export async function createApp({
   db: providedDb = null,
-  databaseUrl = undefined,
+  databaseUrl = process.env.DATABASE_URL,
   dbPath = undefined,
   susDbPath = process.env.PULSO_SUS_DB_PATH,
   datasusDir = process.env.PULSO_DATASUS_DIR,
@@ -96,35 +97,41 @@ export async function createApp({
   storageDir = undefined,
 } = {}) {
   const log = silent ? {} : console;
+  if (dbPath !== undefined) {
+    // O SQLite saiu na M2-T7: quem ainda pede um arquivo nao pode cair no DATABASE_URL da env.
+    throw new Error("createApp: dbPath nao existe mais (SQLite removido na M2-T7); use databaseUrl ou DATABASE_URL");
+  }
   const storage = providedStorage ?? createStorage(process.env, { dir: storageDir }); // [trilha A]
-  const url = providedDb ? null : databaseUrl !== undefined ? databaseUrl : dbPath ? null : process.env.DATABASE_URL;
+  const url = providedDb ? null : databaseUrl;
   let db;
   if (providedDb) {
-    // Todos os routers recebem o Db embrulhado (db cru e embrulhado aqui).
-    db = typeof providedDb.one === "function" ? providedDb : wrapSqlite(providedDb);
+    if (typeof providedDb.one !== "function") throw new Error("createApp: db precisa ser um Db (createPgDb)");
+    db = providedDb;
   } else if (url) {
     db = createPgDb(url, pgPoolOptions(log));
-    try {
-      await migrate(db);
-    } catch (e) {
-      await db.close().catch(() => {});
-      throw e;
+    if (process.env.NODE_ENV !== "production") {
+      try {
+        await migrate(db);
+      } catch (e) {
+        await db.close().catch(() => {});
+        throw e;
+      }
     }
   } else {
-    // getDb() ja devolve embrulhado. M2-T7: remover ramo sqlite
-    const caminho = dbPath || process.env.PULSO_DB_PATH;
-    db = caminho ? wrapSqlite(openDatabase(caminho)) : getDb();
+    throw new Error(
+      "DATABASE_URL nao definida: o Pulso roda em Postgres. Em dev: docker compose -f docker-compose.dev.yml up -d e DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/pulso (ver .env.example).",
+    );
   }
-  // [trilha A] fila: pg-boss quando o app abriu o Postgres pela URL; senao, fila no processo.
+  // [trilha A] fila (pg-boss, no mesmo Postgres). Com `db` pronto, a fila abre pela URL dele.
   let jobs = providedJobs;
-  if (!jobs) {
-    try {
-      jobs = await createJobs({ databaseUrl: url || null, consume: role !== "api", log, ...jobsOptions });
-    } catch (e) {
-      if (!providedDb) await db.close().catch(() => {});
-      throw e;
-    }
-    if (jobs.driver === "pgboss") {
+  let wa;
+  let ai;
+  let team;
+  try {
+    if (!jobs) {
+      const urlDaFila = url || providedDb?.url || null;
+      if (!urlDaFila) throw new Error("createApp: a fila (pg-boss) precisa da URL do Postgres; passe `jobs` ou um `db` de createPgDb");
+      jobs = await createJobs({ databaseUrl: urlDaFila, consume: role !== "api", log, ...jobsOptions });
       // Quem so fecha o db (testes, scripts) tambem encerra a fila, senao o processo nao sai.
       const fecharDb = db.close;
       const filaDoApp = jobs;
@@ -133,25 +140,24 @@ export async function createApp({
         await fecharDb.call(db);
       };
     }
+    vincularJobs(db, jobs);
+    if (autoSeed) {
+      // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
+      await seedDatabase(db, { withDemoUser: isDemoEnabled() });
+    }
+    await backfillClinicMembers(db);
+    await hardenInstallation(db, { log });
+    wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage }); // [trilha A] midia no storage (M4)
+    ai = createAiService(db, wa, { log, jobs });
+    team = createAtendimentoService(db, wa, { ai });
+    registrarHandlers(jobs, { db, wa, ai, log, susDbPath, datasusDir }); // [trilha A]
+    if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
+  } catch (e) {
+    // Boot falhou depois do migrate: o pool e a fila abertos aqui nao podem ficar pendurados.
+    if (jobs && jobs !== providedJobs) await jobs.stop().catch(() => {});
+    if (url) await db.close().catch(() => {});
+    throw e;
   }
-  vincularJobs(db, jobs);
-  const sqlite = db.dialect === "sqlite"; // M2-T7: remover ramo sqlite (DDL de boot)
-  if (autoSeed) {
-    // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
-    await seedDatabase(db, { withDemoUser: isDemoEnabled() });
-  }
-  await backfillClinicMembers(db);
-  if (sqlite) {
-    ensurePrimeiroAcessoSchema(db.raw);
-    ensureMidiaSchema(db.raw);
-    ensureProblemSchema(db.raw); // DDL so no boot: ensureDemoDay roda por requisicao
-  }
-  await hardenInstallation(db, { log });
-  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log, storage }); // [trilha A] midia no storage (M4)
-  const ai = createAiService(db, wa, { log, jobs });
-  const team = createAtendimentoService(db, wa, { ai });
-  registrarHandlers(jobs, { db, wa, ai, log, susDbPath, datasusDir }); // [trilha A]
-  if (role !== "api") await registrarCrons(jobs, { log }); // [trilha A] crons só em quem consome
 
   const app = express();
   app.disable("x-powered-by");

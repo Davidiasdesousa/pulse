@@ -9,7 +9,7 @@ import { QUEUES } from "../server/jobs/boss.mjs";
 import { CRON_TZ } from "../server/jobs/handlers/index.mjs";
 import { createHousekeepingHandler } from "../server/jobs/handlers/housekeeping.mjs";
 import { hashPassword } from "../server/db.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-housekeeping-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -22,9 +22,9 @@ let contactId;
 let webhookId;
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  banco = await criarBancoDeTeste();
   app = await createApp({
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "h.sqlite") }),
+    databaseUrl: banco.url,
     silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
     jobsOptions: { pollingIntervalSeconds: 0.5 },
   });
@@ -41,7 +41,7 @@ before(async () => {
 
 after(async () => {
   try { await app?.db.close(); } catch {}
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
@@ -94,11 +94,6 @@ test("housekeeping pela fila e cron de hora em hora (minuto 30) no horário de B
   assert.equal(job.state, "completed");
   assert.equal(job.output.webhook_logs, 1);
   assert.deepEqual((await restantes(app.db, "h2")).webhook_logs, ["wlog_vig_h2"]);
-  if (app.jobs.driver === "memory") {
-    const c = /** @type {any} */ (app.jobs).crons.find((x) => x.name === QUEUES.HOUSEKEEPING);
-    assert.deepEqual([c.cron, c.opts.tz], ["30 * * * *", CRON_TZ]);
-  } else {
-    const r = await /** @type {any} */ (app.jobs).boss.getDb().executeSql("SELECT cron, timezone FROM pgboss.schedule WHERE name = $1", [QUEUES.HOUSEKEEPING]);
-    assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["30 * * * *", "America/Sao_Paulo"]]);
-  }
+  const r = await /** @type {any} */ (app.jobs).boss.getDb().executeSql("SELECT cron, timezone FROM pgboss.schedule WHERE name = $1", [QUEUES.HOUSEKEEPING]);
+  assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["30 * * * *", CRON_TZ]]);
 });

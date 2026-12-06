@@ -6,7 +6,7 @@ import path from "node:path";
 import { createApp } from "../server/index.mjs";
 import { hashSecret } from "../server/db.mjs";
 import { comLatencia } from "./helpers/com-latencia.mjs";
-import { CORRIDA_PG, apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
+import { apagarDbsDeTeste, dbDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-booking-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -18,7 +18,7 @@ let ctx; // { slug, service, prof, slots (nao sobrepostos do profissional) }
 
 before(async () => {
   // Latencia entre leitura e escrita: sem a checagem dentro de db.tx, todas as reservas passariam.
-  const lento = comLatencia(await dbDeTeste(path.join(tmpDir, "agenda.sqlite")));
+  const lento = comLatencia(await dbDeTeste());
   const created = await createApp({
     db: lento,
     autoSeed: true,
@@ -74,7 +74,7 @@ function reservar(startsAt, i) {
 
 const contar = (lista, s) => lista.filter((x) => x === s).length;
 
-test("20 reservas simultâneas no mesmo horário: 1 aceita, 19 recusadas", CORRIDA_PG, async () => {
+test("20 reservas simultâneas no mesmo horário: 1 aceita, 19 recusadas", async () => {
   const alvo = ctx.slots[0];
   const respostas = await Promise.all(Array.from({ length: 20 }, (_, i) => reservar(alvo.startsAt, i)));
   const status = respostas.map((r) => r.status);
@@ -90,7 +90,7 @@ test("20 reservas simultâneas no mesmo horário: 1 aceita, 19 recusadas", CORRI
   assert.equal(pac.n, 1);
 });
 
-test("reagendamentos simultâneos para o mesmo horário: 1 aceito, o resto recusado", CORRIDA_PG, async () => {
+test("reagendamentos simultâneos para o mesmo horário: 1 aceito, o resto recusado", async () => {
   const [, a, b, c, d, alvo] = ctx.slots;
   const tokens = [];
   for (const [i, s] of [a, b, c, d].entries()) {
@@ -117,7 +117,7 @@ test("reagendamentos simultâneos para o mesmo horário: 1 aceito, o resto recus
   assert.equal(row.n, 1);
 });
 
-test("criações simultâneas pela API v1 no mesmo horário: 1 aceita, o resto recusado", CORRIDA_PG, async () => {
+test("criações simultâneas pela API v1 no mesmo horário: 1 aceita, o resto recusado", async () => {
   const clinic = await db.one("SELECT id FROM clinics WHERE slug = ? OR id = ? LIMIT 1", ["default", "default"]) ||
     await db.one("SELECT id FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
   const rawKey = "pls_live_corridadeagendatestekey0001";
@@ -153,7 +153,7 @@ test("criações simultâneas pela API v1 no mesmo horário: 1 aceita, o resto r
   assert.equal(pac.n, 1);
 });
 
-test("API v1 com Pix: mesmo telefone novo em requisições simultâneas cria um só paciente", CORRIDA_PG, async () => {
+test("API v1 com Pix: mesmo telefone novo em requisições simultâneas cria um só paciente", async () => {
   const clinic = await db.one("SELECT id FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
   await db.run("UPDATE clinics SET deposit_required = 1, pix_key = ?, pix_key_type = 'aleatoria' WHERE id = ?", ["chave-pix-de-teste-0001", clinic.id]);
   await db.run("UPDATE services SET deposit_cents = 5000 WHERE id = ?", [ctx.service.id]);

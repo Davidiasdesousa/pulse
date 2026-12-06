@@ -1,10 +1,7 @@
-// Fila de jobs (spec D7, §4.3). Dois drivers com a mesma interface:
-//
-// - `pgboss`: pg-boss 12 no próprio Postgres (produção, e o e2e com DATABASE_URL). Durável,
-//   sobrevive a restart e faz retentativa. A API só enfileira (`consume: false`); o worker
-//   consome. No papel `all` (dev e testes) o mesmo processo faz as duas coisas.
-// - `memory`: fila no processo, para o SQLite (até a M2-T7) e para testes que montam o app com
-//   um `db` pronto. Mesma política de retentativa e `startAfter`, sem durabilidade.
+// Fila de jobs (spec D7, §4.3): pg-boss 12 no próprio Postgres. Durável, sobrevive a restart e
+// faz retentativa. A API só enfileira (`consume: false`); o worker consome. No papel `all` (dev e
+// testes) o mesmo processo faz as duas coisas. (O driver `memory`, que servia ao SQLite, saiu na
+// integração com a M2-T7.)
 //
 // Interface (`Jobs`):
 //   enqueue(name, data, opts?) -> Promise<string>   id do job
@@ -107,13 +104,6 @@ function atrasoMs(startAfter) {
   return Number.isFinite(t) ? Math.max(0, t - Date.now()) : 0;
 }
 
-/** Atraso da próxima tentativa (s), como o pg-boss: base * 2^n com o teto, sem o jitter. */
-function atrasoRetentativa(pol, retryCount) {
-  const base = Number(pol.retryDelay) || (pol.retryBackoff ? 1 : 0);
-  const s = pol.retryBackoff ? base * 2 ** Math.min(16, retryCount) : base;
-  return pol.retryDelayMax ? Math.min(pol.retryDelayMax, s) : s;
-}
-
 const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /**
@@ -146,7 +136,7 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
 
 /**
  * @typedef {Object} Jobs
- * @property {'pgboss'|'memory'} driver
+ * @property {'pgboss'} driver
  * @property {(name: string, data: object, opts?: object) => Promise<string>} enqueue
  * @property {(name: string, fn: (data: any, job: any) => Promise<any>) => void} handle
  * @property {(opts?: { queues?: string[], timeoutMs?: number }) => Promise<void>} drain
@@ -170,10 +160,10 @@ export async function createBoss(databaseUrl, { max = 4, supervise = true, log =
 const isoOuNull = (d) => (d ? new Date(d).toISOString() : null);
 
 /**
- * Fila do app. Sem `databaseUrl`: driver `memory`.
+ * Fila do app (pg-boss no banco de `databaseUrl`).
  *
  * @param {{
- *   databaseUrl?: string|null,
+ *   databaseUrl: string,
  *   consume?: boolean,
  *   overrides?: Record<string, object>,
  *   pollingIntervalSeconds?: number,
@@ -182,149 +172,10 @@ const isoOuNull = (d) => (d ? new Date(d).toISOString() : null);
  * }} [opts]
  * @returns {Promise<Jobs>}
  */
-export async function createJobs({ databaseUrl = null, consume = true, overrides = {}, pollingIntervalSeconds = 2, max, log = console } = {}) {
+export async function createJobs({ databaseUrl, consume = true, overrides = {}, pollingIntervalSeconds = 2, max, log = console }) {
+  if (!databaseUrl) throw new Error("createJobs: databaseUrl obrigatoria (a fila mora no Postgres)");
   const politica = (name, opts = {}) => ({ ...QUEUE_OPTIONS[name], ...(overrides[name] || {}), ...opts });
-  if (!databaseUrl) return createMemoryJobs({ politica, log });
   return createPgJobs({ databaseUrl, consume, politica, pollingIntervalSeconds, max, log });
-}
-
-/**
- * Fila no processo. Cada job roda num timer (unref: não segura o processo); falha com
- * tentativa sobrando volta com o atraso da política.
- */
-export function createMemoryJobs({ politica = (name, opts = {}) => ({ ...QUEUE_OPTIONS[name], ...opts }), log = console } = {}) {
-  /** @type {Array<() => any>} */
-  const paradas = [];
-  const handlers = new Map();
-  /** @type {Set<{name: string, timer: any, feito: Promise<void>}>} */
-  const pendentes = new Set();
-  let parado = false;
-  let seq = 0;
-  /** id -> JobInfo dos últimos jobs (acompanhamento; limitado) */
-  const infos = new Map();
-  /** crons registrados (não disparam na fila em memória; servem de registro para testes) */
-  const crons = [];
-
-  function marcar(id, campos) {
-    const atual = infos.get(id);
-    if (!atual) return;
-    Object.assign(atual, campos);
-  }
-
-  /** `${fila}|${grupo}` -> fim do último job do grupo (um por vez, na ordem de envio). */
-  const grupos = new Map();
-
-  function emOrdem(job, fn) {
-    const id = job.group?.id;
-    if (!id || !QUEUE_GROUP_CONCURRENCY[job.name]) return fn();
-    const chave = `${job.name}|${id}`;
-    const anterior = grupos.get(chave) || Promise.resolve();
-    const vez = anterior.then(fn);
-    const fimDaVez = vez.catch(() => {});
-    grupos.set(chave, fimDaVez);
-    fimDaVez.then(() => { if (grupos.get(chave) === fimDaVez) grupos.delete(chave); });
-    return vez;
-  }
-
-  function agendar(job, ms) {
-    let fim;
-    const entrada = { name: job.name, timer: null, feito: new Promise((ok) => { fim = ok; }) };
-    pendentes.add(entrada);
-    // A vez no grupo é marcada no envio (não quando o timer dispara): a ordem é a de enqueue.
-    let liberar;
-    const sinal = new Promise((ok) => { liberar = ok; });
-    const rodada = emOrdem(job, () => sinal.then(() => rodar(job)));
-    entrada.timer = setTimeout(() => liberar(), ms);
-    rodada.finally(() => {
-      pendentes.delete(entrada);
-      fim();
-    });
-    entrada.timer.unref?.();
-  }
-
-  async function rodar(job) {
-    if (parado) return;
-    const fn = handlers.get(job.name);
-    if (!fn) {
-      log.error?.(`[jobs] sem handler para ${job.name}; job ${job.id} descartado`);
-      return;
-    }
-    marcar(job.id, { state: "active", startedOn: new Date().toISOString() });
-    try {
-      const output = await fn(job.data, job);
-      marcar(job.id, { state: "completed", output: output ?? null, completedOn: new Date().toISOString() });
-    } catch (err) {
-      const pol = job.pol;
-      log.error?.(`[jobs] ${job.name} ${job.id} tentativa ${job.retryCount + 1} falhou: ${err?.message || err}`);
-      if (job.retryCount < (Number(pol.retryLimit) || 0) && !parado) {
-        marcar(job.id, { state: "retry", output: { message: String(err?.message || err) } });
-        const s = atrasoRetentativa(pol, job.retryCount);
-        agendar({ ...job, retryCount: job.retryCount + 1 }, s * 1000);
-      } else {
-        marcar(job.id, { state: "failed", output: { message: String(err?.message || err) }, completedOn: new Date().toISOString() });
-        log.error?.(`[jobs] ${job.name} ${job.id} desistiu depois de ${job.retryCount + 1} tentativa(s)`);
-      }
-    }
-  }
-
-  return {
-    driver: /** @type {'memory'} */ ("memory"),
-    async enqueue(name, data, opts = {}) {
-      conferirFila(name);
-      // singletonKey: um job por chave na fila ou rodando (como a política `exclusive`).
-      if (opts.singletonKey) {
-        for (const info of infos.values()) {
-          if (info.name === name && info.singletonKey === opts.singletonKey && ["created", "retry", "active"].includes(info.state)) return info.id;
-        }
-      }
-      const id = `mem_${Date.now().toString(36)}_${++seq}`;
-      if (parado) return id;
-      infos.set(id, { id, name, singletonKey: opts.singletonKey || null, state: "created", output: null, createdOn: new Date().toISOString(), startedOn: null, completedOn: null });
-      if (infos.size > 500) infos.delete(infos.keys().next().value);
-      agendar({ id, name, data, retryCount: 0, group: opts.group || null, pol: politica(name, opts) }, atrasoMs(opts.startAfter));
-      return id;
-    },
-    handle(name, fn) {
-      conferirFila(name);
-      handlers.set(name, fn);
-    },
-    async drain({ queues, timeoutMs = 15_000 } = {}) {
-      const limite = Date.now() + timeoutMs;
-      for (;;) {
-        const vez = [...pendentes].filter((e) => !queues || queues.includes(e.name));
-        if (!vez.length) return;
-        const resta = limite - Date.now();
-        if (resta <= 0) throw new Error(`drain: filas não esvaziaram em ${timeoutMs} ms`);
-        await Promise.race([Promise.all(vez.map((e) => e.feito)), espera(Math.min(resta, 1000))]);
-      }
-    },
-    async getJob(name, id) {
-      const info = infos.get(String(id));
-      if (!info || info.name !== name) return null;
-      const { name: _n, singletonKey: _k, ...resto } = info;
-      return { ...resto };
-    },
-    async schedule(name, cron, data = {}, opts = {}) {
-      conferirFila(name);
-      const i = crons.findIndex((c) => c.name === name);
-      if (i >= 0) crons.splice(i, 1);
-      crons.push({ name, cron, data, opts });
-    },
-    crons,
-    async ready() {
-      if (parado) throw new Error("fila parada");
-    },
-    aoParar(fn) {
-      paradas.push(fn);
-    },
-    async stop() {
-      if (!parado) await rodarParadas(paradas, log);
-      parado = true;
-      for (const e of pendentes) clearTimeout(e.timer);
-      pendentes.clear();
-      grupos.clear();
-    },
-  };
 }
 
 async function createPgJobs({ databaseUrl, consume, politica, pollingIntervalSeconds, max, log }) {

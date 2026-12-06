@@ -1,6 +1,6 @@
 // M3-T7: a sincronização DATASUS vira job `sus.sync` (um por vez) no worker; a API responde 202
-// com o id, informa o andamento e só lê sus.sqlite. Com PULSO_TEST_DATABASE_URL a fila é o
-// pg-boss; sem, a fila em memória. A importação de um pacote de verdade só roda onde há base
+// com o id, informa o andamento e só lê sus.sqlite. A fila é o pg-boss. A importação de um
+// pacote de verdade só roda onde há base
 // DATASUS local (data/datasus/, git-ignored), como na M0-T1.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { createApp } from "../server/index.mjs";
 import { QUEUES } from "../server/jobs/boss.mjs";
 import { CRON_TZ } from "../server/jobs/handlers/index.mjs";
 import { closeSusDatabase, getSusStatus, listLocalPackages, openSusDatabase, susDbCacheKeys } from "../server/datasus.mjs";
-import { PG_TEST_URL, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-sus-fila-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmpDir, ".secret.key");
@@ -28,9 +28,9 @@ let cookie;
 const fechar = [];
 
 before(async () => {
-  banco = PG_TEST_URL ? await criarBancoDeTeste() : null;
+  banco = await criarBancoDeTeste();
   app = await createApp({
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "s.sqlite") }),
+    databaseUrl: banco.url,
     susDbPath, datasusDir,
     silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
     jobsOptions: { pollingIntervalSeconds: 0.5 },
@@ -48,7 +48,7 @@ after(async () => {
   await new Promise((r) => server?.close(r));
   for (const f of fechar.splice(0)) await f().catch(() => {});
   closeSusDatabase(susDbPath);
-  if (banco) await banco.apagar().catch(() => {});
+  await banco?.apagar().catch(() => {});
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
@@ -93,15 +93,9 @@ test("a API lê sus.sqlite em somente leitura (o worker é quem escreve)", async
 });
 
 test("cron mensal do sus.sync: dia 5 às 04:00 no horário de Brasília", async () => {
-  if (app.jobs.driver === "memory") {
-    const c = /** @type {any} */ (app.jobs).crons.find((x) => x.name === QUEUES.SUS_SYNC);
-    assert.equal(c.cron, "0 4 5 * *");
-    assert.equal(c.opts.tz, CRON_TZ);
-    return;
-  }
   const boss = /** @type {any} */ (app.jobs).boss;
   const r = await boss.getDb().executeSql("SELECT name, cron, timezone FROM pgboss.schedule WHERE name = $1", [QUEUES.SUS_SYNC]);
-  assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["0 4 5 * *", "America/Sao_Paulo"]]);
+  assert.deepEqual(r.rows.map((x) => [x.cron, x.timezone]), [["0 4 5 * *", CRON_TZ]]);
 });
 
 const pacotes = listLocalPackages();
@@ -112,7 +106,7 @@ test("com base DATASUS local: o worker importa o pacote e a API lê o resultado"
   fs.copyFileSync(pacotes[0].path, path.join(outro, path.basename(pacotes[0].path)));
   const susReal = path.join(tmpDir, "sus-real", "sus.sqlite");
   const a2 = await createApp({
-    ...(banco ? { databaseUrl: banco.url } : { dbPath: path.join(tmpDir, "s2.sqlite") }),
+    databaseUrl: banco.url,
     autoSeed: false, susDbPath: susReal, datasusDir: outro,
     silent: true, whatsappDir: tmpDir, examesDir: path.join(tmpDir, "e"), midiaDir: path.join(tmpDir, "m"),
     jobsOptions: { pollingIntervalSeconds: 0.5 },
@@ -129,7 +123,7 @@ test("com base DATASUS local: o worker importa o pacote e a API lê o resultado"
   closeSusDatabase(susReal);
 });
 
-test("um sync por vez: o segundo pedido recebe o id do que está na fila", { skip: PG_TEST_URL ? false : "a fila em memória é testada em jobs.test.mjs" }, async () => {
+test("um sync por vez: o segundo pedido recebe o id do que está na fila", async () => {
   // API sem worker (papel api): o job fica na fila, então os dois pedidos se encontram.
   apiSo = await createApp({
     databaseUrl: banco.url, role: "api", autoSeed: false, susDbPath, datasusDir,

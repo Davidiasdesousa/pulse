@@ -1,7 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { QUEUES, createJobs, createMemoryJobs } from "../server/jobs/boss.mjs";
-import { PG_SKIP, criarBancoDeTeste } from "./helpers/pg.mjs";
+import { QUEUES, createJobs } from "../server/jobs/boss.mjs";
+import { criarBancoDeTeste } from "./helpers/pg.mjs";
 
 // Um banco para o arquivo todo (DROP DATABASE pede checkpoint: caro com o Postgres compartilhado).
 /** @type {Promise<{url: string, apagar: () => Promise<void>}>|null} */
@@ -11,7 +11,7 @@ after(async () => {
   if (bancoP) await (await bancoP).apagar().catch(() => {});
 });
 
-test("job enfileirado pela API é processado pelo worker", { skip: PG_SKIP }, async () => {
+test("job enfileirado pela API é processado pelo worker", async () => {
   const { url } = await banco();
   // Dois "processos" no mesmo banco: a API só enfileira, o worker consome.
   const api = await createJobs({ databaseUrl: url, consume: false, log: {} });
@@ -32,7 +32,7 @@ test("job enfileirado pela API é processado pelo worker", { skip: PG_SKIP }, as
   }
 });
 
-test("pg-boss: falha volta com retentativa e startAfter adia o job", { skip: PG_SKIP }, async () => {
+test("pg-boss: falha volta com retentativa e startAfter adia o job", async () => {
   const { url } = await banco();
   const jobs = await createJobs({ databaseUrl: url, pollingIntervalSeconds: 0.5, log: {}, overrides: { [QUEUES.WEBHOOK_DELIVER]: { retryDelay: 1 } } });
   try {
@@ -55,28 +55,7 @@ test("pg-boss: falha volta com retentativa e startAfter adia o job", { skip: PG_
   }
 });
 
-test("fila em memória: processa, retenta com a política e respeita startAfter", async () => {
-  const jobs = createMemoryJobs({ log: {}, politica: (name, o = {}) => ({ retryLimit: 2, retryDelay: 0.05, retryBackoff: true, ...o }) });
-  let tentativas = 0;
-  jobs.handle(QUEUES.WEBHOOK_DELIVER, async () => {
-    tentativas += 1;
-    throw new Error("sempre falha");
-  });
-  const quando = [];
-  jobs.handle(QUEUES.AI_REPLY, async (d) => { quando.push([d.n, Date.now()]); });
-  const t0 = Date.now();
-  await jobs.enqueue(QUEUES.WEBHOOK_DELIVER, {});
-  await jobs.enqueue(QUEUES.AI_REPLY, { n: 2 }, { startAfter: 0.2 });
-  await jobs.enqueue(QUEUES.AI_REPLY, { n: 1 });
-  await jobs.drain();
-  assert.equal(tentativas, 3, "1 + 2 retentativas");
-  assert.deepEqual(quando.map((q) => q[0]), [1, 2]);
-  assert.ok(quando[1][1] - t0 >= 180);
-  await assert.rejects(() => jobs.enqueue("nao.existe", {}), /fila desconhecida/);
-  await jobs.stop();
-});
-
-test("PULSO_ROLE=migrate aplica as migracoes e sai; papel invalido falha", { skip: PG_SKIP }, async () => {
+test("PULSO_ROLE=migrate aplica as migracoes e sai; papel invalido falha", async () => {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const run = promisify(execFile);
@@ -107,16 +86,7 @@ async function conferirGrupos(jobs, { lentoMs }) {
   assert.ok(pos("fim B1") < pos("fim A1"), `contato lento não segura o outro: ${eventos}`);
 }
 
-test("fila em memória: wa.inbound em ordem por contato, contatos em paralelo", async () => {
-  const jobs = createMemoryJobs({ log: {} });
-  try {
-    await conferirGrupos(jobs, { lentoMs: 300 });
-  } finally {
-    await jobs.stop();
-  }
-});
-
-test("pg-boss: wa.inbound em ordem por contato (groupConcurrency), contatos em paralelo", { skip: PG_SKIP }, async () => {
+test("pg-boss: wa.inbound em ordem por contato (groupConcurrency), contatos em paralelo", async () => {
   const { url } = await banco();
   const jobs = await createJobs({ databaseUrl: url, pollingIntervalSeconds: 0.5, log: {} });
   try {
@@ -126,31 +96,40 @@ test("pg-boss: wa.inbound em ordem por contato (groupConcurrency), contatos em p
   }
 });
 
-test("fila em memória: singletonKey devolve o job que já está na fila ou rodando; getJob informa o estado", async () => {
-  const jobs = createMemoryJobs({ log: {} });
+test("pg-boss: singletonKey devolve o job que já está na fila ou rodando; getJob informa o estado", async () => {
+  const { url } = await banco();
+  const jobs = await createJobs({ databaseUrl: url, pollingIntervalSeconds: 0.5, log: {} });
   try {
     let soltar;
     const preso = new Promise((ok) => { soltar = ok; });
-    jobs.handle(QUEUES.SUS_SYNC, async (data) => { await preso; return { feito: data.n }; });
-    const a = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 1 }, { singletonKey: "sus.sync" });
-    const b = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 2 }, { singletonKey: "sus.sync" });
+    let comecou;
+    const rodando = new Promise((ok) => { comecou = ok; });
+    jobs.handle(QUEUES.SUS_SYNC, async (data) => { comecou(); await preso; return { feito: data.n }; });
+    const a = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 1 }, { singletonKey: "sus.sync-teste" });
+    const b = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 2 }, { singletonKey: "sus.sync-teste" });
     assert.equal(a, b);
-    await new Promise((r) => setTimeout(r, 20));
+    await rodando;
     assert.equal((await jobs.getJob(QUEUES.SUS_SYNC, a)).state, "active");
     soltar();
     await jobs.drain({ queues: [QUEUES.SUS_SYNC] });
     const fim = await jobs.getJob(QUEUES.SUS_SYNC, a);
     assert.equal(fim.state, "completed");
     assert.deepEqual(fim.output, { feito: 1 });
-    const c = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 3 }, { singletonKey: "sus.sync" });
+    const c = await jobs.enqueue(QUEUES.SUS_SYNC, { n: 3 }, { singletonKey: "sus.sync-teste" });
     assert.notEqual(c, a, "terminado o primeiro, o próximo pedido é um job novo");
     assert.equal(await jobs.getJob(QUEUES.WEBHOOK_DELIVER, a), null, "id de outra fila");
+    assert.equal(await jobs.getJob(QUEUES.SUS_SYNC, "nao-e-uuid"), null);
+    await assert.rejects(() => jobs.enqueue("nao.existe", {}), /fila desconhecida/);
+    // Sem Postgres não há fila (o driver em memória saiu com o SQLite).
+    await assert.rejects(() => createJobs(/** @type {any} */ ({})), /databaseUrl obrigatoria/);
+    soltar();
+    await jobs.drain({ queues: [QUEUES.SUS_SYNC] });
   } finally {
     await jobs.stop();
   }
 });
 
-test("pg-boss: send recusado pela singletonKey de um job que já acabou manda de novo uma vez", { skip: PG_SKIP }, async () => {
+test("pg-boss: send recusado pela singletonKey de um job que já acabou manda de novo uma vez", async () => {
   const { url } = await banco();
   const jobs = await createJobs({ databaseUrl: url, consume: false, log: {} });
   const boss = /** @type {any} */ (jobs).boss;

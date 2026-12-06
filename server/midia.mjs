@@ -5,6 +5,7 @@ import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./au
 import { makeId, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
 import { createStorage, isNotFound, pipeToResponse, storageKey } from "./storage/index.mjs";
+import { forNoKeyUpdate } from "./data/locks.mjs";
 
 /*
  * Fotos públicas da clínica: logo, capa do site, galeria e foto dos profissionais,
@@ -26,12 +27,6 @@ function imagemDeVerdade(mime, buf) {
   if (mime === "image/png") return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
   if (mime === "image/webp") return buf.subarray(0, 4).toString() === "RIFF" && buf.subarray(8, 12).toString() === "WEBP";
   return false;
-}
-
-export function ensureMidiaSchema(raw) {
-  const cols = (t) => raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
-  if (!cols("clinics").includes("logo_url")) raw.exec("ALTER TABLE clinics ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''");
-  if (!cols("users").includes("avatar_url")) raw.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
 }
 
 const TIPO_DA_EXT = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
@@ -92,7 +87,6 @@ export function createMidiaStatic({ storage = createStorage(), midiaDir = null, 
  *   `midiaDir`: só para apagar foto antiga gravada em disco antes do M4.
  */
 export function createMidiaRouter(db, { midiaDir = null, storage = createStorage(), log = console } = {}) {
-  if (db.dialect === "sqlite") ensureMidiaSchema(db.raw); // M2-T7: remover ramo sqlite (Postgres: migracoes)
   const router = express.Router();
   router.use(express.json({ limit: "8mb" }));
   router.use(createRequireAuth(db));
@@ -193,7 +187,8 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
     if (!url) return undefined;
     // Leitura da clinica, limite da galeria e gravacao juntos (D20). A foto antiga so sai do storage depois do commit.
     const out = await db.tx(async (tx) => {
-      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      // Linha da clinica travada (D20); NO KEY: nao barra INSERT de quem referencia a clinica.
+      const clinic = await tx.one(`SELECT * FROM clinics WHERE id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id]);
       let prof = null;
       if (alvo === "profissional") {
         prof = await tx.one("SELECT id, avatar_url FROM professionals WHERE id = ? AND clinic_id = ?", [String(req.body?.professionalId || ""), req.clinic.id]);
@@ -235,7 +230,8 @@ export function createMidiaRouter(db, { midiaDir = null, storage = createStorage
     const alvo = String(req.body?.alvo || "");
     // Leitura da galeria e gravacao juntas: remocoes simultaneas nao perdem uma a outra (D20). O arquivo sai depois do commit.
     const out = await db.tx(async (tx) => {
-      const clinic = await tx.one("SELECT * FROM clinics WHERE id = ?", [req.clinic.id]);
+      // Linha da clinica travada (D20); NO KEY: nao barra INSERT de quem referencia a clinica.
+      const clinic = await tx.one(`SELECT * FROM clinics WHERE id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id]);
       if (alvo === "logo") {
         await tx.run("UPDATE clinics SET logo_url = '' WHERE id = ?", [clinic.id]);
         return { status: 200, antiga: clinic.logo_url };
