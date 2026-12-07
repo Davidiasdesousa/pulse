@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import net from "node:net";
 import { makeId } from "./db.mjs";
 import { configDeHosts, normalizarHost } from "./hosts.mjs";
 import { turnstileSecret, turnstileSiteKey } from "./turnstile-env.mjs";
@@ -91,7 +92,17 @@ export function checkSetupToken(candidate) {
 // IP do cliente: usa req.ip, que respeita o "trust proxy". Antes o X-Forwarded-For
 // era lido direto e qualquer um podia forjar o IP para escapar do limite de tentativas.
 // ---------------------------------------------------------------------------
+// PULSO_CLIENT_IP_HEADER (ex.: cf-connecting-ip): so quando um proxy confiavel na frente SEMPRE
+// sobrescreve esse cabecalho com o IP real. No InstaCloud a Cloudflare fica na frente e a borda
+// reescreve o X-Forwarded-For com o IP da Cloudflare, entao req.ip seria o mesmo para todos. Valor
+// que nao for um IP so (lista, lixo, vazio) e ignorado e vale req.ip.
 export function getClientIp(req) {
+  const nome = String(process.env.PULSO_CLIENT_IP_HEADER || "").trim().toLowerCase();
+  if (nome) {
+    const bruto = req.headers?.[nome];
+    const valor = typeof bruto === "string" ? bruto.trim() : "";
+    if (valor && net.isIP(valor)) return valor.slice(0, 80);
+  }
   return String(req.ip || req.socket?.remoteAddress || "0.0.0.0").slice(0, 80);
 }
 
