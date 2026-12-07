@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { publicOriginFor } from "./origens.mjs";
-import { sitePlataforma } from "./site-plataforma.mjs";
+import { ehRaizDaPlataforma, sitePlataforma } from "./site-plataforma.mjs";
 import { tvChaveDe } from "./fila.mjs";
 import express from "express";
 import {
@@ -174,7 +174,10 @@ export async function findClinicBySlugOrDefault(db, slug, req = null) {
   if (daRota) {
     return await db.one("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1", [daRota, daRota]);
   }
-  if (req?.hostCfg) return null;
+  // Sem "clinica padrao" com a raiz (M8) nem no SaaS: a padrao seria a clinica mais antiga, ou
+  // seja, o site do primeiro cliente servido como se fosse da plataforma (deploy no InstaCloud,
+  // sem dominio proprio). No SaaS o site de cada clinica so abre pelo slug ou pelo host dela.
+  if (req?.hostCfg || process.env.PULSO_SAAS === "1") return null;
   return await db.one("SELECT * FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1");
 }
 
@@ -507,9 +510,10 @@ export function createPublicRouter(db) {
   });
 
   // Site do host (M8-T5): no host da clinica, a landing dela; na raiz, o site da plataforma
-  // (M8-T6); sem PULSO_ROOT_DOMAIN, a clinica padrao (igual a /clinic).
+  // (M8-T6); no SaaS sem PULSO_ROOT_DOMAIN (um host so), tambem o da plataforma; fora do SaaS,
+  // a clinica padrao (igual a /clinic).
   router.get("/site", limite.catalogo, async (req, res) => {
-    if (req.hostInfo?.kind === "root") return res.json(await sitePlataforma(db));
+    if (ehRaizDaPlataforma(req)) return res.json(await sitePlataforma(db));
     const clinic = await findClinicBySlugOrDefault(db, null, req);
     if (!clinic) return res.status(404).json({ error: "Clinica nao encontrada.", code: "CLINIC_NOT_FOUND" });
     return res.json({ kind: "clinic", ...(await payloadDaLanding(clinic)) });

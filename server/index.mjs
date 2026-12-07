@@ -34,7 +34,7 @@ import { createDomainsRouter } from "./dominios.mjs"; // [trilha B]
 import { criarDisparoSync, registerDomainJobs } from "./dominios-traefik.mjs"; // [trilha B]
 import { registerBillingCrons } from "./billing/crons.mjs"; // [trilha B] M7-T7
 import { asaasConfigurado, createAsaasClient } from "./billing/asaas.mjs"; // [trilha B] M7-T4
-import { htmlDaPlataforma, htmlDoSiteDaClinica, slugDoCaminho } from "./site-plataforma.mjs"; // [trilha B]
+import { ehRaizDaPlataforma, htmlDaPlataforma, htmlDoSiteDaClinica, slugDoCaminho } from "./site-plataforma.mjs"; // [trilha B]
 import { createExportacaoPublicaRouter } from "./lgpd/rotas.mjs"; // [M10] exportacao total (download pelo link assinado)
 // [trilha A] fila de jobs (M3)
 import { createJobs, vincularJobs } from "./jobs/boss.mjs";
@@ -360,7 +360,8 @@ export async function createApp({
       };
       app.get(/^\/(?!api\/).*/, async (req, res) => {
         // [trilha B] M8-T5/T6: na raiz, o site da plataforma (a SPA le a marca <meta name="pulso-host">).
-        if (req.hostInfo?.kind === "root") {
+        // No SaaS sem dominio raiz (um host so), o "/" tambem e o site da plataforma.
+        if (req.hostInfo?.kind === "root" || (req.path === "/" && ehRaizDaPlataforma(req))) {
           res.set("Cache-Control", "no-cache");
           return res.type("html").send(htmlDaPlataforma(lerHtml()));
         }
