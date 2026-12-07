@@ -137,7 +137,8 @@ const tiposDoPool = {
  * Protocolo: `one`/`all`/`run` usam sempre o protocolo estendido (um comando so, mesmo sem
  * parametros); `script` usa o simples (varios comandos, sem parametros).
  *
- * @param {string} url  connection string (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso)
+ * @param {string} url  connection string (ex.: postgres://pulso:pulso@127.0.0.1:5434/pulso); com
+ *   PULSO_DATABASE_NAME o nome do banco da URL e trocado (ver `urlDoBanco`).
  * `idle_in_transaction_session_timeout` (ms) vai para a sessao de cada conexao: o Postgres
  * derruba uma conexao que fica parada no meio de uma tx por mais que isso (rede de seguranca
  * contra tx esquecida aberta segurando locks).
@@ -146,9 +147,26 @@ const tiposDoPool = {
  *   idle_in_transaction_session_timeout?: number, onIdleError?: (err: Error) => void}} [opts]
  * @returns {Db}
  */
+/**
+ * Deploy no InstaCloud (projeto BioLeitura): o Pulso usa o banco `pulso` dentro do mesmo Postgres
+ * da credencial ligada (DATABASE_URL aponta para o banco antigo). PULSO_DATABASE_NAME troca so o
+ * nome do banco da URL; usuario, senha, host e parametros continuam os da credencial, entao uma
+ * rotacao da credencial segue valendo. Sem a variavel, a URL fica como veio.
+ * @param {string} url
+ * @param {Record<string, string|undefined>} [env]
+ */
+export function urlDoBanco(url, env = process.env) {
+  const nome = String(env.PULSO_DATABASE_NAME || "").trim();
+  if (!nome || !url) return url;
+  if (!/^[A-Za-z_][A-Za-z0-9_-]{0,62}$/.test(nome)) throw new Error(`PULSO_DATABASE_NAME invalido: ${JSON.stringify(nome.slice(0, 70))}`);
+  const u = new URL(url);
+  u.pathname = `/${nome}`;
+  return u.toString();
+}
+
 export function createPgDb(url, opts = {}) {
   /** @type {import("pg").PoolConfig} */
-  const config = { connectionString: url, max: opts.max ?? 10, types: tiposDoPool };
+  const config = { connectionString: urlDoBanco(url), max: opts.max ?? 10, types: tiposDoPool };
   if (opts.connectionTimeoutMillis !== undefined) config.connectionTimeoutMillis = opts.connectionTimeoutMillis;
   if (opts.idleTimeoutMillis !== undefined) config.idleTimeoutMillis = opts.idleTimeoutMillis;
   if (opts.idle_in_transaction_session_timeout !== undefined) {

@@ -20,7 +20,8 @@ async function checar() {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL nao definida");
     const { default: pg } = await import("pg");
-    const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+    const { urlDoBanco } = await import("../server/data/pg.mjs");
+    const c = new pg.Client({ connectionString: urlDoBanco(url), connectionTimeoutMillis: 3000 });
     try {
       await c.connect();
       const { hostname } = await import("node:os");
