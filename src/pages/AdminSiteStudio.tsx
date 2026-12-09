@@ -10,6 +10,8 @@ import {
 import { api, type AdminContextResponse } from "../lib/api";
 import { navigate } from "../lib/router";
 import { FotosDoSite } from "../components/FotosDoSite";
+import { CboPicker } from "../components/CboPicker"; // [upstream-sus]
+import { mascaraCnes, mascaraCnpj } from "../lib/mascaras"; // [upstream-sus]
 import { DominiosDoSite } from "../components/DominiosDoSite"; // [trilha B] M8-T2
 
 type StudioTab = "identidade" | "fotos" | "pix" | "servicos" | "equipe" | "faqs" | "endereco";
@@ -57,6 +59,8 @@ export const AdminSiteStudio: React.FC<{
 
   const [clinicForm, setClinicForm] = useState({
     name: "",
+    cnes: "", // [upstream-sus]
+    cnpj: "",
     specialty: "",
     tagline: "",
     heroHeadline: "",
@@ -73,7 +77,7 @@ export const AdminSiteStudio: React.FC<{
     tvNotice: "",
   });
 
-  const [newProf, setNewProf] = useState({ name: "", role: "", councilCode: "", roomName: "Consultório 03" });
+  const [newProf, setNewProf] = useState({ name: "", role: "", councilCode: "", cboCode: "", roomName: "Consultório 03" });
   const [faqs, setFaqs] = useState<Array<{ q: string; a: string }>>([]);
 
   const loadStudio = useCallback(async () => {
@@ -82,6 +86,8 @@ export const AdminSiteStudio: React.FC<{
     const c = res.clinic || {};
     setClinicForm({
       name: String(c.name || ""),
+      cnes: String(c.cnes || ""), // [upstream-sus]
+      cnpj: mascaraCnpj(String(c.cnpj || "")),
       specialty: String(c.specialty || ""),
       tagline: String(c.tagline || ""),
       heroHeadline: String(c.heroHeadline || ""),
@@ -126,8 +132,14 @@ export const AdminSiteStudio: React.FC<{
   const handleAddProf = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProf.name.trim()) return;
-    await api.growth.createProfessional({ ...newProf, registry: newProf.councilCode });
-    setNewProf({ name: "", role: "", councilCode: "", roomName: "Consultório 03" });
+    try {
+      await api.growth.createProfessional({ ...newProf, registry: newProf.councilCode });
+    } catch (err) {
+      // [upstream-sus] CBO obrigatório e da lista: o servidor explica o que falta.
+      setSavedMsg(err instanceof Error ? err.message : "Não foi possível adicionar o profissional.");
+      return;
+    }
+    setNewProf({ name: "", role: "", councilCode: "", cboCode: "", roomName: "Consultório 03" });
     await loadStudio();
     notifySaved("Profissional adicionado à equipe.");
   };
@@ -210,6 +222,31 @@ export const AdminSiteStudio: React.FC<{
                   value={clinicForm.name}
                   onChange={(e) => setClinicForm({ ...clinicForm, name: e.target.value })}
                 />
+              </div>
+              {/* [upstream-sus] CNES e CNPJ da unidade (BPA automático). */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div>
+                  <label className="field-label" htmlFor="studio-cnes">CNES da unidade</label>
+                  <input
+                    id="studio-cnes"
+                    className="input mono"
+                    inputMode="numeric"
+                    placeholder="7 números"
+                    value={clinicForm.cnes}
+                    onChange={(e) => setClinicForm({ ...clinicForm, cnes: mascaraCnes(e.target.value) })}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="studio-cnpj">CNPJ da unidade</label>
+                  <input
+                    id="studio-cnpj"
+                    className="input mono"
+                    inputMode="numeric"
+                    placeholder="00.000.000/0000-00"
+                    value={clinicForm.cnpj}
+                    onChange={(e) => setClinicForm({ ...clinicForm, cnpj: mascaraCnpj(e.target.value) })}
+                  />
+                </div>
               </div>
               <div>
                 <label className="field-label">Especialidade</label>
@@ -384,6 +421,11 @@ export const AdminSiteStudio: React.FC<{
                     value={newProf.councilCode}
                     onChange={(e) => setNewProf({ ...newProf, councilCode: e.target.value })}
                   />
+                </div>
+                {/* [upstream-sus] CBO obrigatório: decide a ficha do prontuário. */}
+                <div>
+                  <span className="field-label">CBO do profissional</span>
+                  <CboPicker required value={newProf.cboCode} onChange={(cboCode) => setNewProf({ ...newProf, cboCode })} />
                 </div>
                 <button type="submit" className="btn btn-primary btn-sm">
                   <Plus size={14} /> Adicionar profissional

@@ -187,3 +187,11 @@
   .pa { animation: none; }
   .pa-dia i, .pa-dia i::after, .pa-opcao i, .pa-opcao i::after, .pa-proximo { transition: none; }
 }
+
+/* [upstream-sus] Profissão (CBO) na linha de cada profissional do passo "Quem atende". */
+.pa-linha.is-pessoa { grid-template-columns: 1fr 150px minmax(0, 1.3fr) 36px; align-items: start; }
+.pa-linha.is-pessoa .cbo-pick-btn { text-align: left; }
+@media (max-width: 560px) {
+  .pa-linha.is-pessoa { grid-template-columns: 1fr 36px; }
+  .pa-linha.is-pessoa .cbo-pick { grid-column: 1; }
+}

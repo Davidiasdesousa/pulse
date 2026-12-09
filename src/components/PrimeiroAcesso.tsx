@@ -5,13 +5,17 @@ import { adminPathFor, navigate, type AdminSection } from "../lib/router";
 import { ClinicIcon, type ClinicTone } from "./ClinicStat";
 import type { ClinicIconName } from "../lib/clinic-icons";
 import { centavosDe, mascaraCnpj, mascaraCpf, mascaraDinheiro, mascaraTelefone } from "../lib/mascaras";
+import { CboPicker } from "./CboPicker"; // [upstream-sus]
 import "../styles/primeiro-acesso.css";
 
 type Dia = { enabled: boolean; start: string; end: string; lunchStart: string; lunchEnd: string };
 type Horas = Record<number, Dia>;
 type Servico = { nome: string; minutos: string; preco: string };
-/** Profissional do passo "Quem atende". Com `id`, já está salvo (e `salvo` guarda o que foi gravado). */
-type Pessoa = { nome: string; funcao: string; id?: string; salvo?: { nome: string; funcao: string } };
+/**
+ * Profissional do passo "Quem atende". Com `id`, já está salvo (e `salvo` guarda o que foi gravado).
+ * [upstream-sus] `cbo`: profissão pela tabela CBO (obrigatória no cadastro novo; decide a ficha do prontuário).
+ */
+type Pessoa = { nome: string; funcao: string; cbo?: string; id?: string; salvo?: { nome: string; funcao: string; cbo?: string } };
 
 /** Chave Pix com a máscara do tipo escolhido (o servidor guarda só os dígitos de CPF/CNPJ/celular). */
 function mascaraPix(tipo: string, v: string): string {
@@ -106,6 +110,7 @@ export const PrimeiroAcesso: React.FC<{
   const [euAtendo, setEuAtendo] = useState(true);
   const [minhaFuncao, setMinhaFuncao] = useState(meu?.funcao || "Médico(a)");
   const [registro, setRegistro] = useState(meu?.registro || "");
+  const [minhaCbo, setMinhaCbo] = useState(meu?.cboCode || ""); // [upstream-sus]
   const [outros, setOutros] = useState<Pessoa[]>([]);
   const [removidos, setRemovidos] = useState<string[]>([]);
   const [equipeSalva, setEquipeSalva] = useState(false);
@@ -138,7 +143,7 @@ export const PrimeiroAcesso: React.FC<{
             ? atual
             : [
                 ...profs.map((p) => {
-                  const pessoa = { nome: String(p.name || ""), funcao: String(p.role || "Outro") };
+                  const pessoa = { nome: String(p.name || ""), funcao: String(p.role || "Outro"), cbo: String(p.cboCode || "") };
                   return { ...pessoa, id: String(p.id), salvo: pessoa };
                 }),
                 ...atual.filter((o) => !o.id),
@@ -221,20 +226,31 @@ export const PrimeiroAcesso: React.FC<{
         setErro("Diga quem atende: você ou outra pessoa. A agenda precisa de alguém.");
         return false;
       }
-      if (euAtendo) await api.growth.primeiroAcessoEuAtendo({ funcao: minhaFuncao, registro: registro.trim() });
+      // [upstream-sus] Quem atende escolhe a profissão (CBO); cadastro novo não sai sem ela.
+      if (euAtendo && !minhaCbo) {
+        setErro("Escolha a sua profissão (CBO). Ela decide a ficha do prontuário.");
+        return false;
+      }
+      const semCbo = extras.find((o) => !o.id && !o.cbo);
+      if (semCbo) {
+        setErro(`Escolha a profissão (CBO) de ${semCbo.nome.trim()}.`);
+        return false;
+      }
+      if (euAtendo) await api.growth.primeiroAcessoEuAtendo({ funcao: minhaFuncao, registro: registro.trim(), cboCode: minhaCbo });
       // Quem saiu da lista (já salvo antes): sai da agenda. Com consulta marcada o servidor só desativa.
       for (const id of removidos) await api.growth.deleteProfessional(id);
       setRemovidos([]);
       // Cada linha vira um cadastro uma vez só: nova cria, salva e alterada atualiza, salva e igual fica.
       const gravados: Pessoa[] = [];
       for (const o of extras) {
-        const dados = { nome: o.nome.trim(), funcao: o.funcao };
+        const dados = { nome: o.nome.trim(), funcao: o.funcao, cbo: o.cbo || "" };
         if (!o.id) {
-          const r = (await api.growth.createProfessional({ name: dados.nome, role: dados.funcao })) as { professional?: { id?: string } };
+          const r = (await api.growth.createProfessional({ name: dados.nome, role: dados.funcao, cboCode: dados.cbo })) as { professional?: { id?: string } };
           gravados.push({ ...dados, id: r.professional?.id, salvo: dados });
         } else {
-          if (o.salvo?.nome !== dados.nome || o.salvo?.funcao !== dados.funcao) {
-            await api.growth.updateProfessional(o.id, { name: dados.nome, role: dados.funcao });
+          if (o.salvo?.nome !== dados.nome || o.salvo?.funcao !== dados.funcao || (o.salvo?.cbo || "") !== dados.cbo) {
+            // CBO só vai quando foi escolhido (cadastro antigo sem CBO continua valendo).
+            await api.growth.updateProfessional(o.id, { name: dados.nome, role: dados.funcao, ...(dados.cbo ? { cboCode: dados.cbo } : {}) });
           }
           gravados.push({ ...dados, id: o.id, salvo: dados });
         }
@@ -481,12 +497,17 @@ export const PrimeiroAcesso: React.FC<{
                     <span>Registro (CRM, CRO…)</span>
                     <input className="input" value={registro} maxLength={80} onChange={(e) => setRegistro(e.target.value)} placeholder="Opcional" />
                   </label>
+                  {/* [upstream-sus] Profissão pela tabela CBO (obrigatória). */}
+                  <div className="pa-campo">
+                    <span>Profissão (CBO)</span>
+                    <CboPicker value={minhaCbo} onChange={(c) => setMinhaCbo(c)} />
+                  </div>
                 </div>
               )}
               <div className="pa-linhas">
                 {outros.some((o) => o.id) && <p className="pa-nota">Já cadastrados na agenda. Pode corrigir o nome e a função aqui.</p>}
                 {outros.map((o, i) => (
-                  <div key={o.id || `novo-${i}`} className="pa-linha">
+                  <div key={o.id || `novo-${i}`} className="pa-linha is-pessoa">
                     <input className="input" value={o.nome} autoFocus={!o.id && i === outros.length - 1} maxLength={120} placeholder="Nome do profissional" aria-label="Nome do profissional" onChange={(e) => setOutros(outros.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} />
                     <select className="select" value={o.funcao} aria-label="Função" onChange={(e) => setOutros(outros.map((x, j) => (j === i ? { ...x, funcao: e.target.value } : x)))}>
                       {/* Função cadastrada fora desta lista (ex.: pela tela de equipe) aparece como está. */}
@@ -494,6 +515,8 @@ export const PrimeiroAcesso: React.FC<{
                         <option key={f}>{f}</option>
                       ))}
                     </select>
+                    {/* [upstream-sus] CBO do profissional (obrigatório no cadastro novo). */}
+                    <CboPicker value={o.cbo || ""} onChange={(c) => setOutros(outros.map((x, j) => (j === i ? { ...x, cbo: c } : x)))} />
                     <button
                       type="button"
                       className="pa-tirar"

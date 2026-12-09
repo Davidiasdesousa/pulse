@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { CalendarDays, Eye, KeyRound, Loader2, Save, Trash2, UserPlus, X } from "lucide-react";
-import { api, ApiError, type MemberAccess } from "../lib/api";
+import { CalendarDays, Eye, IdCard, KeyRound, Loader2, Save, Trash2, UserPlus, X } from "lucide-react";
+import { api, ApiError, type DadosProfissionalInput, type MemberAccess, type ProfissionalDados } from "../lib/api";
 import { SPACES, type Access } from "../lib/spaces";
 import { startVerComo } from "../lib/ver-como";
+import { DadosProfissional, dadosDe, dadosParaEnviar, faltasBpa } from "./DadosProfissional"; // [upstream-sus]
 
 const ORDER: Access[] = ["recepcao", "enfermagem", "profissional", "gestao"];
 const VER_COMO: Array<"recepcao" | "enfermagem" | "profissional"> = ["recepcao", "enfermagem", "profissional"];
@@ -15,8 +16,9 @@ function gerarSenha() {
   return Array.from(bytes, (n) => abc[n % abc.length]).join("");
 }
 
-type Prof = { id: string; name: string; role: string; linkedUserId?: string | null };
-type Acao = { id: string; tipo: "senha" | "apagar" } | null;
+// [upstream-sus] O cadastro da agenda vem com os dados profissionais (CBO, conselho, CPF, CNS, INE).
+type Prof = ProfissionalDados & { linkedUserId?: string | null };
+type Acao = { id: string; tipo: "senha" | "apagar" | "dados" } | null;
 /** Cadastro de funcionário já preenchido (ex.: "Criar login" de um profissional que só está na agenda). */
 type Inicial = { name: string; accesses: Access[]; professionalId: string };
 
@@ -81,11 +83,34 @@ export const AcessosPanel: React.FC<{
     return [...d.accesses].sort().join() !== [...m.accesses].sort().join() || (d.professionalId || "") !== (m.professionalId || "");
   };
 
-  const salvar = async (m: MemberAccess) => {
+  // [upstream-sus] Entrar no Consultório sem cadastro na agenda: primeiro os dados profissionais (CBO é obrigatório).
+  const precisaDados = (m: MemberAccess) => {
     const d = draft[m.id];
+    return Boolean(d && d.accesses.includes("profissional") && !d.professionalId && !m.professionalId);
+  };
+
+  /** Dados profissionais de um cadastro da agenda (com ou sem login). */
+  const salvarDados = async (p: Prof, dados: DadosProfissionalInput) => {
+    try {
+      await api.profissionais.salvarDados(p.id, dadosParaEnviar(dados));
+      setAcao(null);
+      onNotice("ok", `Dados de ${primeiro(p.name)} salvos.`);
+      await load();
+    } catch (err) {
+      onNotice("err", err instanceof ApiError ? err.message : "Não foi possível salvar.");
+    }
+  };
+
+  const salvar = async (m: MemberAccess, dados?: DadosProfissionalInput) => {
+    const d = draft[m.id];
+    if (!dados && precisaDados(m)) {
+      setAcao({ id: m.id, tipo: "dados" });
+      return;
+    }
     setSaving(m.id);
     try {
-      const res = await api.fila.salvarAcessos(m.id, { accesses: d.accesses, professionalId: d.professionalId || null });
+      const res = await api.fila.salvarAcessos(m.id, { accesses: d.accesses, professionalId: d.professionalId || null, ...(dados ? dadosParaEnviar(dados) : {}) });
+      setAcao(null);
       onNotice(
         "ok",
         res.professionalCreated
@@ -209,6 +234,7 @@ export const AcessosPanel: React.FC<{
           const needsProf = d.accesses.includes("profissional");
           const lock = travado(m);
           const aberta = acao?.id === m.id ? acao.tipo : null;
+          const prof = m.professionalId ? profs.find((p) => p.id === m.professionalId) : undefined; // [upstream-sus]
           return (
             <li key={m.id} className="ac-item">
               <div className="ac-row">
@@ -218,6 +244,7 @@ export const AcessosPanel: React.FC<{
                     {m.email}
                     {m.role === "owner" ? " · dono" : m.id === meId ? " · você" : ""}
                   </span>
+                  {prof && <ProfLinha prof={prof} />}
                 </span>
                 <div className="ac-chips" role="group" aria-label={`Equipes de ${m.name}`}>
                   {ORDER.map((a) => {
@@ -276,6 +303,16 @@ export const AcessosPanel: React.FC<{
                   {dirty(m) && (
                     <button type="button" className="btn btn-primary btn-sm" disabled={saving === m.id || !d.accesses.length} onClick={() => void salvar(m)}>
                       <Save size={14} /> Salvar
+                    </button>
+                  )}
+                  {prof && !precisaDados(m) && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-expanded={aberta === "dados"}
+                      onClick={() => setAcao(aberta === "dados" ? null : { id: m.id, tipo: "dados" })}
+                    >
+                      <IdCard size={14} /> Dados
                     </button>
                   )}
                   {!lock && (
@@ -341,6 +378,14 @@ export const AcessosPanel: React.FC<{
                 </form>
               )}
 
+              {/* [upstream-sus] Dados profissionais: cadastro novo na agenda (CBO obrigatório) ou edição. */}
+              {aberta === "dados" && !prof && precisaDados(m) && (
+                <ProfEditor titulo={`Cadastro de ${primeiro(m.name)} na agenda`} onCancel={() => setAcao(null)} salvar={(dados) => salvar(m, dados)} />
+              )}
+              {aberta === "dados" && prof && (
+                <ProfEditor prof={prof} titulo={`Dados profissionais de ${primeiro(m.name)}`} onCancel={() => setAcao(null)} salvar={(dados) => salvarDados(prof, dados)} />
+              )}
+
               {aberta === "apagar" && (
                 <div className="ac-inline ac-inline-danger" role="alert">
                   <p>
@@ -377,10 +422,19 @@ export const AcessosPanel: React.FC<{
                   <span className="ac-who">
                     <strong>{p.name}</strong>
                     <span>{p.role || "Profissional"} · sem login</span>
+                    <ProfLinha prof={p} />
                   </span>
                   <div className="ac-actions">
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => criarLogin(p)}>
                       <UserPlus size={14} /> Criar login
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-expanded={acao?.id === p.id && acao.tipo === "dados"}
+                      onClick={() => setAcao(acao?.id === p.id && acao.tipo === "dados" ? null : { id: p.id, tipo: "dados" })}
+                    >
+                      <IdCard size={14} /> Dados
                     </button>
                     <button
                       type="button"
@@ -392,6 +446,9 @@ export const AcessosPanel: React.FC<{
                     </button>
                   </div>
                 </div>
+                {acao?.id === p.id && acao.tipo === "dados" && (
+                  <ProfEditor prof={p} titulo={`Dados profissionais de ${primeiro(p.name)}`} onCancel={() => setAcao(null)} salvar={(dados) => salvarDados(p, dados)} />
+                )}
                 {tirando === p.id && (
                   <div className="ac-inline ac-inline-danger" role="alert">
                     <p>
@@ -457,8 +514,8 @@ const NovoFuncionario: React.FC<{
   const [password, setPassword] = useState(() => gerarSenha());
   const [accesses, setAccesses] = useState<Access[]>(inicial?.accesses || ["recepcao"]);
   const [professionalId, setProfessionalId] = useState(inicial?.professionalId || "new");
-  const [professionalRole, setProfessionalRole] = useState("");
-  const [registry, setRegistry] = useState("");
+  // [upstream-sus] Dados profissionais (CBO obrigatório no cadastro novo da agenda).
+  const [dados, setDados] = useState<DadosProfissionalInput>(() => dadosDe(inicial?.professionalId ? profs.find((p) => p.id === inicial.professionalId) : null));
   const [busy, setBusy] = useState(false);
   const livres = profs.filter((p) => !p.linkedUserId);
 
@@ -473,8 +530,7 @@ const NovoFuncionario: React.FC<{
         password,
         accesses,
         professionalId: consultorio ? professionalId || "new" : null,
-        professionalRole: consultorio && professionalId === "new" ? professionalRole : undefined,
-        registry: consultorio && professionalId === "new" ? registry : undefined,
+        ...(consultorio ? dadosParaEnviar(dados) : {}),
       });
       await onDone(name);
     } catch (err) {
@@ -531,7 +587,16 @@ const NovoFuncionario: React.FC<{
       {accesses.includes("profissional") && (
         <div className="field">
           <label className="field-label" htmlFor="nf-prof">Cadastro na agenda e no site</label>
-          <select id="nf-prof" className="select" value={professionalId} onChange={(e) => setProfessionalId(e.target.value)}>
+          <select
+            id="nf-prof"
+            className="select"
+            value={professionalId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setProfessionalId(id);
+              setDados(dadosDe(id === "new" ? null : profs.find((p) => p.id === id)));
+            }}
+          >
             <option value="new">Criar agora, com o nome {name.trim() ? `"${name.trim()}"` : "da pessoa"}</option>
             {livres.map((p) => (
               <option key={p.id} value={p.id}>
@@ -539,18 +604,7 @@ const NovoFuncionario: React.FC<{
               </option>
             ))}
           </select>
-          {professionalId === "new" && (
-            <div className="ac-novo-grid">
-              <div className="field">
-                <label className="field-label" htmlFor="nf-esp">Especialidade</label>
-                <input id="nf-esp" className="input" placeholder="Ex.: Clínico geral" value={professionalRole} onChange={(e) => setProfessionalRole(e.target.value)} maxLength={120} />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="nf-reg">Registro no conselho</label>
-                <input id="nf-reg" className="input" placeholder="Ex.: CRM-SP 123456" value={registry} onChange={(e) => setRegistry(e.target.value)} maxLength={80} />
-              </div>
-            </div>
-          )}
+          <DadosProfissional idPrefix="nf" value={dados} onChange={setDados} />
           <span className="field-hint">Ela já aparece na agenda e no site. Foto, sala e horários você ajusta depois no Estúdio do Site.</span>
         </div>
       )}
@@ -560,6 +614,66 @@ const NovoFuncionario: React.FC<{
         </button>
         <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !accesses.length || password.length < 10}>
           <UserPlus size={15} /> Cadastrar
+        </button>
+      </div>
+    </form>
+  );
+};
+
+// [upstream-sus] -------------------------------------------------------------------------------
+
+/** Linha curta embaixo do nome: CBO, conselho e se já dá para entrar no BPA. */
+const ProfLinha: React.FC<{ prof: Prof }> = ({ prof }) => {
+  const faltas = faltasBpa(dadosDe(prof));
+  return (
+    <span className="ac-prof-line">
+      {prof.cboLiberado ? (
+        <>
+          <span className="mono">{prof.cboCode}</span> {prof.cboDescricao}
+        </>
+      ) : (
+        <>Sem CBO da lista</>
+      )}
+      {prof.registry ? ` · ${prof.registry}` : ""}
+      {" · "}
+      <strong className={faltas.length ? "is-warn" : "is-ok"}>{faltas.length ? `BPA: falta ${faltas.join(" e ")}` : "BPA ok"}</strong>
+    </span>
+  );
+};
+
+/** Editar (ou criar) os dados profissionais de quem atende. */
+const ProfEditor: React.FC<{
+  prof?: Prof;
+  titulo: string;
+  onCancel: () => void;
+  salvar: (dados: DadosProfissionalInput) => Promise<void>;
+}> = ({ prof, titulo, onCancel, salvar }) => {
+  const [dados, setDados] = useState<DadosProfissionalInput>(() => dadosDe(prof));
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="ac-inline ac-dados"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          await salvar(dados);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p className="ac-dados-title">{titulo}</p>
+      {prof && !prof.cboLiberado && prof.cboCode && (
+        <p className="field-hint">O CBO atual ({prof.cboCode}) não está na lista de agora. Escolha um para continuar.</p>
+      )}
+      <DadosProfissional idPrefix={`pe-${prof?.id || "novo"}`} value={dados} onChange={setDados} />
+      <div className="ac-inline-row ac-novo-actions">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
+          Cancelar
+        </button>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !dados.cboCode}>
+          {busy ? <Loader2 size={14} className="wa-spin" /> : <Save size={14} />} Salvar
         </button>
       </div>
     </form>
