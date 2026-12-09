@@ -28,6 +28,7 @@
     "@whiskeysockets/baileys": "^6.7.24",
     "cors": "^2.8.5",
     "express": "^5.1.0",
+    "html2pdf.js": "^0.14.0",
     "lucide-react": "^0.511.0",
     "nodemailer": "^10.6.3",
     "pg": "^8.23.1",
