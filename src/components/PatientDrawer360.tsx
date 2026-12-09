@@ -32,6 +32,9 @@ import { AnexosPanel } from "./AnexosPanel";
 import { ProblemasPanel } from "./ProblemasPanel";
 import { FolhaDeRosto } from "./FolhaDeRosto";
 import { DocumentoClinico } from "./DocumentoClinico";
+import { EvolucaoEspecialidade, useEvolucaoEspecialidade } from "./especialidades/EvolucaoEspecialidade"; // [upstream-esp]
+import { SpecialtySummary } from "./especialidades/SpecialtySummary"; // [upstream-esp]
+import type { SpecialtyData, SpecialtyKey } from "../lib/especialidades"; // [upstream-esp]
 import { accessesOf, canSeeClinical } from "../lib/spaces";
 // [upstream-pront] status/adendo da evolucao, prescricao estruturada com CDS, CIAP-2, atendimento,
 // identificacao, lista clinica estruturada, consentimentos e quebra de vidro.
@@ -122,6 +125,8 @@ interface PatientDetailPayload {
     encounterModality?: "presencial" | "telemedicina" | null;
     ciap2Code?: string;
     ciap2Label?: string;
+    specialtyKey?: SpecialtyKey; // [upstream-esp]
+    specialtyData?: SpecialtyData; // [upstream-esp]
   }>;
   proposals?: Array<{
     id: string;
@@ -247,6 +252,13 @@ export const PatientDrawer360: React.FC<{
   // Serviços da clínica que já têm código SUS: atalho para o procedimento mais comum.
   const [clinicSvcs, setClinicSvcs] = useState<Array<{ name: string; code: string; label: string }>>([]);
   const [bodyMarks, setBodyMarks] = useState<BodyMark[]>([]);
+  // [upstream-esp] Ficha da especialidade (odontograma, cardio, fisio) na evolucao.
+  const esp = useEvolucaoEspecialidade({
+    professionalId: soap.professionalId,
+    professionals: context?.professionals,
+    clinicSpecialty: data?.clinic?.specialty || context?.clinic?.specialty,
+    notes: data?.notes,
+  });
   // [upstream-pront] prescricao estruturada (DCB) com alertas, atendimento/CIAP-2, identificacao,
   // rascunho e acesso de emergencia.
   const [rxItems, setRxItems] = useState<RxDraftItem[]>([rxVazio()]);
@@ -487,12 +499,13 @@ export const PatientDrawer360: React.FC<{
   const handleAddNote = async (e: React.SyntheticEvent, rascunho = false) => {
     e.preventDefault();
     if (!patient) return;
-    if (!soap.subjective.trim() && !soap.objective.trim() && !soap.assessment.trim() && !soap.plan.trim() && bodyMarks.length === 0) {
+    if (esp.bloqueio) return setFeedback({ kind: "err", msg: esp.bloqueio }); // [upstream-esp]
+    if (!soap.subjective.trim() && !soap.objective.trim() && !soap.assessment.trim() && !soap.plan.trim() && bodyMarks.length === 0 && !esp.temConteudo) {
       setFeedback({ kind: "err", msg: "Preencha ao menos um campo da evolução ou marque uma região do corpo." });
       return;
     }
     try {
-      const alertas = alertasDaPrescricao(rxItems, patient.allergies, patient.medications);
+      const alertas = alertasDaPrescricao(rxItems, patient.allergies, patient.medications, esp.qtcMs); // [integracao] QTc da cardio
       await api.admin.addClinicalNote(patient.id, {
         type: soap.type,
         status: rascunho ? "draft" : "finalized",
@@ -508,6 +521,7 @@ export const PatientDrawer360: React.FC<{
         sigtapLabel: selectedSigtap?.label || "",
         prescription: prescricaoParaApi(rxItems, alertas, cdsJustificativa),
         bodyMarks,
+        ...esp.payload(), // [upstream-esp]
       });
       setSoap((s) => ({ ...s, subjective: "", objective: "", assessment: "", plan: "" }));
       setSelectedCid(null);
@@ -518,6 +532,7 @@ export const PatientDrawer360: React.FC<{
       setCdsJustificativa("");
       setAtend(atendimentoVazio());
       setBodyMarks([]);
+      esp.limpar(); // [upstream-esp]
       setFeedback({ kind: "ok", msg: rascunho ? "Rascunho salvo. Finalize quando terminar." : "Evolução registrada e finalizada no prontuário." });
       await loadPatient();
       onChanged();
@@ -976,7 +991,6 @@ export const PatientDrawer360: React.FC<{
                         onChanged={() => void loadPatient()}
                       />
                     )}
-                    {/* [upstream-esp] paineis de especialidade (odontograma, cardio, fisio, protocolos) entram aqui */}
                     <section className="p360-section p360-problemas">
                       <div className="p360-section-head">
                         <h3 className="p360-section-title">Problemas do paciente</h3>
@@ -997,17 +1011,47 @@ export const PatientDrawer360: React.FC<{
                         </div>
                       </div>
 
-                      <div className="p360-bodymap">
-                        <div className="p360-bodymap-head">
-                          <span className="field-label">Mapa do corpo</span>
-                          {bodyMarks.length > 0 && (
-                            <span className="badge badge-info">
-                              {bodyMarks.length} {bodyMarks.length === 1 ? "região" : "regiões"}
-                            </span>
-                          )}
-                        </div>
-                        <BodyMap marks={bodyMarks} onChange={setBodyMarks} history={markHistory} />
-                      </div>
+                      {/* [upstream-esp] ficha da especialidade; o mapa do corpo entra nas que usam */}
+                      <EvolucaoEspecialidade
+                        esp={esp}
+                        notes={data?.notes}
+                        appointments={data?.appointments}
+                        patient={patient}
+                        soap={soap}
+                        onAppendSoap={(field, text) =>
+                          setSoap((prev) => ({ ...prev, [field]: prev[field] ? `${prev[field].trimEnd()}\n${text}` : text }))
+                        }
+                        cidCode={selectedCid?.code}
+                        sigtapCode={selectedSigtap?.code}
+                        onApplyCid={(code, label) => {
+                          setSelectedCid({ code, label });
+                          setCidQuery("");
+                          setCidMatches([]);
+                        }}
+                        bodyMarks={bodyMarks}
+                        onBodyMarksChange={setBodyMarks}
+                        bodyMarkHistory={markHistory}
+                        formatDate={formatDateBr}
+                        onCreateProposalFromTeeth={(items) => {
+                          setPropTitle(`Plano odontológico · ${patient?.name || "Paciente"}`);
+                          setPropItems(items);
+                          setTab("propostas");
+                          setFeedback({ kind: "ok", msg: `${items.length} procedimento(s) enviados para Planos. Revise os valores e salve.` });
+                        }}
+                        bodyMap={
+                          <div className="p360-bodymap">
+                            <div className="p360-bodymap-head">
+                              <span className="field-label">Mapa do corpo</span>
+                              {bodyMarks.length > 0 && (
+                                <span className="badge badge-info">
+                                  {bodyMarks.length} {bodyMarks.length === 1 ? "região" : "regiões"}
+                                </span>
+                              )}
+                            </div>
+                            <BodyMap marks={bodyMarks} onChange={setBodyMarks} history={markHistory} />
+                          </div>
+                        }
+                      />
 
                       {/* [upstream-pront] data/modalidade do atendimento e CIAP-2 */}
                       <AtendimentoCampos value={atend} onChange={setAtend} />
@@ -1127,7 +1171,7 @@ export const PatientDrawer360: React.FC<{
                         </div>
 
                         <div>
-                          <label className="field-label">S · Subjetivo (relato)</label>
+                          <label className="field-label">{esp.meta.soapLabels.s}</label>
                           <textarea
                             className="textarea"
                             rows={2}
@@ -1136,7 +1180,7 @@ export const PatientDrawer360: React.FC<{
                           />
                         </div>
                         <div>
-                          <label className="field-label">O · Objetivo (exame físico)</label>
+                          <label className="field-label">{esp.meta.soapLabels.o}</label>
                           <textarea
                             className="textarea"
                             rows={2}
@@ -1145,7 +1189,7 @@ export const PatientDrawer360: React.FC<{
                           />
                         </div>
                         <div>
-                          <label className="field-label">A · Avaliação / Hipótese</label>
+                          <label className="field-label">{esp.meta.soapLabels.a}</label>
                           <textarea
                             className="textarea"
                             rows={2}
@@ -1154,7 +1198,7 @@ export const PatientDrawer360: React.FC<{
                           />
                         </div>
                         <div>
-                          <label className="field-label">P · Plano / Conduta</label>
+                          <label className="field-label">{esp.meta.soapLabels.p}</label>
                           <textarea
                             className="textarea"
                             rows={2}
@@ -1171,6 +1215,7 @@ export const PatientDrawer360: React.FC<{
                         medications={patient?.medications}
                         justificativa={cdsJustificativa}
                         onJustificativa={setCdsJustificativa}
+                        qtcMs={esp.qtcMs} // [integracao] QTc da ficha de cardiologia
                       />
                     </form>
 
@@ -1263,6 +1308,9 @@ export const PatientDrawer360: React.FC<{
                                   </span>
                                 )}
                               </div>
+                            )}
+                            {n.specialtyKey && n.specialtyKey !== "geral" && (
+                              <SpecialtySummary specialtyKey={n.specialtyKey} specialtyData={n.specialtyData} /> /* [upstream-esp] */
                             )}
                             {(n.bodyMarks || []).length > 0 && (
                               <div className="p360-mark-chips">

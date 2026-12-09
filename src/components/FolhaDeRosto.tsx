@@ -5,6 +5,8 @@ import { ClinicIcon } from "./ClinicStat";
 import { api, type Escuta, type Exame } from "../lib/api";
 import { bodyMarkSummary, type BodyMark } from "./BodyMap";
 import { EXAME_STATUS_LABEL } from "./ExamesPanel";
+import { ResumoEspecialidades } from "./especialidades/ResumoEspecialidades"; // [upstream-esp]
+import type { SpecialtyData, SpecialtyKey } from "../lib/especialidades"; // [upstream-esp]
 
 export interface FolhaNote {
   id: string;
@@ -18,6 +20,8 @@ export interface FolhaNote {
   cidLabel?: string;
   prescription?: Array<{ drug?: string; medication?: string; dosage: string; instructions: string }>;
   bodyMarks?: BodyMark[];
+  specialtyKey?: SpecialtyKey; // [upstream-esp]
+  specialtyData?: SpecialtyData; // [upstream-esp]
 }
 
 export interface FolhaAppointment {
@@ -213,6 +217,8 @@ export const FolhaDeRosto: React.FC<{
           </ul>
         )}
       </section>
+
+      <ResumoEspecialidades notas={sorted} dataCurta={dataCurta} onAbrirProntuario={() => onOpenTab("prontuario")} /> {/* [upstream-esp] */}
 
       <section className="fr-card">
         <header>

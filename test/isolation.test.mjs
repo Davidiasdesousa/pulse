@@ -428,7 +428,7 @@ async function montarClinica(lado, ctx) {
     title: `Consulta ${marca}`,
   });
   ids.appointment = apt.appointment.id;
-  const nota = await ok("POST", `/api/admin/patients/${ids.patient}/notes`, ctx, { title: `Evolucao ${marca}`, content: marca, subjective: marca });
+  const nota = await ok("POST", `/api/admin/patients/${ids.patient}/notes`, ctx, { title: `Evolucao ${marca}`, content: marca, subjective: marca, specialtyKey: "odontologia", specialtyData: { obs: marca } });
   ids.note = nota.note?.id || (await db.one("SELECT id FROM clinical_notes WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1", [ids.patient])).id;
   await ok("POST", `/api/admin/patients/${ids.patient}/problemas`, ctx, { label: `Dor ${marca}`, note: marca });
   ids.problem = (await db.one("SELECT id FROM patient_problems WHERE patient_id = ? LIMIT 1", [ids.patient])).id;

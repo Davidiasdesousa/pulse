@@ -681,6 +681,19 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             >
               {theme === "dark" ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
             </button>
+            {/* [upstream-esp] Novidades desta versão (a tela fica em NovidadesPortao) */}
+            <button
+              type="button"
+              className="px-icon-btn"
+              onClick={() => {
+                setMobileOpen(false);
+                window.dispatchEvent(new Event("pulso:novidades"));
+              }}
+              title="Novidades desta versão"
+              aria-label="Novidades desta versão"
+            >
+              <Sparkles size={16} strokeWidth={1.9} />
+            </button>
             <button type="button" className="px-icon-btn" onClick={onLogout} title="Sair do painel" aria-label="Sair do painel">
               <LogOut size={16} strokeWidth={1.9} />
             </button>

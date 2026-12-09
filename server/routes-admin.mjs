@@ -23,6 +23,7 @@ import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { openSusDatabase, openSusDatabaseReadOnly, resolveSusDbPath } from "./datasus.mjs";
 import { countClinicSusAlerts } from "./sus-clinica.mjs";
 import { touchProblemFromNote } from "./problemas.mjs";
+import { parseSpecialtyData, sanitizeSpecialtyData, sanitizeSpecialtyKey } from "./especialidades.mjs"; // [upstream-esp]
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 // [upstream-pront] evolucao com status/emenda, prescricao estruturada e identificacao do paciente
 import { ErroClinico, auditarPrescricao, camposDaEvolucao, clinicalEncounter, evolucaoEditavel, extrasDaFicha, sanitizeCiap2Code, sanitizeCiap2Label, sanitizePrescriptionItems } from "./prontuario.mjs";
@@ -238,6 +239,8 @@ function formatClinicalNote(row) {
     prescription: safeJsonParse(row.prescription_json, []),
     bodyMarks: safeJsonParse(row.body_marks_json, []),
     ...camposDaEvolucao(row), // [upstream-pront] status, emenda, atendimento e CIAP-2
+    specialtyKey: sanitizeSpecialtyKey(row.specialty_key), // [upstream-esp]
+    specialtyData: parseSpecialtyData(row.specialty_data_json), // [upstream-esp]
     createdAt: row.created_at,
   };
 }
@@ -3033,8 +3036,11 @@ export function createAdminRouter(db) {
     const sigtapLabel = String(body.sigtapLabel || "").trim().slice(0, 240);
     const prescription = sanitizePrescriptionItems(body.prescription);
     const bodyMarks = sanitizeBodyMarks(body.bodyMarks);
+    const specialtyKey = sanitizeSpecialtyKey(body.specialtyKey); // [upstream-esp]
+    const specialtyData = sanitizeSpecialtyData(body.specialtyData); // [upstream-esp]
+    const hasSpecialtyData = Object.keys(specialtyData).length > 0; // [upstream-esp]
 
-    if (!title && !subjective && !objective && !assessment && !plan && !content && prescription.length === 0 && bodyMarks.length === 0) {
+    if (!title && !subjective && !objective && !assessment && !plan && !content && prescription.length === 0 && bodyMarks.length === 0 && !hasSpecialtyData) {
       return res.status(400).json({
         error: "Preencha ao menos um campo clinico (SOAP, conteudo ou prescricao).",
         code: "EMPTY_NOTE",
@@ -3086,8 +3092,9 @@ export function createAdminRouter(db) {
         assessment, plan, content, cid_code, cid_label,
         sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at,
         ciap2_code, ciap2_label, status, finalized_at, finalized_by_user_id,
-        encounter_at, encounter_modality, telemedicine_acknowledged_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        encounter_at, encounter_modality, telemedicine_acknowledged_at,
+        specialty_key, specialty_data_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [noteId,
       clinic.id,
       patient.id,
@@ -3115,7 +3122,9 @@ export function createAdminRouter(db) {
       noteStatus === "finalized" ? req.user?.id || null : null,
       encounter.at,
       encounter.modality,
-      encounter.acknowledgedAt,]);
+      encounter.acknowledgedAt,
+      specialtyKey, // [upstream-esp]
+      JSON.stringify(specialtyData),]);
 
     await db.run("UPDATE patients SET updated_at = ? WHERE id = ? AND clinic_id = ?", [nowIso, patient.id, clinic.id]);
     try {
@@ -3206,7 +3215,9 @@ export function createAdminRouter(db) {
           finalized_by_user_id = ?,
           encounter_at = ?,
           encounter_modality = ?,
-          telemedicine_acknowledged_at = ?
+          telemedicine_acknowledged_at = ?,
+          specialty_key = ?,
+          specialty_data_json = ?
         WHERE id = ? AND clinic_id = ?
       `, [NOTE_TYPES.has(body.noteType) ? body.noteType : current.note_type,
         body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
@@ -3229,6 +3240,9 @@ export function createAdminRouter(db) {
         encounter.at,
         encounter.modality,
         encounter.acknowledgedAt,
+        // [upstream-esp] ficha da especialidade: troca o que veio, preserva o resto
+        body.specialtyKey !== undefined ? sanitizeSpecialtyKey(body.specialtyKey) : current.specialty_key || "geral",
+        body.specialtyData !== undefined ? JSON.stringify(sanitizeSpecialtyData(body.specialtyData)) : current.specialty_data_json || "{}",
         current.id,
         clinic.id,]);
       return { status: 200, id: current.id, finalizar, prescription: safeJsonParse(nextPrescriptionJson, []), patientId: current.patient_id };
