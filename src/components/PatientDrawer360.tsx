@@ -33,6 +33,17 @@ import { ProblemasPanel } from "./ProblemasPanel";
 import { FolhaDeRosto } from "./FolhaDeRosto";
 import { DocumentoClinico } from "./DocumentoClinico";
 import { accessesOf, canSeeClinical } from "../lib/spaces";
+// [upstream-pront] status/adendo da evolucao, prescricao estruturada com CDS, CIAP-2, atendimento,
+// identificacao, lista clinica estruturada, consentimentos e quebra de vidro.
+import { ApiError, type StructuredAllergy, type StructuredMedication } from "../lib/api";
+import type { RxDraftItem } from "../lib/cds-farmaco";
+import { ConsentimentosPanel } from "./ConsentimentosPanel";
+import { ClinicalProvenancePanel } from "./especialidades/ClinicalProvenancePanel";
+import { QuebraDeVidro } from "./prontuario/QuebraDeVidro";
+import { IdentificacaoCampos, identDoPaciente, identParaApi, identVazia, type IdentificacaoApi } from "./prontuario/IdentificacaoPaciente";
+import { AtendimentoCampos, atendimentoParaApi, atendimentoVazio } from "./prontuario/AtendimentoCampos";
+import { PrescricaoEstruturada, alertasDaPrescricao, prescricaoParaApi, rxVazio } from "./prontuario/PrescricaoEstruturada";
+import { EvolucaoAcoes, StatusDaEvolucao } from "./prontuario/EvolucaoAcoes";
 
 interface PatientDetailPayload {
   clinic?: {
@@ -45,7 +56,7 @@ interface PatientDetailPayload {
     phone?: string;
     email?: string;
   };
-  patient: {
+  patient: IdentificacaoApi & {
     id: string;
     name: string;
     phone: string;
@@ -65,6 +76,10 @@ interface PatientDetailPayload {
     whatsappUrl?: string;
   };
   redacted?: boolean;
+  // [upstream-pront]
+  structuredAllergies?: StructuredAllergy[];
+  structuredMedications?: StructuredMedication[];
+  breakGlass?: { active: boolean; id: string; reason: string; expiresAt: string } | null;
   appointments?: Array<{
     id: string;
     startsAt: string;
@@ -93,6 +108,18 @@ interface PatientDetailPayload {
     sigtapLabel?: string;
     prescription?: Array<{ drug?: string; medication?: string; dosage: string; instructions: string }>;
     bodyMarks?: BodyMark[];
+    // [upstream-pront] status, emenda, atendimento e CIAP-2
+    noteType?: string;
+    content?: string;
+    professionalId?: string | null;
+    status?: "draft" | "finalized";
+    finalizedAt?: string | null;
+    parentNoteId?: string | null;
+    amendmentReason?: string;
+    encounterAt?: string | null;
+    encounterModality?: "presencial" | "telemedicina" | null;
+    ciap2Code?: string;
+    ciap2Label?: string;
   }>;
   proposals?: Array<{
     id: string;
@@ -218,9 +245,13 @@ export const PatientDrawer360: React.FC<{
   // Serviços da clínica que já têm código SUS: atalho para o procedimento mais comum.
   const [clinicSvcs, setClinicSvcs] = useState<Array<{ name: string; code: string; label: string }>>([]);
   const [bodyMarks, setBodyMarks] = useState<BodyMark[]>([]);
-  const [rxItems, setRxItems] = useState<Array<{ drug: string; dosage: string; instructions: string }>>([
-    { drug: "", dosage: "", instructions: "" },
-  ]);
+  // [upstream-pront] prescricao estruturada (DCB) com alertas, atendimento/CIAP-2, identificacao,
+  // rascunho e acesso de emergencia.
+  const [rxItems, setRxItems] = useState<RxDraftItem[]>([rxVazio()]);
+  const [cdsJustificativa, setCdsJustificativa] = useState("");
+  const [atend, setAtend] = useState(atendimentoVazio());
+  const [ident, setIdent] = useState(identVazia());
+  const [scopeRestricted, setScopeRestricted] = useState<string | null>(null);
 
   // Nova Proposta
   const [propTitle, setPropTitle] = useState("");
@@ -245,8 +276,10 @@ export const PatientDrawer360: React.FC<{
       };
       // O servidor devolve as evolucoes em "clinicalNotes".
       const res: PatientDetailPayload = { ...raw, notes: raw.notes || raw.clinicalNotes || [] };
+      setScopeRestricted(null);
       setData(res);
       const p = res.patient;
+      setIdent(identDoPaciente(p));
       setForm({
         name: p.name || "",
         phone: mascaraTelefone(p.phone || ""),
@@ -264,6 +297,13 @@ export const PatientDrawer360: React.FC<{
         setSoap((prev) => ({ ...prev, professionalId: myProfessionalId || context!.professionals[0].id }));
       }
     } catch (err) {
+      // [upstream-pront] paciente fora da carteira do profissional: oferece o acesso de emergencia.
+      if (err instanceof ApiError && err.status === 403 && (err.code === "PROFESSIONAL_SCOPE_RESTRICTED" || err.code === "BREAK_GLASS_REQUIRED")) {
+        setData(null);
+        setScopeRestricted(err.message);
+        setFeedback(null);
+        return;
+      }
       setFeedback({
         kind: "err",
         msg: err instanceof Error ? err.message : "Erro ao carregar ficha do paciente.",
@@ -278,6 +318,8 @@ export const PatientDrawer360: React.FC<{
       setTab(canSeeClinical(accesses) ? (atendimento ? "prontuario" : "folha") : "resumo");
       setDesfecho((d) => ({ ...d, open: false, tipo: "liberar", recado: "", encaminhamento: "" }));
       setFeedback(null);
+      setAtend(atendimentoVazio());
+      setScopeRestricted(null);
       loadPatient();
     }
   }, [patientId, loadPatient]);
@@ -414,6 +456,7 @@ export const PatientDrawer360: React.FC<{
         email: form.email,
         cpf: form.cpf,
         birthDate: form.birthDate,
+        ...identParaApi(ident), // [upstream-pront]
       };
       if (canMoney) cadastro.estimatedValueCents = valCents;
       if (clinical) {
@@ -434,7 +477,8 @@ export const PatientDrawer360: React.FC<{
     }
   };
 
-  const handleAddNote = async (e: React.FormEvent) => {
+  // [upstream-pront] rascunho ou finalizada; a autoria e a da sessao (o servidor confere).
+  const handleAddNote = async (e: React.SyntheticEvent, rascunho = false) => {
     e.preventDefault();
     if (!patient) return;
     if (!soap.subjective.trim() && !soap.objective.trim() && !soap.assessment.trim() && !soap.plan.trim() && bodyMarks.length === 0) {
@@ -442,12 +486,12 @@ export const PatientDrawer360: React.FC<{
       return;
     }
     try {
-      const cleanRx = rxItems
-        .filter((r) => r.drug.trim())
-        .map((r) => ({ medication: r.drug.trim(), dosage: r.dosage, instructions: r.instructions }));
+      const alertas = alertasDaPrescricao(rxItems, patient.allergies, patient.medications);
       await api.admin.addClinicalNote(patient.id, {
         type: soap.type,
-        professionalId: soap.professionalId || context?.professionals?.[0]?.id,
+        status: rascunho ? "draft" : "finalized",
+        appointmentId: atendimento?.appointmentId,
+        ...atendimentoParaApi(atend),
         subjective: soap.subjective,
         objective: soap.objective,
         assessment: soap.assessment,
@@ -456,7 +500,7 @@ export const PatientDrawer360: React.FC<{
         cidLabel: selectedCid?.label || "",
         sigtapCode: selectedSigtap?.code || "",
         sigtapLabel: selectedSigtap?.label || "",
-        prescription: cleanRx,
+        prescription: prescricaoParaApi(rxItems, alertas, cdsJustificativa),
         bodyMarks,
       });
       setSoap((s) => ({ ...s, subjective: "", objective: "", assessment: "", plan: "" }));
@@ -464,9 +508,11 @@ export const PatientDrawer360: React.FC<{
       setSelectedSigtap(null);
       setCidQuery("");
       setSigtapQuery("");
-      setRxItems([{ drug: "", dosage: "", instructions: "" }]);
+      setRxItems([rxVazio()]);
+      setCdsJustificativa("");
+      setAtend(atendimentoVazio());
       setBodyMarks([]);
-      setFeedback({ kind: "ok", msg: "Evolução registrada no prontuário." });
+      setFeedback({ kind: "ok", msg: rascunho ? "Rascunho salvo. Finalize quando terminar." : "Evolução registrada e finalizada no prontuário." });
       await loadPatient();
       onChanged();
     } catch (err) {
@@ -563,7 +609,7 @@ export const PatientDrawer360: React.FC<{
             <div className="p360-head-stack">
               <div className="p360-head-top">
                 <div className="p360-title-wrap">
-                  <h2 className="p360-name">{patient?.name || "Carregando ficha..."}</h2>
+                  <h2 className="p360-name">{patient?.name || (scopeRestricted ? "Acesso restrito à carteira do profissional" : "Carregando ficha...")}</h2>
                   <div className="p360-contact-line">
                     <span className="mono">{formataTelefone(patient?.phone) || "—"}</span>
                     {patient?.email && <span>· {patient.email}</span>}
@@ -724,6 +770,15 @@ export const PatientDrawer360: React.FC<{
 
             {loading && !data ? (
               <div style={{ padding: 24, color: "var(--tinta-2)" }}>Carregando histórico 360°...</div>
+            ) : scopeRestricted && !data && patientId ? (
+              <QuebraDeVidro
+                patientId={patientId}
+                mensagem={scopeRestricted}
+                onLiberado={(msg) => {
+                  setFeedback({ kind: "ok", msg });
+                  void loadPatient();
+                }}
+              />
             ) : (
               <>
                 {canMoney && (
@@ -822,6 +877,8 @@ export const PatientDrawer360: React.FC<{
                           onChange={(e) => setForm({ ...form, birthDate: e.target.value })}
                         />
                       </div>
+                      {/* [upstream-pront] identificacao CADSUS: sexo, CNS, mae, endereco, contato */}
+                      <IdentificacaoCampos value={ident} onChange={setIdent} />
                       {canMoney && (
                       <div>
                         <label className="field-label">Valor estimado (R$)</label>
@@ -890,8 +947,29 @@ export const PatientDrawer360: React.FC<{
                   </form>
                 )}
 
+                {/* [upstream-pront] consentimentos LGPD (append-only) */}
+                {tab === "resumo" && patient?.id && <ConsentimentosPanel patientId={patient.id} />}
+
                 {tab === "prontuario" && clinical && (
                   <div className="p360-section">
+                    {/* [upstream-pront] acesso de emergencia vigente, alergias e remedios estruturados */}
+                    {data?.breakGlass?.active && (
+                      <div className="pr-bg-ativo" role="status">
+                        Acesso de emergência ativo até {new Date(data.breakGlass.expiresAt).toLocaleString("pt-BR")} · {data.breakGlass.reason}
+                      </div>
+                    )}
+                    {patient && (
+                      <ClinicalProvenancePanel
+                        patientId={patient.id}
+                        allergies={data?.structuredAllergies || []}
+                        medications={data?.structuredMedications || []}
+                        legacyAllergies={patient.allergies}
+                        legacyMedications={patient.medications}
+                        canEdit={clinical}
+                        onChanged={() => void loadPatient()}
+                      />
+                    )}
+                    {/* [upstream-esp] paineis de especialidade (odontograma, cardio, fisio, protocolos) entram aqui */}
                     <section className="p360-section p360-problemas">
                       <div className="p360-section-head">
                         <h3 className="p360-section-title">Problemas do paciente</h3>
@@ -902,9 +980,14 @@ export const PatientDrawer360: React.FC<{
                     <form onSubmit={handleAddNote} className="p360-section">
                       <div className="p360-section-head">
                         <h3 className="p360-section-title">Nova evolução</h3>
-                        <button type="submit" className="btn btn-primary btn-sm">
-                          <Plus size={14} /> Registrar evolução
-                        </button>
+                        <div className="p360-inline-actions">
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={(e) => void handleAddNote(e, true)}>
+                            <Save size={14} /> Salvar rascunho
+                          </button>
+                          <button type="submit" className="btn btn-primary btn-sm" title="Finalizada, a evolução não muda mais (só por adendo)">
+                            <Plus size={14} /> Registrar e finalizar
+                          </button>
+                        </div>
                       </div>
 
                       <div className="p360-bodymap">
@@ -918,6 +1001,9 @@ export const PatientDrawer360: React.FC<{
                         </div>
                         <BodyMap marks={bodyMarks} onChange={setBodyMarks} history={markHistory} />
                       </div>
+
+                      {/* [upstream-pront] data/modalidade do atendimento e CIAP-2 */}
+                      <AtendimentoCampos value={atend} onChange={setAtend} />
 
                       <div className="p360-form-grid">
                         <div className="p360-sus-field">
@@ -1071,56 +1157,14 @@ export const PatientDrawer360: React.FC<{
                         </div>
                       </div>
 
-                      <div className="p360-rx-editor">
-                        <div className="p360-section-head">
-                          <span className="field-label" style={{ margin: 0 }}>
-                            Prescrição (para Receita A4)
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() =>
-                              setRxItems([...rxItems, { drug: "", dosage: "", instructions: "" }])
-                            }
-                          >
-                            <Plus size={13} /> Item
-                          </button>
-                        </div>
-                        {rxItems.map((rx, idx) => (
-                          <div key={idx} className="p360-rx-row">
-                            <input
-                              className="input"
-                              placeholder="Medicamento"
-                              value={rx.drug}
-                              onChange={(e) => {
-                                const next = [...rxItems];
-                                next[idx] = { ...rx, drug: e.target.value };
-                                setRxItems(next);
-                              }}
-                            />
-                            <input
-                              className="input"
-                              placeholder="Posologia"
-                              value={rx.dosage}
-                              onChange={(e) => {
-                                const next = [...rxItems];
-                                next[idx] = { ...rx, dosage: e.target.value };
-                                setRxItems(next);
-                              }}
-                            />
-                            <input
-                              className="input"
-                              placeholder="Orientação"
-                              value={rx.instructions}
-                              onChange={(e) => {
-                                const next = [...rxItems];
-                                next[idx] = { ...rx, instructions: e.target.value };
-                                setRxItems(next);
-                              }}
-                            />
-                          </div>
-                        ))}
-                      </div>
+                      <PrescricaoEstruturada
+                        items={rxItems}
+                        onChange={setRxItems}
+                        allergies={patient?.allergies}
+                        medications={patient?.medications}
+                        justificativa={cdsJustificativa}
+                        onJustificativa={setCdsJustificativa}
+                      />
                     </form>
 
                     <div className="p360-list" style={{ marginTop: 16 }}>
@@ -1133,9 +1177,21 @@ export const PatientDrawer360: React.FC<{
                           <div key={n.id} className="p360-list-row">
                             <div className="p360-row-top">
                               <strong>
-                                {formatDateBr(n.createdAt)} · {n.professionalName || "Profissional"}
+                                {formatDateBr(n.createdAt)} · {n.professionalName || "Profissional"} <StatusDaEvolucao note={n} />
                               </strong>
                               <div className="p360-inline-actions">
+                                {patient && (
+                                  <EvolucaoAcoes
+                                    patientId={patient.id}
+                                    note={n}
+                                    myProfessionalId={myProfessionalId}
+                                    onChanged={(msg) => {
+                                      setFeedback({ kind: "ok", msg });
+                                      void loadPatient();
+                                    }}
+                                    onErro={(msg) => setFeedback({ kind: "err", msg })}
+                                  />
+                                )}
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -1166,6 +1222,27 @@ export const PatientDrawer360: React.FC<{
                                 </button>
                               </div>
                             </div>
+                            {n.noteType === "amendment" && (
+                              <div className="pr-amend-of">
+                                Adendo de {formatDateBr((data?.notes || []).find((x) => x.id === n.parentNoteId)?.createdAt || n.createdAt)}
+                                {n.amendmentReason ? ` · Motivo: ${n.amendmentReason}` : ""}
+                              </div>
+                            )}
+                            {(n.encounterModality || n.ciap2Code) && (
+                              <div className="pr-note-meta">
+                                {n.encounterModality && (
+                                  <span className="badge badge-neutral">
+                                    {n.encounterModality === "telemedicina" ? "Telemedicina" : "Presencial"}
+                                    {n.encounterAt ? ` · ${new Date(n.encounterAt).toLocaleString("pt-BR")}` : ""}
+                                  </span>
+                                )}
+                                {n.ciap2Code && (
+                                  <span className="badge badge-info mono">
+                                    CIAP-2 {n.ciap2Code} {n.ciap2Label ? `· ${n.ciap2Label}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {(n.cidCode || n.sigtapCode) && (
                               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
                                 {n.cidCode && (
@@ -1210,6 +1287,7 @@ export const PatientDrawer360: React.FC<{
                                   <strong>P:</strong> {n.plan}
                                 </div>
                               )}
+                              {n.noteType === "amendment" && n.content && <div className="p360-soap-line">{n.content}</div>}
                             </div>
                           </div>
                         ))

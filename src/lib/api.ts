@@ -284,6 +284,14 @@ export interface Exame {
   hasFile: boolean;
   fileName: string;
   resultNote: string;
+  // [upstream-pront] valor, unidade, referencia, valor critico e ciencia nominal
+  resultValue?: string;
+  unit?: string;
+  refRange?: string;
+  isCritical?: boolean;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string | null;
+  ackNote?: string;
   recado: string;
   acao: "" | "entregar" | "agendar_retorno";
 }
@@ -1931,8 +1939,11 @@ export const api = {
       request<{ anexo: Anexo }>("/api/admin/anexos", { method: "POST", body }),
     anexoUrl: (id: string) => `/api/admin/anexos/${encodeURIComponent(id)}/arquivo`,
     apagarAnexo: (id: string) => request<{ ok: boolean }>(`/api/admin/anexos/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    avaliarExame: (id: string, body: { resultNote: string; recado: string; acao: "entregar" | "agendar_retorno" }) =>
+    // [upstream-pront] valor critico na avaliacao e ciencia nominal (read-back)
+    avaliarExame: (id: string, body: { resultNote: string; recado: string; acao: "entregar" | "agendar_retorno"; resultValue?: string; unit?: string; refRange?: string; isCritical?: boolean }) =>
       request<{ exam: Exame }>(`/api/admin/exames/${encodeURIComponent(id)}/avaliar`, { method: "POST", body }),
+    acknowledgeExame: (id: string, note = "") =>
+      request<{ exam: Exame }>(`/api/admin/exames/${encodeURIComponent(id)}/acknowledge`, { method: "POST", body: { note } }),
     exameEntregue: (id: string) => request<{ exam: Exame }>(`/api/admin/exames/${encodeURIComponent(id)}/entregue`, { method: "POST", body: {} }),
     acessos: () => request<{ members: MemberAccess[]; professionals: { id: string; name: string; role: string; linkedUserId?: string | null }[] }>("/api/admin/acessos"),
     salvarAcessos: (userId: string, body: { accesses: string[]; professionalId?: string | null }) =>
@@ -2087,6 +2098,82 @@ export const api = {
         method: "PATCH",
         body,
       }),
+    // [upstream-pront] prontuario: adendo, documentos/A1, alergias e remedios, consentimentos,
+    // quebra de vidro e DCB. Nomes iguais aos do projeto original.
+    addNoteAmendment: (
+      patientId: string,
+      noteId: string,
+      body: { reason: string; content: string; sigtapCode?: string; sigtapLabel?: string; cidCode?: string; cidLabel?: string },
+    ) =>
+      request<{ note: Record<string, unknown> }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}/amendments`,
+        { method: "POST", body },
+      ),
+    sealDocument: (patientId: string, noteId: string, kind: ClinicalDocKind, signWithCertificate = true) =>
+      request<{ document: ClinicalDocumentInfo; regulatory: ControlledPrescriptionReport | null }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}/documents`,
+        { method: "POST", body: { kind, signWithCertificate } },
+      ),
+    listNoteDocuments: (patientId: string, noteId: string) =>
+      request<{ documents: ClinicalDocumentInfo[] }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}/documents`,
+      ),
+    certificates: {
+      mine: () =>
+        request<{ active: UserCertificateInfo | null; certificates: UserCertificateInfo[]; providers: SignerProviderInfo[] }>("/api/admin/certificates/mine"),
+      install: (data: { certPem: string; keyPem: string; passphrase?: string; label?: string }) =>
+        request<{ certificate: UserCertificateInfo }>("/api/admin/certificates/mine", { method: "POST", body: data }),
+      revoke: (certId: string) =>
+        request<{ ok: boolean; id: string; revokedAt: string }>(`/api/admin/certificates/mine/${encodeURIComponent(certId)}`, { method: "DELETE" }),
+    },
+    addAllergy: (patientId: string, body: { substance: string; reaction?: string; severity?: "leve" | "moderada" | "grave"; source?: string }) =>
+      request<{ allergy: StructuredAllergy }>(`/api/admin/patients/${encodeURIComponent(patientId)}/allergies`, { method: "POST", body }),
+    updateAllergy: (
+      patientId: string,
+      allergyId: string,
+      body: { status?: "ativo" | "inativo" | "descartado"; severity?: "leve" | "moderada" | "grave"; reaction?: string; verify?: boolean },
+    ) =>
+      request<{ allergy: StructuredAllergy }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/allergies/${encodeURIComponent(allergyId)}`,
+        { method: "PATCH", body },
+      ),
+    addMedication: (patientId: string, body: { name: string; dosage?: string; frequency?: string; route?: string; source?: string }) =>
+      request<{ medication: StructuredMedication }>(`/api/admin/patients/${encodeURIComponent(patientId)}/medications`, { method: "POST", body }),
+    updateMedication: (
+      patientId: string,
+      medId: string,
+      body: { status?: "ativo" | "suspenso" | "concluido"; dosage?: string; frequency?: string; route?: string; verify?: boolean },
+    ) =>
+      request<{ medication: StructuredMedication }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/medications/${encodeURIComponent(medId)}`,
+        { method: "PATCH", body },
+      ),
+    listPatientConsents: (patientId: string) =>
+      request<{ items: PatientConsent[]; latestByCategory: Record<string, PatientConsent>; termVersion: string }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/consents`,
+      ),
+    recordPatientConsent: (
+      patientId: string,
+      body: {
+        category: string;
+        status: PatientConsent["status"];
+        legalBasis?: string;
+        termVersion?: string;
+        scopeDetail?: string;
+        guardianName?: string;
+        guardianDocument?: string;
+        evidenceChannel?: string;
+        revocationReason?: string;
+      },
+    ) => request<{ consent: PatientConsent }>(`/api/admin/patients/${encodeURIComponent(patientId)}/consents`, { method: "POST", body }),
+    breakGlass: (patientId: string, reason: string, durationHours = 4) =>
+      request<{ breakGlass: { id: string; patientId: string; reason: string; createdAt: string; expiresAt: string; durationHours: number } }>(
+        `/api/admin/patients/${encodeURIComponent(patientId)}/break-glass`,
+        { method: "POST", body: { reason, durationHours } },
+      ),
+    searchDcb: (q: string, limit = 12) =>
+      request<{ items: DcbItem[]; notice: string }>("/api/admin/dcb/search", { query: { q, limit } }),
+    // [/upstream-pront]
   },
 
   /* ---------- GROWTH (RADAR, FINANCEIRO, ESTUDIO, AGENCIA, API KEYS, WEBHOOKS) ---------- */
@@ -2295,8 +2382,133 @@ export const api = {
       limit?: number;
       offset?: number;
     }) => request<Record<string, unknown>>("/api/admin/sus/municipios", { query }),
+    // [upstream-pront] CIAP-2 (Atencao Primaria / PEC)
+    searchCiap2: (q = "", limit = 15) =>
+      request<{ items: Array<{ code: string; label: string; chapter: string }> }>("/api/admin/sus/ciap2", { query: { q, limit } }),
   },
 };
+
+// [upstream-pront] tipos do prontuario (lista clinica, documentos, certificado A1, consentimentos, DCB).
+export interface StructuredAllergy {
+  id: string;
+  substance: string;
+  reaction: string;
+  severity: "leve" | "moderada" | "grave" | string;
+  status: "ativo" | "inativo" | "descartado" | string;
+  source: string;
+  recordedBy: string;
+  recordedRegistry: string;
+  verifiedAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface StructuredMedication {
+  id: string;
+  name: string;
+  dosage: string;
+  frequency: string;
+  route: string;
+  status: "ativo" | "suspenso" | "concluido" | string;
+  source: string;
+  recordedBy: string;
+  recordedRegistry: string;
+  verifiedAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type ClinicalDocKind = "receita" | "atestado" | "guia" | "relatorio";
+
+export interface ClinicalDocumentInfo {
+  id: string;
+  noteId: string;
+  kind: ClinicalDocKind | string;
+  verifyCode: string;
+  sha256: string;
+  signerName: string;
+  signerRegistry: string;
+  icpStatus: string;
+  cryptoSigned: boolean;
+  cryptoVerified: boolean;
+  hashMatches?: boolean;
+  signatureScope?: string;
+  pdfSignature?: string;
+  signatureAlg?: string;
+  signedAt?: string | null;
+  certificate?: { subject: string; issuer: string; serialNumber: string; fingerprint256: string; isIcpBrasil: boolean } | null;
+  notice?: string;
+  verifyPath: string;
+  issuedAt: string;
+  /** "NOT_AUTHOR": quem emitiu tem A1, mas nao e o autor da evolucao (so selou). */
+  signatureSkipped?: string;
+}
+
+export interface UserCertificateInfo {
+  id: string;
+  label: string;
+  provider: string;
+  subject: string;
+  commonName: string;
+  issuer: string;
+  issuerCn: string;
+  serialNumber: string;
+  fingerprint256: string;
+  validFrom: string;
+  validTo: string;
+  expired: boolean;
+  isIcpBrasil: boolean;
+  signatureAlg: string;
+  active: boolean;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+export interface SignerProviderInfo {
+  id: string;
+  name: string;
+  mode: string;
+  available: boolean;
+  description: string;
+}
+
+export interface PatientConsent {
+  id: string;
+  patientId: string;
+  category: string;
+  status: "granted" | "revoked" | "declined";
+  termVersion: string;
+  legalBasis: string;
+  scopeDetail: string;
+  guardianName: string;
+  guardianDocument: string;
+  evidenceChannel: string;
+  recordedBy: string;
+  recordedAt: string;
+  revocationReason: string;
+}
+
+export type PrescriptionTypeCode = "simples" | "antimicrobiano" | "controle_especial_c1" | "notificacao_b" | "notificacao_a";
+
+export interface DcbItem {
+  dcbCode: string;
+  dcbName: string;
+  synonyms: string[];
+  defaultConcentration: string;
+  defaultForm: string;
+  defaultRoute: string;
+  prescriptionType: PrescriptionTypeCode;
+  anvisaList: string;
+}
+
+export interface ControlledPrescriptionReport {
+  primaryType: PrescriptionTypeCode;
+  typesFound: PrescriptionTypeCode[];
+  meta: { code: string; label: string; copies: number; validityDays: number | null; requiresNotificationNumber: boolean; legalBasis: string };
+  missingFields: string[];
+  warnings: string[];
+}
+// [/upstream-pront]
 
 export type PrimeiroAcesso = {
   mostrar: boolean;

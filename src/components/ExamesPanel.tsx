@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileUp, FlaskConical, Inbox, MessageSquareText, Paperclip, Plus, Send } from "lucide-react";
 import { api, type Exame } from "../lib/api";
 import type { Access } from "../lib/spaces";
+import "../styles/prontuario.css"; // [upstream-pront] exame critico
 
 export const EXAME_STATUS_LABEL: Record<Exame["status"], string> = {
   pedido: "Pedido",
@@ -62,7 +63,9 @@ export const ExamesPanel: React.FC<{
   const [picked, setPicked] = useState<string[]>([]);
   const [custom, setCustom] = useState("");
   const [evalId, setEvalId] = useState<string | null>(null);
-  const [evalForm, setEvalForm] = useState({ resultNote: "", recado: "", acao: "entregar" as "entregar" | "agendar_retorno" });
+  // [upstream-pront] valor, unidade, referencia e valor critico na avaliacao.
+  const evalVazio = { resultNote: "", recado: "", acao: "entregar" as "entregar" | "agendar_retorno", resultValue: "", unit: "", refRange: "", isCritical: false };
+  const [evalForm, setEvalForm] = useState(evalVazio);
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploadFor, setUploadFor] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -181,6 +184,34 @@ export const ExamesPanel: React.FC<{
         </p>
       )}
 
+      {/* [upstream-pront] resultado critico: ciencia nominal (read-back) de quem atende. */}
+      {clinical && exams.some((x) => x.isCritical && !x.acknowledgedAt) && (
+        <div className="ex-criticos" role="alert">
+          {exams
+            .filter((x) => x.isCritical && !x.acknowledgedAt)
+            .map((x) => (
+              <div key={x.id} className="ex-critico">
+                <div>
+                  <strong>Resultado crítico pendente de ciência: {x.name}</strong>
+                  <div className="ex-critico-sub">
+                    {[x.resultValue && `${x.resultValue} ${x.unit || ""}`.trim(), x.refRange && `Ref.: ${x.refRange}`, x.resultNote].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                {canEvaluate && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy === x.id}
+                    onClick={() => void run(x.id, () => api.fila.acknowledgeExame(x.id, "Ciência confirmada pelo profissional no prontuário."))}
+                  >
+                    Confirmar ciência
+                  </button>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
+
       {err && <div className="p360-feedback-err">{err}</div>}
       {loading ? (
         <div className="ex-empty">Carregando exames…</div>
@@ -214,6 +245,13 @@ export const ExamesPanel: React.FC<{
                     </div>
                   )}
                   {clinical && e.resultNote && <div className="ex-result">{e.resultNote}</div>}
+                  {clinical && e.resultValue && (
+                    <div className={`ex-result${e.isCritical ? " is-critico" : ""}`}>
+                      {`${e.resultValue} ${e.unit || ""}`.trim()}
+                      {e.refRange ? ` · Ref.: ${e.refRange}` : ""}
+                      {e.isCritical ? (e.acknowledgedAt ? ` · crítico, ciência de ${e.acknowledgedBy || "profissional"} em ${fmt(e.acknowledgedAt)}` : " · crítico") : ""}
+                    </div>
+                  )}
                 </div>
                 <div className="ex-actions">
                   {canDesk && (e.status === "pedido" || e.status === "chegou") && (
@@ -245,7 +283,7 @@ export const ExamesPanel: React.FC<{
                       className="btn btn-primary btn-sm"
                       onClick={() => {
                         setEvalId(evalId === e.id ? null : e.id);
-                        setEvalForm({ resultNote: "", recado: "", acao: "entregar" });
+                        setEvalForm(evalVazio);
                       }}
                     >
                       Avaliar
@@ -272,6 +310,23 @@ export const ExamesPanel: React.FC<{
                     onChange={(ev) => setEvalForm({ ...evalForm, resultNote: ev.target.value })}
                     placeholder="Ex: Hb 13,2, dentro do esperado."
                   />
+                  <div className="ex-eval-valor">
+                    <label>
+                      <span className="field-label">Valor</span>
+                      <input className="input mono" value={evalForm.resultValue} onChange={(ev) => setEvalForm({ ...evalForm, resultValue: ev.target.value })} placeholder="Ex: 145" />
+                    </label>
+                    <label>
+                      <span className="field-label">Unidade</span>
+                      <input className="input" value={evalForm.unit} onChange={(ev) => setEvalForm({ ...evalForm, unit: ev.target.value })} placeholder="ng/L" />
+                    </label>
+                    <label>
+                      <span className="field-label">Referência</span>
+                      <input className="input" value={evalForm.refRange} onChange={(ev) => setEvalForm({ ...evalForm, refRange: ev.target.value })} placeholder="< 14 ng/L" />
+                    </label>
+                    <label className="ex-eval-critico">
+                      <input type="checkbox" checked={evalForm.isCritical} onChange={(ev) => setEvalForm({ ...evalForm, isCritical: ev.target.checked })} /> Valor crítico
+                    </label>
+                  </div>
                   <div className="ex-eval-acao" role="radiogroup" aria-label="O que a recepção faz">
                     <button
                       type="button"
