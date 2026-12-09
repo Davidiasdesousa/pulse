@@ -299,6 +299,8 @@
       "professional_id": {"tipo":"text","notnull":false,"def":null},
       "sigtap_code": {"tipo":"text","notnull":true,"def":""},
       "sigtap_label": {"tipo":"text","notnull":true,"def":""},
+      "specialty_data_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "specialty_key": {"tipo":"text","notnull":true,"def":"geral"},
       "subjective": {"tipo":"text","notnull":true,"def":""},
       "title": {"tipo":"text","notnull":true,"def":""}
     },

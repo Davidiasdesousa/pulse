@@ -23,6 +23,7 @@ import { dispatchWebhookEvent } from "./webhooks.mjs";
 import { openSusDatabase, openSusDatabaseReadOnly, resolveSusDbPath } from "./datasus.mjs";
 import { countClinicSusAlerts } from "./sus-clinica.mjs";
 import { touchProblemFromNote } from "./problemas.mjs";
+import { parseSpecialtyData, sanitizeSpecialtyData, sanitizeSpecialtyKey } from "./especialidades.mjs"; // [upstream-esp]
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -238,6 +239,8 @@ function formatClinicalNote(row) {
     sigtapLabel: row.sigtap_label || "",
     prescription: safeJsonParse(row.prescription_json, []),
     bodyMarks: safeJsonParse(row.body_marks_json, []),
+    specialtyKey: sanitizeSpecialtyKey(row.specialty_key), // [upstream-esp]
+    specialtyData: parseSpecialtyData(row.specialty_data_json), // [upstream-esp]
     createdAt: row.created_at,
   };
 }
@@ -2941,8 +2944,11 @@ export function createAdminRouter(db) {
     const sigtapLabel = String(body.sigtapLabel || "").trim().slice(0, 240);
     const prescription = sanitizePrescriptionItems(body.prescription);
     const bodyMarks = sanitizeBodyMarks(body.bodyMarks);
+    const specialtyKey = sanitizeSpecialtyKey(body.specialtyKey); // [upstream-esp]
+    const specialtyData = sanitizeSpecialtyData(body.specialtyData); // [upstream-esp]
+    const hasSpecialtyData = Object.keys(specialtyData).length > 0; // [upstream-esp]
 
-    if (!title && !subjective && !objective && !assessment && !plan && !content && prescription.length === 0 && bodyMarks.length === 0) {
+    if (!title && !subjective && !objective && !assessment && !plan && !content && prescription.length === 0 && bodyMarks.length === 0 && !hasSpecialtyData) {
       return res.status(400).json({
         error: "Preencha ao menos um campo clinico (SOAP, conteudo ou prescricao).",
         code: "EMPTY_NOTE",
@@ -2982,8 +2988,9 @@ export function createAdminRouter(db) {
         id, clinic_id, patient_id, appointment_id, professional_id,
         author_name, note_type, title, subjective, objective,
         assessment, plan, content, cid_code, cid_label,
-        sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at,
+        specialty_key, specialty_data_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [noteId,
       clinic.id,
       patient.id,
@@ -3003,7 +3010,9 @@ export function createAdminRouter(db) {
       sigtapLabel,
       JSON.stringify(prescription),
       JSON.stringify(bodyMarks),
-      nowIso,]);
+      nowIso,
+      specialtyKey,
+      JSON.stringify(specialtyData),]);
 
     await db.run("UPDATE patients SET updated_at = ? WHERE id = ?", [nowIso, patient.id]);
     try {
@@ -3053,7 +3062,9 @@ export function createAdminRouter(db) {
         sigtap_code = ?,
         sigtap_label = ?,
         prescription_json = ?,
-        body_marks_json = ?
+        body_marks_json = ?,
+        specialty_key = ?,
+        specialty_data_json = ?
       WHERE id = ?
     `, [NOTE_TYPES.has(body.noteType) ? body.noteType : current.note_type,
       body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
@@ -3068,6 +3079,8 @@ export function createAdminRouter(db) {
       body.sigtapLabel !== undefined ? String(body.sigtapLabel).trim().slice(0, 240) : current.sigtap_label,
       nextPrescriptionJson,
       body.bodyMarks !== undefined ? JSON.stringify(sanitizeBodyMarks(body.bodyMarks)) : current.body_marks_json,
+      body.specialtyKey !== undefined ? sanitizeSpecialtyKey(body.specialtyKey) : current.specialty_key || "geral",
+      body.specialtyData !== undefined ? JSON.stringify(sanitizeSpecialtyData(body.specialtyData)) : current.specialty_data_json || "{}",
       current.id,]);
 
     const updated = await db.one(`

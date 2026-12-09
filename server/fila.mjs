@@ -66,6 +66,7 @@ const CLINICAL_KEYS = new Set([
   "triage",
   "clinicalNotes",
   "bodyMarks",
+  "specialtyData", // [upstream-esp] ficha da especialidade na evolucao
   "escuta",
   "resultNote",
 ]);
