@@ -18,6 +18,7 @@ import {
   validateAntiGlosa,
 } from "./datasus.mjs";
 import { lockResource } from "./data/locks.mjs";
+import { searchCiap2 } from "./interoperabilidade.mjs"; // [upstream-pront]
 import { QUEUES } from "./jobs/boss.mjs";
 import { SUS_SYNC_KEY } from "./jobs/handlers/sus-sync.mjs";
 import { assinar, assinaturaConfere } from "./secrets.mjs";
@@ -294,6 +295,12 @@ export function createSusAdminRouter(
         code: "SUS_SEARCH_ERROR",
       });
     }
+  });
+
+  // [upstream-pront] GET /api/admin/sus/ciap2?q=&limit=20 — tabela CIAP-2 (PEC/e-SUS APS), catalogo global.
+  router.get("/ciap2", (req, res) => {
+    const items = searchCiap2(String(req.query.q || "").slice(0, 80), req.query.limit ? Number(req.query.limit) : 20);
+    res.json({ items });
   });
 
   // GET /api/admin/sus/cids/:codigo — o CID e os procedimentos que o SUS aceita com ele.

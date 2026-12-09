@@ -1,0 +1,104 @@
+/* Frente PRONT (porte do projeto original): status e adendo da evolucao, prescricao estruturada
+   com alertas, quebra de vidro, identificacao do paciente, certificado A1 e exame critico.
+   Usa os tokens do painel (tokens.css); nada aqui muda o layout existente da ficha. */
+
+.pr-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.pr-status.is-draft { background: rgba(234, 179, 8, 0.16); color: #854d0e; }
+.pr-status.is-final { background: rgba(15, 118, 110, 0.12); color: #0f766e; }
+.pr-status.is-amend { background: rgba(37, 99, 235, 0.12); color: #1d4ed8; }
+
+.pr-note-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--tinta-2); }
+.pr-amend-of { font-size: 12px; color: var(--tinta-2); margin-top: 4px; }
+.pr-amend-reason { font-size: 12.5px; margin-top: 4px; }
+
+.pr-amend-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--linha, #cbd5e1);
+  background: var(--rebaixo, #f8fafc);
+}
+.pr-amend-form .pr-row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.pr-amend-sus { display: grid; gap: 8px; }
+
+.pr-encounter { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 8px 0; }
+.pr-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+
+.pr-rx-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) repeat(3, minmax(100px, 1fr)) auto;
+  gap: 6px;
+  align-items: start;
+  margin-bottom: 6px;
+}
+.pr-rx-extra { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
+.pr-rx-sug { position: relative; }
+.pr-rx-sug-list {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  right: 0;
+  max-height: 240px;
+  overflow: auto;
+  background: var(--papel, #fff);
+  border: 1px solid var(--linha, #cbd5e1);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
+.pr-rx-sug-list button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; background: none; cursor: pointer; font-size: 12.5px; }
+.pr-rx-sug-list button:hover { background: var(--rebaixo, #f1f5f9); }
+.pr-rx-type { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tinta-2); }
+
+.pr-cds { display: grid; gap: 6px; margin: 8px 0; }
+.pr-cds-alert { padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.4; }
+.pr-cds-alert.is-hard { background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.35); color: #991b1b; }
+.pr-cds-alert.is-warn { background: rgba(217, 119, 6, 0.08); border: 1px solid rgba(217, 119, 6, 0.35); color: #92400e; }
+
+.pr-bg {
+  margin: 16px;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.06);
+  display: grid;
+  gap: 12px;
+}
+.pr-bg-head { display: flex; align-items: flex-start; gap: 10px; }
+.pr-bg-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.pr-bg-head p { margin: 4px 0 0; font-size: 13px; color: var(--tinta-2); }
+.pr-bg-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.pr-bg-ativo { padding: 8px 12px; border-radius: 8px; font-size: 12.5px; background: rgba(217, 119, 6, 0.1); color: #92400e; }
+
+.pr-ident-sep { grid-column: 1 / -1; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--linha, #e5e7eb); }
+.pr-ident-sep strong { font-size: 12px; color: var(--tinta-2); text-transform: uppercase; letter-spacing: 0.04em; }
+
+.pr-cert { display: grid; gap: 10px; }
+.pr-cert-ativo { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(15, 118, 110, 0.3); background: rgba(15, 118, 110, 0.06); font-size: 13px; display: grid; gap: 4px; }
+.pr-cert textarea { font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
+.pr-cert-lista { display: grid; gap: 6px; font-size: 12.5px; }
+.pr-cert-lista li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+
+/* Exame critico (ExamesPanel) */
+.ex-criticos { display: grid; gap: 8px; margin-bottom: 10px; }
+.ex-critico { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.35); color: #991b1b; font-size: 13px; }
+.ex-critico-sub { font-size: 12px; opacity: 0.9; }
+.ex-result.is-critico { border-left-color: #dc2626; }
+.ex-eval-valor { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; align-items: end; margin: 6px 0; }
+.ex-eval-critico { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding-bottom: 8px; }
+
+@media (max-width: 720px) {
+  .pr-rx-row { grid-template-columns: 1fr; }
+}

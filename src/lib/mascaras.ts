@@ -68,6 +68,12 @@ export function mascaraCep(v: string): string {
   return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
 }
 
+/** [upstream-pront] CNS (Cartão Nacional de Saúde, 15 dígitos): "000 0000 0000 0000". */
+export function mascaraCns(v: string): string {
+  const d = soDigitos(v).slice(0, 15);
+  return [d.slice(0, 3), d.slice(3, 7), d.slice(7, 11), d.slice(11, 15)].filter(Boolean).join(" ");
+}
+
 /**
  * Campo de dinheiro em reais: "1.234,56". Padrão brasileiro: a vírgula é o decimal (até 2 casas)
  * e o ponto é só milhar (é recolocado a cada tecla). Assim apagar um dígito de "1.234" dá "123",

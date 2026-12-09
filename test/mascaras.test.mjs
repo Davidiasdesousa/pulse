@@ -6,6 +6,7 @@ import {
   dinheiroDeCentavos,
   formataTelefone,
   mascaraCep,
+  mascaraCns,
   mascaraCnpj,
   mascaraCpf,
   mascaraCpfCnpj,
@@ -79,4 +80,13 @@ test("dinheiro: vírgula decimal, ponto de milhar", () => {
   assert.equal(dinheiroDeCentavos(0), "");
   assert.equal(dinheiroDeCentavos(0, { zeroVazio: false }), "0,00");
   assert.equal(centavosDe(dinheiroDeCentavos(987654321)), 987654321);
+});
+
+test("CNS (frente PRONT): 15 digitos em grupos de 3-4-4-4, colado ou digitado", () => {
+  assert.equal(mascaraCns(""), "");
+  assert.equal(mascaraCns("70"), "70");
+  assert.equal(mascaraCns("7000"), "700 0");
+  assert.equal(mascaraCns("70000123"), "700 0012 3");
+  assert.equal(mascaraCns("700001234567894"), "700 0012 3456 7894");
+  assert.equal(mascaraCns("700.0012.3456.7894-99"), "700 0012 3456 7894");
 });

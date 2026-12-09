@@ -39,6 +39,7 @@ import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
 import { criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
 import { exportarConta, linkDoPacote, montarPacote } from "../server/lgpd/exportacao.mjs";
 import { lerZip } from "../server/lgpd/zip.mjs";
+import { certificadoAutoassinado } from "./helpers/certificado.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8"));
@@ -203,6 +204,10 @@ const RECURSO_DO_PARAM = {
   file: "mediaFile",
   domain: "domain",
   jobId: "susSyncJob",
+  // [upstream-pront] lista clinica estruturada e certificado A1.
+  allergyId: "allergy",
+  medId: "medication",
+  certId: "certificate",
 };
 /** Parametros que nao sao dado de clinica (tabela global do SUS): so a passada 1 vale. */
 const PARAMS_GLOBAIS = new Set(Object.keys(ALLOWLIST.parametrosGlobais || {}));
@@ -280,7 +285,21 @@ const CORPO_POR_ROTA = {
   // M5-T2: WhatsApp gerenciado contra a Evolution falsa (sem rede; nao le id).
   "POST /api/admin/whatsapp/connect": { provider: "evolution_managed" },
   "POST /api/admin/exames/:id/chegou": { file: { name: "resultado.pdf", mime: "application/pdf", dataBase64: () => PDF("resultado de teste").toString("base64") } },
+  // [upstream-pront] autoria e a da sessao (o dono da suite nao atende): sem professionalId no corpo valido.
+  "POST /api/admin/patients/:id/notes": { professionalId: undefined },
+  "POST /api/admin/patients/:id/notes/:noteId/amendments": { professionalId: undefined, reason: "Complemento", content: "Adendo de teste" },
+  "POST /api/admin/patients/:id/notes/:noteId/documents": { kind: "receita" },
+  "POST /api/admin/patients/:id/allergies": { substance: "Penicilina", severity: "grave" },
+  "PATCH /api/admin/patients/:id/allergies/:allergyId": { status: "inativo" },
+  "POST /api/admin/patients/:id/medications": { name: "Metformina", dosage: "850 mg" },
+  "PATCH /api/admin/patients/:id/medications/:medId": { status: "suspenso" },
+  "POST /api/admin/patients/:id/consents": { category: "communication_whatsapp", status: "granted" },
+  "POST /api/admin/patients/:id/break-glass": { reason: "Emergencia clinica de teste" },
+  "POST /api/admin/certificates/mine": { certPem: () => A1_DA_SUITE().certPem, keyPem: () => A1_DA_SUITE().keyPem },
 };
+/** Um A1 so para as escritas da suite (gerar RSA a cada chamada e caro). */
+let a1DaSuite = null;
+const A1_DA_SUITE = () => (a1DaSuite ||= certificadoAutoassinado({ subjectCn: "Dra Suite de Isolamento" }));
 /** Recurso do caminho nas escritas de A, quando o padrao nao serve (ex.: so rascunho aceita PUT). */
 const RECURSO_A_POR_ROTA = {
   "PUT /api/admin/contracts/:id": { id: "contractDraft" },
@@ -325,7 +344,7 @@ const corpoDe = (rota) =>
 
 // Campos que cada rota le: os nomes no codigo do handler e das funcoes exportadas que ele chama.
 // Handler que repassa o corpo inteiro a outra funcao recebe todos os campos.
-const MODULOS_SERVIDOR = ["routes-growth", "routes-admin", "routes-gestao", "routes-whatsapp", "routes-public", "routes-sus", "fila", "problemas", "midia", "primeiro-acesso", "atendimento", "whatsapp", "ai", "auth", "sus-clinica", "pix", "webhooks", "security"];
+const MODULOS_SERVIDOR = ["routes-growth", "routes-admin", "routes-gestao", "routes-whatsapp", "routes-public", "routes-sus", "fila", "problemas", "midia", "primeiro-acesso", "atendimento", "whatsapp", "ai", "auth", "sus-clinica", "pix", "webhooks", "security", "prontuario", "identidade-paciente"];
 const HELPERS = new Map();
 async function carregarHelpers() {
   for (const m of MODULOS_SERVIDOR) {
@@ -402,6 +421,16 @@ async function montarClinica(lado, ctx) {
   ids.note = nota.note?.id || (await db.one("SELECT id FROM clinical_notes WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1", [ids.patient])).id;
   await ok("POST", `/api/admin/patients/${ids.patient}/problemas`, ctx, { label: `Dor ${marca}`, note: marca });
   ids.problem = (await db.one("SELECT id FROM patient_problems WHERE patient_id = ? LIMIT 1", [ids.patient])).id;
+  // [upstream-pront] alergia e remedio estruturados, consentimento, quebra de vidro, certificado A1
+  // (chave cifrada pelo cofre) e documento assinado da evolucao.
+  ids.allergy = (await ok("POST", `/api/admin/patients/${ids.patient}/allergies`, ctx, { substance: `Dipirona ${marca}`, reaction: marca, severity: "grave" })).allergy.id;
+  ids.medication = (await ok("POST", `/api/admin/patients/${ids.patient}/medications`, ctx, { name: `Losartana ${marca}`, dosage: "50 mg" })).medication.id;
+  await ok("POST", `/api/admin/patients/${ids.patient}/consents`, ctx, { category: "procedure", status: "granted", scopeDetail: `Procedimento ${marca}` });
+  await ok("POST", `/api/admin/patients/${ids.patient}/break-glass`, ctx, { reason: `Emergencia clinica ${marca}` });
+  ids.certificate = (await ok("POST", "/api/admin/certificates/mine", ctx, { ...certificadoAutoassinado({ subjectCn: `Dra ${marca}` }), label: `A1 ${marca}` })).certificate.id;
+  const documento = await ok("POST", `/api/admin/patients/${ids.patient}/notes/${ids.note}/documents`, ctx, { kind: "receita" });
+  assert.equal(documento.document.cryptoVerified, true, "documento assinado com o A1");
+  ids.verifyCode = documento.document.verifyCode;
   const prop = await ok("POST", `/api/admin/patients/${ids.patient}/proposals`, ctx, {
     title: `Plano ${marca}`,
     notes: marca,

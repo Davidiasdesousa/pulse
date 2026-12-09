@@ -81,6 +81,14 @@ export const TABELAS_DA_CLINICA = Object.freeze([
   { tabela: "appointments" },
   { tabela: "clinical_notes" },
   { tabela: "patient_problems" },
+  // [upstream-pront] lista clinica estruturada, consentimentos, documentos emitidos, certificados
+  // (a chave privada cifrada sai pela regra de coluna de segredo, `_enc`) e acessos de emergencia.
+  { tabela: "patient_allergies" },
+  { tabela: "patient_medications" },
+  { tabela: "patient_consents" },
+  { tabela: "clinical_documents" },
+  { tabela: "user_certificates" },
+  { tabela: "break_glass_access" },
   { tabela: "exames" },
   { tabela: "anexos" },
   { tabela: "recepcao_tarefas" },

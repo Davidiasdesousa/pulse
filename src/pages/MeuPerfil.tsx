@@ -6,6 +6,7 @@ import { fileToBase64 } from "../components/ExamesPanel";
 import { navigate } from "../lib/router";
 import type { ClinicIconName } from "../lib/clinic-icons";
 import "../styles/meu-perfil.css";
+import { CertificadoA1Panel } from "../components/prontuario/CertificadoA1Panel"; // [upstream-pront]
 
 const ACESSO: Record<string, { label: string; tone: "azul" | "menta" | "ambar" | "lilas" }> = {
   gestao: { label: "Gestão", tone: "lilas" },
@@ -268,6 +269,9 @@ export const MeuPerfil: React.FC<{ theme: "light" | "dark"; onToggleTheme: () =>
               </button>
             </section>
           )}
+
+          {/* [upstream-pront] certificado A1 para assinar os documentos das proprias evolucoes */}
+          {p.professional && <CertificadoA1Panel />}
 
           {atalhos.length > 0 && (
             <section className="mp2-card">

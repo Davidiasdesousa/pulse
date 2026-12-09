@@ -68,6 +68,12 @@ const CLINICAL_KEYS = new Set([
   "bodyMarks",
   "escuta",
   "resultNote",
+  // [upstream-pront] lista clinica estruturada e resultado de exame (valor, critico, ciencia)
+  "structuredAllergies",
+  "structuredMedications",
+  "resultValue",
+  "refRange",
+  "ackNote",
 ]);
 export const CLINICAL_PATIENT_BODY_FIELDS = [
   "allergies",
@@ -105,6 +111,13 @@ const SUPPORT_KEYS = new Set([
   "transactions",
   "risk",
   "note",
+  // [upstream-pront] identificacao do paciente (CNS, mae, endereco, contato de emergencia) e
+  // acesso de emergencia: o suporte nao precisa.
+  "cns",
+  "motherName",
+  "addressLine",
+  "emergencyContact",
+  "breakGlass",
 ]);
 
 /** Suporte: o titulo da consulta (texto livre, as vezes com o motivo clinico) sai vazio. */
@@ -269,6 +282,14 @@ function formatExam(e, req) {
     hasFile: Boolean(e.file_name),
     fileName: clinical ? e.file_name || "" : "",
     resultNote: clinical ? e.result_note || "" : "",
+    // [upstream-pront] valor, unidade, referencia, valor critico e ciencia nominal (read-back)
+    resultValue: clinical ? e.result_value || "" : "",
+    unit: clinical ? e.unit || "" : "",
+    refRange: clinical ? e.ref_range || "" : "",
+    isCritical: clinical ? Boolean(e.is_critical) : false,
+    acknowledgedBy: clinical ? e.acknowledged_by || "" : "",
+    acknowledgedAt: clinical ? e.acknowledged_at || null : null,
+    ackNote: clinical ? e.ack_note || "" : "",
     recado: e.recado || "",
     acao: e.acao || "",
   };
@@ -1007,10 +1028,14 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     const ts = nowIso();
     // Avaliacao e tarefa da recepcao juntas: nao fica avaliado sem a tarefa.
     await db.tx(async (tx) => {
-      await tx.run("UPDATE exames SET status = 'avaliado', evaluated_at = ?, arrived_at = COALESCE(arrived_at, ?), result_note = ?, recado = ?, acao = ? WHERE id = ?", [
+      await tx.run("UPDATE exames SET status = 'avaliado', evaluated_at = ?, arrived_at = COALESCE(arrived_at, ?), result_note = ?, result_value = ?, unit = ?, ref_range = ?, is_critical = ?, recado = ?, acao = ? WHERE id = ?", [
         ts,
         ts,
         cleanText(req.body?.resultNote, 2000),
+        cleanText(req.body?.resultValue, 80),
+        cleanText(req.body?.unit, 40),
+        cleanText(req.body?.refRange, 100),
+        req.body?.isCritical ? 1 : 0,
         recado,
         acao,
         e.id,
@@ -1025,6 +1050,25 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         by: who(req),
       }, tx);
     });
+    return res.json({ exam: formatExam(await getExam(req), req) });
+  });
+
+  /**
+   * [upstream-pront] Ciencia nominal (read-back) de quem atende sobre resultado critico.
+   * Marca o exame como critico, grava quem, quando e a conduta, e vai para a auditoria.
+   */
+  router.post("/exames/:id/acknowledge", async (req, res) => {
+    if (!hasAccess(req, "profissional")) return deny(res, "Apenas o profissional confirma ciência de valor crítico.");
+    const note = cleanText(req.body?.note, 400);
+    const ts = nowIso();
+    const e = await db.tx(async (tx) => {
+      const ex = await getExam(req, tx);
+      if (!ex) return null;
+      await tx.run("UPDATE exames SET is_critical = 1, acknowledged_by = ?, acknowledged_at = ?, ack_note = ? WHERE id = ? AND clinic_id = ?", [who(req), ts, note, ex.id, req.clinic.id]);
+      return ex;
+    });
+    if (!e) return res.status(404).json({ error: "Exame não encontrado.", code: "NOT_FOUND" });
+    await audit(db, req, "exam.critical_acknowledged", { status: 200, meta: { examId: e.id, patientId: e.patient_id } });
     return res.json({ exam: formatExam(await getExam(req), req) });
   });
 

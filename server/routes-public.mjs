@@ -12,6 +12,7 @@ import {
 import { generateAppointmentIcs } from "./ics.mjs";
 import { generatePixQr } from "./pix.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
+import { CODIGO_VALIDO, TERMO_VERSAO, formatVerificacaoPublica } from "./prontuario.mjs"; // [upstream-pront]
 import { forNoKeyUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { createLimitePublico } from "./limite-publico.mjs";
 import { promotePatientStage } from "./funil.mjs";
@@ -1313,7 +1314,10 @@ ${noteLine}` : noteLine;
       painLevel: body.painLevel != null ? Number(body.painLevel) : existingTriage.painLevel ?? null,
       pregnant: Boolean(body.pregnant),
       smoker: Boolean(body.smoker),
-      consentLgpd: body.consentLgpd !== false,
+      // [upstream-pront] ciencia do aviso de privacidade: so quando marcada, com hora e versao do
+      // termo. Fica na consulta (quem agendou pode nao ser o dono da ficha, revisao M11 I-1).
+      consentLgpd: body.consentLgpd === true,
+      ...(body.consentLgpd === true ? { consentAcceptedAt: new Date().toISOString(), consentVersion: TERMO_VERSAO } : {}),
       submittedAt: new Date().toISOString(),
     };
 
@@ -1661,6 +1665,32 @@ ${noteLine}` : noteLine;
   });
 
   // Painel TV de recepcao ao vivo (chamada atual + fila de espera + proximos)
+  /**
+   * [upstream-pront] GET /api/public/verify-document/:code
+   * Conferencia publica de documento clinico (selo SHA-256 e assinatura digital): sem dado do
+   * paciente nem do conteudo; da clinica, so o nome. No host de uma clinica, so os documentos
+   * dela; codigo de outra clinica responde igual a codigo inexistente.
+   */
+  router.get("/verify-document/:code", limite.leitura, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const code = String(req.params.code || "").trim().toUpperCase().slice(0, 40);
+    const naoAchou = () => res.status(404).json({ valid: false, error: "Documento não encontrado.", code: "DOCUMENT_NOT_FOUND" });
+    if (!CODIGO_VALIDO.test(code)) return naoAchou();
+    const host = soDaClinicaDoHost(req, "d.clinic_id");
+    const row = await db.one(
+      `SELECT d.verify_code, d.kind, d.sha256, d.signer_name, d.signer_registry, d.icp_status, d.issued_at,
+              d.canonical_payload, d.signature_b64, d.signature_alg, d.cert_subject, d.cert_issuer,
+              d.cert_serial, d.cert_fingerprint256, d.cert_pem, d.signed_at, c.name AS clinic_name
+         FROM clinical_documents d
+         JOIN clinics c ON c.id = d.clinic_id
+        WHERE d.verify_code = ?${host.sql}
+        LIMIT 1`,
+      [code, ...host.params],
+    );
+    if (!row) return naoAchou();
+    return res.json(formatVerificacaoPublica(row));
+  });
+
   router.get("/tv/:slug", limite.catalogo, async (req, res) => {
     const clinic = await findClinicBySlugOrDefault(db, req.params.slug, req);
     if (!clinic) {

@@ -125,7 +125,7 @@ test("secrets.reencrypt na rotacao: regrava v2, enc1 de clinica e o TOTP com a c
     const ai3 = (await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_3'")).config_enc;
 
     const r1 = await recifrarSegredos(db, { lote: 2, log: {} });
-    assert.deepEqual(r1, { recifrados: 5, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 3, clinic_ai: 1, platform_admins: 1 } });
+    assert.deepEqual(r1, { recifrados: 5, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 3, clinic_ai: 1, user_certificates: 0, platform_admins: 1 } });
     assert.equal((await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_3'")).config_enc, ai3, "o que ja estava na atual nao muda");
     assert.equal((await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_2'")).config_enc, "v2:cli_rot_2:AAAA");
 
@@ -149,7 +149,7 @@ test("secrets.reencrypt na rotacao: regrava v2, enc1 de clinica e o TOTP com a c
 
     // Fora da rotacao o job nem olha a plataforma (barato todo dia).
     const r3 = await recifrarSegredos(db, { log: {} });
-    assert.deepEqual(r3.porTabela, { wa_connections: 0, clinic_ai: 0 });
+    assert.deepEqual(r3.porTabela, { wa_connections: 0, clinic_ai: 0, user_certificates: 0 });
   } finally {
     await banco.drop();
   }
