@@ -28,6 +28,7 @@ import {
   Stethoscope,
   BarChart3,
   FileSignature,
+  FileCheck2, // [upstream-sus]
   Sparkles,
   IdCard,
   Wand2,
@@ -155,6 +156,14 @@ const ALL_NAV_ITEMS: NavDef[] = [
     shortDesc: "Diff mensal DATASUS, anti-glosa e edital A4",
     group: "faturamento",
     icon: Landmark,
+  },
+  // [upstream-sus] BPA automático
+  {
+    id: "bpa",
+    label: "BPA automático",
+    shortDesc: "Faturamento SUS da prefeitura: o arquivo do mês sai dos atendimentos",
+    group: "faturamento",
+    icon: FileCheck2,
   },
   {
     id: "site",

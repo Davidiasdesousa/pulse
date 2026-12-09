@@ -19,7 +19,8 @@ export type AdminSection =
   | "contratos"
   | "consulta"
   | "perfil"
-  | "conta";
+  | "conta"
+  | "bpa"; // [upstream-sus]
 
 export type AppRoute =
   | { kind: "landing"; slug: string | null }
@@ -40,6 +41,11 @@ const ADMIN_SECTIONS: Record<string, AdminSection> = {
   sus: "sus",
   datasus: "sus",
   prefeituras: "sus",
+  // [upstream-sus] BPA automático
+  bpa: "bpa",
+  "bpa-automatico": "bpa",
+  "faturamento-sus": "bpa",
+  producao: "bpa",
   financeiro: "financeiro",
   pix: "financeiro",
   site: "site",

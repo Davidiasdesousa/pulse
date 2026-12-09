@@ -57,6 +57,8 @@ const AdminRadar = lazy(() =>
 const AdminSusRadar = lazy(() =>
   import("./pages/AdminSusRadar").then((m) => ({ default: m.AdminSusRadar })),
 );
+// [upstream-sus] BPA automático
+const AdminBpa = lazy(() => import("./pages/AdminBpa").then((m) => ({ default: m.AdminBpa })));
 const AdminFinance = lazy(() =>
   import("./pages/AdminFinance").then((m) => ({ default: m.AdminFinance })),
 );
@@ -467,6 +469,7 @@ export const App: React.FC = () => {
             <AdminRadar context={adminCtx} onRefreshContext={refreshActive} />
           )}
           {route.section === "sus" && <AdminSusRadar context={adminCtx} />}
+          {route.section === "bpa" && <AdminBpa context={adminCtx} /> /* [upstream-sus] */}
           {route.section === "financeiro" && (
             <AdminFinance context={adminCtx} onRefreshContext={refreshActive} />
           )}

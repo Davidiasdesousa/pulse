@@ -2311,6 +2311,34 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                 </dd>
                               </div>
                             )}
+                            {/* [upstream-sus] Nº da autorização/guia da prefeitura: vai no BPA-I. */}
+                            {!consultorio && appt.contractId && payers.find((pg) => pg.id === appt.contractId)?.clientType === "prefeitura" && (
+                              <div>
+                                <dt>Autorização da prefeitura</dt>
+                                <dd>
+                                  <input
+                                    key={appt.id}
+                                    className="input ag-payer mono"
+                                    maxLength={13}
+                                    placeholder="Nº da guia (se houver)"
+                                    defaultValue={appt.susAutorizacao || ""}
+                                    aria-label="Número da autorização ou guia da prefeitura"
+                                    onBlur={async (e) => {
+                                      const v = e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, "");
+                                      e.target.value = v;
+                                      if (v === (appt.susAutorizacao || "")) return;
+                                      try {
+                                        const r = await api.gestao.setPayer(appt.id, appt.contractId || null, v);
+                                        setActiveAppointment({ ...appt, susAutorizacao: r.susAutorizacao });
+                                        setToast({ kind: "ok", text: v ? "Autorização salva: vai no BPA." : "Autorização tirada." });
+                                      } catch (err) {
+                                        setToast({ kind: "erro", text: err instanceof ApiError ? err.message : "Não foi possível salvar a autorização." });
+                                      }
+                                    }}
+                                  />
+                                </dd>
+                              </div>
+                            )}
                             <div>
                               <dt>Pré-triagem digital</dt>
                               <dd>
