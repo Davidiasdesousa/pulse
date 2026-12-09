@@ -183,6 +183,9 @@ export interface ProfessionalItem {
   color?: string;
   commissionPct?: number;
   active?: boolean;
+  /** [integracao] CBO e a ficha do prontuario que ele abre (frente SUS; a ESP le para a especialidade). */
+  cboCode?: string;
+  specialtyKey?: string;
 }
 
 export interface ServiceItem {
