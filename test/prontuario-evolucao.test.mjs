@@ -21,7 +21,7 @@ before(async () => {
   await S.criarClinicaComDono(CLI, donoId);
   dono = { id: donoId, cookie: await S.login("dono@pront-evol.test") };
   for (const [email, nome] of [["med@pront-evol.test", "Dr. Rafael"], ["med2@pront-evol.test", "Dra. Bia"]]) {
-    const r = await adm(dono, "POST", "/api/admin/acessos", { name: nome, email, password: SENHA, accesses: ["profissional"], professionalId: "new", professionalRole: "Clínico geral" });
+    const r = await adm(dono, "POST", "/api/admin/acessos", { name: nome, email, password: SENHA, accesses: ["profissional"], professionalId: "new", professionalRole: "Clínico geral", cboCode: "2251-25" });
     assert.equal(r.status, 201, JSON.stringify(r.json));
     const quem = { id: r.json.id, professionalId: r.json.professionalId, cookie: await S.login(email) };
     if (!med) med = quem;

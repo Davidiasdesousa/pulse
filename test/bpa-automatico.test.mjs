@@ -1,5 +1,7 @@
 // [upstream-sus] BPA automático e exportação BPA-I (porte do teste "Fase 3 (SUS)" de
 // scripts/run-tests.mjs do projeto original, em node:test sobre o Postgres do fork).
+// Com a PRONT integrada, a nota é gravada sem profissional (autoria da sessão) e o teste liga o
+// autor e a data do atendimento (encounter_at) no banco. Restante do cabeçalho original:
 // O que depende da frente PRONT (CNS/sexo do paciente, data do atendimento, status e adendo da
 // evolução) fica para a integração: aqui o paciente vai por CPF e a data é a do registro.
 import { test, after, before } from "node:test";
@@ -31,8 +33,8 @@ const SETTINGS = {
 };
 
 async function nota(patientId, professionalId, extra = {}) {
+  // [integracao] Autoria da sessao (PRONT): a dona grava sem profissional e o teste liga o autor no banco.
   const r = await send("POST", `/api/admin/patients/${patientId}/notes`, {
-    professionalId,
     content: "Consulta",
     cidCode: "I10",
     sigtapCode: "0301010072",
@@ -41,8 +43,8 @@ async function nota(patientId, professionalId, extra = {}) {
   });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   const id = r.json.note?.id || (await A.db.one("SELECT id FROM clinical_notes WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1", [patientId])).id;
-  // Data fixa (competência de junho/2026): a data do atendimento é a do registro sem a frente PRONT.
-  await A.db.run("UPDATE clinical_notes SET created_at = ? WHERE id = ?", [DIA, id]);
+  // Data fixa (competência de junho/2026): registro e atendimento (encounter_at, da PRONT).
+  await A.db.run("UPDATE clinical_notes SET created_at = ?, encounter_at = ?, professional_id = ? WHERE id = ?", [DIA, DIA, professionalId, id]);
   return id;
 }
 
@@ -73,10 +75,10 @@ before(async () => {
   S.profB = pb.json.professional.id;
   const pacB = await send("POST", "/api/admin/patients", { name: "Paciente Da Clinica B", phone: "11912340777", cpf: "11144477735" }, B());
   S.pacB = pacB.json.patient.id;
-  const nb = await send("POST", `/api/admin/patients/${S.pacB}/notes`, { professionalId: S.profB, content: "B", sigtapCode: "0301010072" }, B());
+  const nb = await send("POST", `/api/admin/patients/${S.pacB}/notes`, { content: "B", sigtapCode: "0301010072" }, B());
   assert.equal(nb.status, 201);
   S.nB = (await A.db.one("SELECT id FROM clinical_notes WHERE patient_id = ?", [S.pacB])).id;
-  await A.db.run("UPDATE clinical_notes SET created_at = ? WHERE id = ?", [DIA, S.nB]);
+  await A.db.run("UPDATE clinical_notes SET created_at = ?, encounter_at = ?, professional_id = ? WHERE id = ?", [DIA, DIA, S.profB, S.nB]);
 });
 after(async () => {
   await A?.fechar();
@@ -281,7 +283,7 @@ test("por prefeitura: paciente encaminhado (prefeitura padrão), destino e mapea
   assert.equal(aut.json.susAutorizacao, "ABC123");
   assert.equal((await send("PUT", `/api/admin/appointments/${appt.json.appointment.id}/payer`, { contractId: prefId, susAutorizacao: "12345678901234" })).status, 400);
   await nota(S.pac, S.prof2, { appointmentId: appt.json.appointment.id, cidCode: "" });
-  await A.db.run("UPDATE clinical_notes SET created_at = '2026-06-20T13:00:00.000Z' WHERE appointment_id = ?", [appt.json.appointment.id]);
+  await A.db.run("UPDATE clinical_notes SET created_at = '2026-06-20T13:00:00.000Z', encounter_at = '2026-06-20T13:00:00.000Z' WHERE appointment_id = ?", [appt.json.appointment.id]);
 
   const gen = await send("POST", "/api/admin/sus/bpa/remessas", { competencia: COMP, contrato: prefId });
   assert.equal(gen.status, 201, JSON.stringify(gen.json));
