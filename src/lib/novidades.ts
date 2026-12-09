@@ -104,7 +104,7 @@ export const NOVIDADES: Novidade[] = [
     para: ["gestao"],
     kicker: "BPA automático",
     titulo: "Um arquivo por prefeitura",
-    texto: "Cada prefeitura tem o seu BPA-I, pronto para o BPA Magnético. Já testado: importou de primeira.",
+    texto: "Cada prefeitura tem o seu BPA-I, no layout do BPA Magnético, com as pendências apontadas antes de gerar.",
     acao: { label: "Abrir o BPA", href: "/admin/bpa" },
   },
   {
@@ -113,7 +113,7 @@ export const NOVIDADES: Novidade[] = [
     para: ["recepcao", "gestao"],
     kicker: "Agenda",
     titulo: "Quem paga já vem marcado",
-    texto: "Paciente da prefeitura? Marque uma vez na ficha e as próximas consultas já saem com ela no \"Pago por\", com o número da guia.",
+    texto: "Paciente da prefeitura? Marque uma vez na ficha (Cadastro, \"Encaminhado por\") e as próximas consultas já saem com ela no \"Pago por\", com o número da guia.",
     acao: { label: "Ver a agenda", href: "/admin/agenda", para: ["recepcao", "gestao"] },
   },
   {
