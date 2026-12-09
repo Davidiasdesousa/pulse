@@ -8,6 +8,7 @@
 // PRONT: aqui ela e lida de forma defensiva. Sem a tabela, ninguem tem acesso de emergencia e o
 // escopo vale do mesmo jeito.
 import { audit } from "./security.mjs";
+import { getActiveBreakGlass as getActiveBreakGlassDaPront } from "./prontuario.mjs"; // [integracao]
 
 /** @type {WeakMap<object, boolean>} */
 const temTabelaPorDb = new WeakMap();
@@ -41,13 +42,9 @@ export function isRestrictedToOwnProfessional(req) {
  * @param {import("./data/types.mjs").Db} db
  */
 export async function getActiveBreakGlass(db, clinicId, userId, patientId) {
-  if (!userId || !patientId || !(await temQuebraDeVidro(db))) return null;
-  return (
-    (await db.one(
-      "SELECT * FROM break_glass_access WHERE clinic_id = ? AND user_id = ? AND patient_id = ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
-      [clinicId, userId, patientId, new Date().toISOString()],
-    )) || null
-  );
+  // [integracao] a consulta e a da PRONT (server/prontuario.mjs), dona da tabela e da rota.
+  if (!(await temQuebraDeVidro(db))) return null;
+  return getActiveBreakGlassDaPront(db, clinicId, userId, patientId);
 }
 
 /**

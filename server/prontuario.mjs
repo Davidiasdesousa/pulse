@@ -13,6 +13,7 @@
 import crypto from "node:crypto";
 import express from "express";
 import { audit } from "./security.mjs";
+import { negacaoDoEscopo } from "./escopo-profissional.mjs"; // [integracao] carteira do profissional (SEG)
 import { createActiveClinicMiddleware, createRequireAuth, hasClinicalAccess } from "./auth.mjs";
 import { makeId, safeJsonParse } from "./db.mjs";
 import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
@@ -421,6 +422,18 @@ export function createProntuarioRouter(db) {
   const router = express.Router();
   router.use(createRequireAuth(db));
   router.use(createActiveClinicMiddleware(db));
+
+  // [integracao] Escopo "propria carteira" (frente SEG) em todas as rotas de paciente deste router
+  // (adendo, documentos, alergias, remedios, consentimentos). A quebra de vidro fica de fora: e ela
+  // que libera o paciente fora da carteira. Paciente de outra clinica (ou inexistente) segue para o
+  // 404 de cada rota.
+  router.use("/patients/:id", async (req, res, next) => {
+    if (req.path === "/break-glass") return next();
+    const pat = await db.one("SELECT id FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, req.clinic.id]);
+    const negado = pat ? await negacaoDoEscopo(db, req, pat.id) : null;
+    if (negado) return res.status(negado.status).json(negado.body);
+    return next();
+  });
 
   const pacienteDaClinica = (req, id = req.params.id) =>
     db.one("SELECT id, name, address_json FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [id, req.clinic.id]);

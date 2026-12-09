@@ -105,8 +105,8 @@ test("escrita no painel registra os nomes dos campos, nunca os valores nem campo
 
 test("escopo 'own': o profissional ve so a propria carteira e agenda; a gestao ve tudo", async () => {
   const ctx = { cookie: C.cA };
-  const profX = (await A.http("POST", "/api/admin/studio/professionals", { ...ctx, body: { name: "Dra X", role: "Clinica" } })).json.professional.id;
-  const profY = (await A.http("POST", "/api/admin/studio/professionals", { ...ctx, body: { name: "Dr Y", role: "Clinico" } })).json.professional.id;
+  const profX = (await A.http("POST", "/api/admin/studio/professionals", { ...ctx, body: { name: "Dra X", role: "Clinica", cboCode: "2251-25" } })).json.professional.id;
+  const profY = (await A.http("POST", "/api/admin/studio/professionals", { ...ctx, body: { name: "Dr Y", role: "Clinico", cboCode: "2251-25" } })).json.professional.id;
   const pX = (await A.http("POST", "/api/admin/patients", { ...ctx, body: { name: "Paciente da X", phone: "11977776666" } })).json.patient.id;
   const pY = (await A.http("POST", "/api/admin/patients", { ...ctx, body: { name: "Paciente do Y", phone: "11966665555" } })).json.patient.id;
   const agX = await A.http("POST", "/api/admin/appointments", { ...ctx, body: { patientId: pX, professionalId: profX, startsAt: "2030-04-01T10:00:00-03:00", allowOverlap: true } });
@@ -150,4 +150,21 @@ test("escopo 'own': o profissional ve so a propria carteira e agenda; a gestao v
   assert.ok(todos.includes(pX) && todos.includes(pY));
   const negado = await A.db.one("SELECT 1 AS ok FROM audit_log WHERE clinic_id = 'cli_aud_a' AND action = 'patient.read_denied_scope' AND user_id = ?", [userX]);
   assert.ok(negado, "negacao na trilha");
+
+  // [integracao] Rotas novas da PRONT e o exame: a mesma carteira. A quebra de vidro libera.
+  for (const [metodo, url, body] of [
+    ["GET", `/api/admin/patients/${pY}/consents`],
+    ["POST", `/api/admin/patients/${pY}/consents`, { category: "privacy_notice", status: "granted" }],
+    ["POST", `/api/admin/patients/${pY}/allergies`, { substance: "Dipirona" }],
+    ["POST", `/api/admin/patients/${pY}/medications`, { name: "Losartana" }],
+  ]) {
+    const r = await A.http(metodo, url, { cookie: cX, headers: h, body });
+    assert.equal(r.status, 403, `${metodo} ${url}: ${JSON.stringify(r.json)}`);
+    assert.equal(r.json.code, "PROFESSIONAL_SCOPE_RESTRICTED");
+  }
+  assert.equal((await A.http("GET", `/api/admin/patients/${pX}/consents`, { cookie: cX, headers: h })).status, 200, "a propria carteira continua");
+  const bg = await A.http("POST", `/api/admin/patients/${pY}/break-glass`, { cookie: cX, headers: h, body: { reason: "Paciente em atendimento de urgencia", durationHours: 1 } });
+  assert.equal(bg.status, 201, JSON.stringify(bg.json));
+  assert.equal((await A.http("GET", `/api/admin/patients/${pY}/consents`, { cookie: cX, headers: h })).status, 200, "liberado pela quebra de vidro");
+  assert.equal((await A.http("GET", `/api/admin/patients/${pY}`, { cookie: cX, headers: h })).status, 200);
 });

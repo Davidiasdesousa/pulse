@@ -16,6 +16,7 @@ import path from "node:path";
 import { hasAccess, hasClinicalAccess, invalidarLinksDeRedefinicao, parseAccesses, ACCESSES } from "./auth.mjs";
 import { hashPassword, makeId, normalizePhoneDigits, safeJsonParse } from "./db.mjs";
 import { audit } from "./security.mjs";
+import { negacaoDoEscopo } from "./escopo-profissional.mjs"; // [integracao] carteira do profissional (SEG)
 import { EMAIL_INDISPONIVEL, bloqueioEmailNaoVerificado, isSaasMode, usuarioSoDestaConta } from "./contas.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
 import { generatePixQr, makePixTxid } from "./pix.mjs";
@@ -1061,6 +1062,10 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
    */
   router.post("/exames/:id/acknowledge", async (req, res) => {
     if (!hasAccess(req, "profissional")) return deny(res, "Apenas o profissional confirma ciência de valor crítico.");
+    // [integracao] exame de paciente fora da carteira (escopo "own"): mesma recusa da ficha.
+    const doExame = await getExam(req);
+    const negado = doExame ? await negacaoDoEscopo(db, req, doExame.patient_id) : null;
+    if (negado) return res.status(negado.status).json(negado.body);
     const note = cleanText(req.body?.note, 400);
     const ts = nowIso();
     const e = await db.tx(async (tx) => {
