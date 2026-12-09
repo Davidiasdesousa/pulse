@@ -136,7 +136,7 @@ async function montar(lado) {
   C[lado] = { id, conta, slug, dominio, pendente, tv, donoId: dono, hostSub: `${slug}.${RAIZ}:4320`, hostDominio: dominio };
   C[lado].cookie = await S.login(`dono-${lado.toLowerCase()}-${rand}@fronteira.com`);
 
-  const prof = await adm(lado, "POST", "/api/admin/studio/professionals", { name: `Dra ${m}`, role: `Clinica ${m}`, bio: m });
+  const prof = await adm(lado, "POST", "/api/admin/studio/professionals", { name: `Dra ${m}`, role: `Clinica ${m}`, bio: m, cboCode: "2251-25" });
   const svc = await adm(lado, "POST", "/api/admin/studio/services", { name: `Consulta ${m}`, description: m, priceCents: 20000, durationMin: 30 });
   const pac = await adm(lado, "POST", "/api/admin/patients", { name: `${m} Paciente`, phone: lado === "A" ? "11991110000" : "21992220000", notes: m });
   // Consulta de hoje (aparece na TV do dia), com os tokens de confirmacao e triagem.

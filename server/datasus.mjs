@@ -405,6 +405,23 @@ export function ensureSusSchema(db) {
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_sus_papa_secun ON sus_papa(competencia, secun9);
 
+    -- [upstream-sus]
+    -- S_PASRV: pares serviço/classificação aceitos por procedimento (BPA-I prd_srv/prd_clf).
+    CREATE TABLE IF NOT EXISTS sus_pasrv (
+      competencia TEXT NOT NULL,
+      codigo9 TEXT NOT NULL,
+      servico TEXT NOT NULL,
+      classificacao TEXT NOT NULL,
+      PRIMARY KEY (competencia, codigo9, servico, classificacao)
+    ) WITHOUT ROWID;
+
+    -- Nomes de serviço (3 dígitos, S_CDN tabela 05) e classificação (6 dígitos, tabela 06).
+    CREATE TABLE IF NOT EXISTS sus_servicos (
+      codigo TEXT PRIMARY KEY,
+      descricao TEXT NOT NULL
+    ) WITHOUT ROWID;
+
+
     CREATE TABLE IF NOT EXISTS sus_municipios (
       codigo_ibge TEXT PRIMARY KEY,
       cod_uf TEXT NOT NULL,
@@ -974,6 +991,7 @@ export function importBdsiaPackage(
         db.prepare(`DELETE FROM sus_pacbo WHERE competencia IN (${cmpPlaceholders})`).run(...competencias);
         db.prepare(`DELETE FROM sus_pacid WHERE competencia IN (${cmpPlaceholders})`).run(...competencias);
         db.prepare(`DELETE FROM sus_papa WHERE competencia IN (${cmpPlaceholders})`).run(...competencias);
+        db.prepare(`DELETE FROM sus_pasrv WHERE competencia IN (${cmpPlaceholders})`).run(...competencias); // [upstream-sus]
       }
 
       // 1. S_PROCED.DBF
@@ -1202,6 +1220,9 @@ export function importBdsiaPackage(
         );
       }
 
+      // 8b. S_PASRV.DBF + nomes (S_CDN 05/06): serviço/classificação por procedimento [upstream-sus]
+      Object.assign(stats, lerServicosSus(db, dir));
+
       // 9. CADMUN.DBF (5.722 municipios IBGE + Teto PAB)
       if (fCadmun) {
         const insMun = db.prepare(`
@@ -1384,6 +1405,8 @@ export async function syncDatasusPackage({
         const procCount =
           db.prepare("SELECT COUNT(*) AS total FROM sus_procedimentos").get()?.total || 0;
         if (procCount > 0) {
+          // [upstream-sus] Base indexada antes do serviço/classificação: completa só essa parte.
+          try { completarServicosSus({ susDbPath, packagesDir, log: {} }); } catch { /* segue */ }
           return {
             skipped: true,
             reason: "Pacote já está indexado na base local.",
@@ -1414,6 +1437,85 @@ export async function syncDatasusPackage({
     syncInFlight = null;
   });
   return syncInFlight;
+}
+
+// [upstream-sus] Serviço/classificação por procedimento (S_PASRV), para o BPA-I.
+/** Lê S_PASRV e os nomes de serviço/classificação de um pacote já extraído. */
+function lerServicosSus(db, dir) {
+  const stats = { pasrv: 0, servicosNomes: 0 };
+  const fPasrv = findFileInsensitive(dir, "S_PASRV.DBF");
+  const fCdn = findFileInsensitive(dir, "S_CDN.DBF");
+  if (fPasrv) {
+    const ins = db.prepare("INSERT OR IGNORE INTO sus_pasrv (competencia, codigo9, servico, classificacao) VALUES (?, ?, ?, ?)");
+    iterateDbfPicked(fPasrv, ["PASRV_CMP", "PASRV_PA", "PASRV_SRV", "PASRV_CSF"], (v) => {
+      if (/^\d{6}$/.test(v[0]) && /^\d{9}$/.test(v[1]) && /^\d{3}$/.test(v[2]) && /^\d{3}$/.test(v[3])) {
+        ins.run(v[0], v[1], v[2], v[3]);
+        stats.pasrv++;
+      }
+    });
+  }
+  if (fCdn) {
+    const ins = db.prepare("INSERT OR REPLACE INTO sus_servicos (codigo, descricao) VALUES (?, ?)");
+    iterateDbfPicked(fCdn, ["CDN_TB", "CDN_IT", "CDN_DSCR"], (v) => {
+      if ((v[0] === "05" && /^\d{3}$/.test(v[1])) || (v[0] === "06" && /^\d{6}$/.test(v[1]))) {
+        ins.run(v[1], String(v[2] || "").trim());
+        stats.servicosNomes++;
+      }
+    });
+  }
+  return stats;
+}
+
+/**
+ * Base indexada antes de existir serviço/classificação: lê só S_PASRV e os nomes
+ * do pacote local mais novo, sem refazer o resto. Roda uma vez (se a tabela estiver vazia).
+ */
+export function completarServicosSus({ susDbPath = resolveSusDbPath(), packagesDir = resolveDatasusDir(), log = console } = {}) {
+  let db;
+  try { db = openSusDatabase(susDbPath); } catch { return null; }
+  const tem = db.prepare("SELECT 1 FROM sus_pasrv LIMIT 1").get();
+  const procs = db.prepare("SELECT 1 FROM sus_procedimentos LIMIT 1").get();
+  if (tem || !procs) return null;
+  const pkg = listLocalPackages(packagesDir)[0];
+  if (!pkg) return null;
+  const extracted = extractBdsiaPackage(pkg.path);
+  try {
+    let stats;
+    db.exec("BEGIN");
+    try {
+      stats = lerServicosSus(db, extracted.extractDir);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    log.log?.(`[pulso] Base SUS: serviço/classificação indexados (${stats.pasrv} pares, ${stats.servicosNomes} nomes).`);
+    return stats;
+  } finally {
+    extracted.cleanup();
+  }
+}
+
+/** Pares serviço/classificação aceitos para o procedimento na competência (com nome). */
+export function servicosDoProcedimento(db, codigo, competencia) {
+  const cod9 = String(codigo || "").replace(/\D/g, "").slice(0, 9);
+  if (cod9.length !== 9) return [];
+  const cmps = db.prepare("SELECT DISTINCT competencia FROM sus_pasrv ORDER BY competencia DESC").all().map((r) => r.competencia);
+  if (!cmps.length) return [];
+  const cmp = competencia && cmps.includes(competencia) ? competencia : cmps.find((c) => !competencia || c <= competencia) || cmps[0];
+  return db.prepare(`
+    SELECT p.servico, p.classificacao, s.descricao AS servico_nome, c.descricao AS classificacao_nome
+      FROM sus_pasrv p
+      LEFT JOIN sus_servicos s ON s.codigo = p.servico
+      LEFT JOIN sus_servicos c ON c.codigo = p.servico || p.classificacao
+     WHERE p.competencia = ? AND p.codigo9 = ?
+     ORDER BY p.servico, p.classificacao
+  `).all(cmp, cod9).map((r) => ({
+    servico: r.servico,
+    classificacao: r.classificacao,
+    servicoNome: r.servico_nome || "",
+    classificacaoNome: r.classificacao_nome || "",
+  }));
 }
 
 /* ============================================================================
@@ -2333,6 +2435,33 @@ export function validateAntiGlosa(db, input = {}) {
       "fail",
       "Procedimento exige CNS válido do paciente no BPA-I/APAC (PA_CNSPCN = S).",
     );
+  }
+
+  // [upstream-sus] Serviço/classificação (S_PASRV): só quando quem chama informa (o BPA informa sempre).
+  if (input.servico !== undefined) {
+    const pares = servicosDoProcedimento(db, procDigits, competencia);
+    const srv = String(input.servico || "").replace(/\D/g, "");
+    const csf = String(input.classificacao || "").replace(/\D/g, "");
+    const lista = pares.slice(0, 6).map((p) => `${p.servico}/${p.classificacao}${p.classificacaoNome ? ` (${p.classificacaoNome})` : ""}`).join(", ");
+    if (pares.length && !srv) {
+      addCheck(
+        "SERVICO_OBRIGATORIO",
+        "Serviço/classificação",
+        "fail",
+        `Procedimento exige serviço e classificação no BPA-I. Aceitos: ${lista}${pares.length > 6 ? "…" : ""}.`,
+        "Escolha o par na regra do procedimento (BPA → Regras por procedimento). O CNES precisa ter esse serviço habilitado.",
+      );
+    } else if (pares.length && !pares.some((p) => p.servico === srv && p.classificacao === csf)) {
+      addCheck(
+        "SERVICO_INCOMPATIVEL",
+        "Serviço/classificação",
+        "fail",
+        `Serviço ${srv}/${csf} não é aceito para este procedimento. Aceitos: ${lista}${pares.length > 6 ? "…" : ""}.`,
+        "Troque o par na regra do procedimento.",
+      );
+    } else if (pares.length) {
+      addCheck("SERVICO_OK", "Serviço/classificação", "ok", `Serviço ${srv}/${csf} aceito para o procedimento.`);
+    }
   }
 
   const verdict = failCount > 0 ? "GLOSA_PROVAVEL" : warnCount > 0 ? "ATENCAO" : "APROVADO";

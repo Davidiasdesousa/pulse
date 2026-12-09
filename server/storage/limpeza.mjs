@@ -43,7 +43,7 @@ export async function guardarUpload(db, key, log = console) {
   await jobs.enqueue(QUEUES.STORAGE_DEL, { key, seSemUso: true }, { startAfter: GUARDA_UPLOAD_S }).catch((e) => log.error?.(`[storage] guarda do upload nao agendada (${key}): ${e?.message || e}`));
 }
 
-const CHAVE_RE = /^clinics\/([\w-]+)\/(exames|anexos|site|whatsapp)\/([\w.-]+)$/;
+const CHAVE_RE = /^clinics\/([\w-]+)\/(exames|anexos|site|whatsapp|bpa)\/([\w.-]+)$/;
 const CHAVE_USUARIO_RE = /^users\/([\w-]+)\/(img_[\w-]+\.(?:jpg|png|webp))$/;
 
 /**
@@ -67,6 +67,8 @@ export async function chaveEmUso(db, key) {
   const [, pasta, area, nome] = m;
   if (area === "exames") return Boolean(await db.one("SELECT 1 AS ok FROM exames WHERE file_path = ? LIMIT 1", [key]));
   if (area === "anexos") return Boolean(await db.one("SELECT 1 AS ok FROM anexos WHERE file_path = ? LIMIT 1", [key]));
+  // [upstream-sus] arquivo de remessa do BPA
+  if (area === "bpa") return Boolean(await db.one("SELECT 1 AS ok FROM bpa_remessas WHERE storage_key = ? LIMIT 1", [key]));
   if (area === "whatsapp") {
     const like = `%"file":${JSON.stringify(nome).replace(/[\\%_]/g, "\\$&")}%`;
     return Boolean(await db.one("SELECT 1 AS ok FROM wa_messages WHERE clinic_id = ? AND meta_json LIKE ? ESCAPE '\\' LIMIT 1", [pasta, like]));

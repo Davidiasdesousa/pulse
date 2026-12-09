@@ -86,6 +86,11 @@ export const TABELAS_DA_CLINICA = Object.freeze([
   { tabela: "recepcao_tarefas" },
   { tabela: "proposals" },
   { tabela: "contracts" },
+  // [upstream-sus] BPA automático (o arquivo de cada remessa vai em arquivos/bpa/)
+  { tabela: "bpa_regras" },
+  { tabela: "bpa_fora" },
+  { tabela: "bpa_remessas" },
+  { tabela: "bpa_contratos" },
   { tabela: "transactions" },
   { tabela: "recovery_actions" },
   { tabela: "wa_connections" },

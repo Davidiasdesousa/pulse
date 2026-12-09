@@ -6,6 +6,10 @@
     "codigo": {
       "valor": "0301010072",
       "motivo": "codigo SIGTAP/CID: tabela global do SUS, sem dono; a rota so roda a passada 1 (X-Clinic-Id de B)"
+    },
+    "sigtap": {
+      "valor": "0301010072",
+      "motivo": "codigo SIGTAP da regra do BPA (tabela global do SUS); a regra gravada e sempre da clinica do pedido (clinic_id da sessao), nunca de outra"
     }
   },
   "semCorpoCruzado": {

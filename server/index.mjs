@@ -318,7 +318,7 @@ export async function createApp({
   app.use("/api/admin", createGrowthAdminRouter(db, { wa, jobs, log })); // [M11-REV] dados I-2: limpeza ao remover clinica
   app.use("/api/admin", createGestaoRouter(db));
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
-  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila
+  app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs, storage, log })); // [trilha A] sus.sync pela fila; [upstream-sus] storage das remessas BPA
   app.use("/api/v1", createPublicApiV1Router(db));
 
   // 404 explicito para qualquer rota /api nao encontrada

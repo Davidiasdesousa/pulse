@@ -7,6 +7,7 @@
  * A clínica de exemplo, as contas da demo e quem não é da gestão nunca veem o assistente.
  */
 import express from "express";
+import { CBO_FORA_DA_LISTA, formatCbo, isAllowedCbo, specialtyFromCbo } from "./cbo.mjs"; // [upstream-sus]
 import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { makeId } from "./db.mjs";
 import { assertLimit, travarLimite } from "./billing/limites.mjs";
@@ -40,7 +41,7 @@ export async function statusPrimeiroAcesso(db, req, { reabrir = false } = {}) {
   if (soExemplo) modo = "criar";
   else if (!row.exemplo && (!row.onboarding_done_at || reabrir)) modo = "completar";
   const meuProf = membro?.professional_id
-    ? await db.one("SELECT id, role, registry FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [membro.professional_id, clinic.id])
+    ? await db.one("SELECT id, role, registry, cbo_code FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1", [membro.professional_id, clinic.id])
     : null;
 
   return {
@@ -59,6 +60,7 @@ export async function statusPrimeiroAcesso(db, req, { reabrir = false } = {}) {
           uf: row.state || "",
           endereco: row.address || "",
           slug: row.slug,
+          cnes: row.cnes || "", // [upstream-sus]
         }
       : null,
     feito: {
@@ -68,7 +70,7 @@ export async function statusPrimeiroAcesso(db, req, { reabrir = false } = {}) {
       euAtendo: Boolean(meuProf),
     },
     // O cadastro de profissional da própria pessoa (passo "Quem atende"): volta preenchido.
-    meuProfissional: meuProf ? { id: meuProf.id, funcao: meuProf.role || "", registro: meuProf.registry || "" } : null,
+    meuProfissional: meuProf ? { id: meuProf.id, funcao: meuProf.role || "", registro: meuProf.registry || "", cboCode: meuProf.cbo_code || "" } : null,
   };
 }
 
@@ -99,6 +101,10 @@ export function createPrimeiroAcessoRouter(db) {
     if (!soGestao(req, res) || !(await naoNoExemplo(req, res))) return;
     const funcao = String(req.body?.funcao || "Médico(a)").trim().slice(0, 120) || "Médico(a)";
     const registro = String(req.body?.registro || "").trim().slice(0, 80);
+    // [upstream-sus] Quem atende tem CBO da lista liberada; a ficha do prontuário sai dele.
+    if (!isAllowedCbo(req.body?.cboCode)) return res.status(400).json({ error: CBO_FORA_DA_LISTA, code: "CBO_REQUIRED" });
+    const cbo = formatCbo(req.body.cboCode);
+    const especialidade = specialtyFromCbo(req.body.cboCode);
     // Leitura do membro e escrita dependente na mesma transação (D20).
     const profId = await db.tx(async (tx) => {
       // Trava consultiva do limite antes da linha do membro (M2-T5).
@@ -110,13 +116,13 @@ export function createPrimeiroAcessoRouter(db) {
       // Novo ou reativado conta no limite de profissionais do plano (M7-T3).
       if (!atual || !Number(atual.active)) await assertLimit(tx, req.clinic.account_id, "professionals");
       if (atual) {
-        await tx.run("UPDATE professionals SET role = ?, registry = ?, active = 1 WHERE id = ?", [funcao, registro, id]);
+        await tx.run("UPDATE professionals SET role = ?, registry = ?, cbo_code = ?, specialty_key = ?, active = 1 WHERE id = ?", [funcao, registro, cbo, especialidade, id]);
       } else {
         id = makeId("prof");
         await tx.run(`
-        INSERT INTO professionals (id, clinic_id, name, role, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
-        VALUES (?, ?, ?, ?, ?, '', ?, 'Consultório 01', 0, 30, '{}', 1, ?)
-      `, [id, req.clinic.id, String(req.user.name || "Profissional").slice(0, 120), funcao, registro, String(req.user.avatarUrl || req.user.avatar_url || ""), new Date().toISOString()]);
+        INSERT INTO professionals (id, clinic_id, name, role, cbo_code, specialty_key, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'Consultório 01', 0, 30, '{}', 1, ?)
+      `, [id, req.clinic.id, String(req.user.name || "Profissional").slice(0, 120), funcao, cbo, especialidade, registro, String(req.user.avatarUrl || req.user.avatar_url || ""), new Date().toISOString()]);
       }
       const acessos = new Set(String(membro.accesses || "").split(",").map((s) => s.trim()).filter(Boolean));
       if (membro.role === "owner" || membro.role === "admin") acessos.add("gestao");

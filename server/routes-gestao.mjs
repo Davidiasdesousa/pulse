@@ -791,9 +791,12 @@ export function createGestaoRouter(db) {
     "/appointments/:id/payer",
     handle(async (req, res) => {
       const cid = req.body?.contractId ? clip(req.body.contractId, 80) : null;
+      // [upstream-sus] Nº da autorização/guia da prefeitura (vai no BPA-I, até 13 caracteres).
+      const autorizacao = req.body?.susAutorizacao !== undefined ? String(req.body.susAutorizacao || "").toUpperCase().replace(/[^0-9A-Z]/g, "") : undefined;
+      if (autorizacao !== undefined && autorizacao.length > 13) throw fail(400, "Nº da autorização: até 13 letras ou números.", "INVALID_AUTH");
       // Checagens e gravacao numa tx, com as linhas travadas (D20): consulta, depois o convenio.
       // Um cancelamento do convenio ou remarcacao da consulta no meio-tempo vale.
-      const { a, name } = await db.tx(async (tx) => {
+      const { a, name, susAutorizacao } = await db.tx(async (tx) => {
         const a = await tx.one(`SELECT id, service_id, starts_at FROM appointments WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [req.params.id, req.clinic.id]);
         if (!a) throw fail(404, "Atendimento não encontrado.", "NOT_FOUND");
         let name = "Particular";
@@ -805,9 +808,12 @@ export function createGestaoRouter(db) {
           name = c.client_name;
         }
         await tx.run("UPDATE appointments SET contract_id = ?, updated_at = ? WHERE id = ?", [cid, new Date().toISOString(), a.id]);
-        return { a, name };
+        // [upstream-sus] Sem convênio, a autorização sai junto.
+        if (autorizacao !== undefined || !cid) await tx.run("UPDATE appointments SET sus_autorizacao = ? WHERE id = ? AND clinic_id = ?", [cid ? autorizacao ?? "" : "", a.id, req.clinic.id]);
+        const depois = await tx.one("SELECT sus_autorizacao FROM appointments WHERE id = ? AND clinic_id = ?", [a.id, req.clinic.id]);
+        return { a, name, susAutorizacao: depois?.sus_autorizacao || "" };
       });
-      return res.json({ appointmentId: a.id, contractId: cid, payerName: name });
+      return res.json({ appointmentId: a.id, contractId: cid, payerName: name, susAutorizacao });
     }),
   );
 
