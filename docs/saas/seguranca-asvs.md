@@ -33,10 +33,10 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | A3 | Em produção atrás do Traefik (que não é loopback), o `trust proxy` padrão deixava `req.secure` falso: cookie de sessão sem `Secure` nem `__Host-` e sem HSTS. Além disso, `req.ip` virava o IP do proxy, e todos os limitadores por IP passavam a ser um balde só: 30 senhas erradas de qualquer pessoa travariam o login de todos | **Alta** (V3.4, V14.1, V2.2) | **Corrigido** `025ba11`: o boot SaaS em produção com https exige `PULSO_TRUST_PROXY` |
 | A4 | O tratador global de erros não registrava o 5xx, e em produção devolvia `err.code` (código do driver do Postgres) | Média (V7.1, V7.4) | **Corrigido** `0e861dc` |
 | A5 | Rotas públicas por token e o agendamento público (`/clinic/:slug/book`) sem limite de tentativas por IP | Média (V11.1.4) | **Corrigido** `d038e0f` (P1, pedido do controlador): `server/limite-publico.mjs`. Ver "Avaliação" |
-| A6 | Membros da clínica sem segundo fator. O TOTP é obrigatório só para a equipe da plataforma | Média (V2.2, V4.3.1) | Pendente (P2) |
+| A6 | Membros da clínica sem segundo fator. O TOTP é obrigatório só para a equipe da plataforma | Média (V2.2, V4.3.1) | **Corrigido** na frente SEG (`saas/up-seg`, porte do projeto original): TOTP para toda a equipe (`server/auth-seguranca.mjs`, `server/totp-equipe.mjs`), exigível pela clínica para quem vê prontuário (`require_2fa_clinical`). Obrigatório para o dono por padrão fica por decisão (P2) |
 | A7 | Senha mínima de 10 caracteres (o ASVS pede 12) e sem checagem contra senhas vazadas | Baixa (V2.1.1, V2.1.7) | Pendente (P3) |
 | A8 | Sem aviso por e-mail quando a senha ou o e-mail mudam | Baixa (V2.2.3, V2.5.5) | Pendente (P3) |
-| A9 | Sessão com 8 h de ociosidade e 7 dias de duração máxima. Para dado de saúde (AAL2), o ideal é menos | Baixa (V3.3.2) | Configurável (`PULSO_SESSION_IDLE_HOURS`/`PULSO_SESSION_MAX_DAYS`); padrão a decidir no go-live (P4) |
+| A9 | Sessão com 8 h de ociosidade e 7 dias de duração máxima. Para dado de saúde (AAL2), o ideal é menos | Baixa (V3.3.2) | **Mitigado** na frente SEG: bloqueio da tela por inatividade por clínica (padrão 15 min, `clinics.clinical_idle_timeout_min`) e Alt+L; a sessão bloqueada (`sessions.locked_at`) recebe 423 em todo dado até a senha (e o código, com 2FA). A ociosidade da sessão no servidor segue configurável (`PULSO_SESSION_IDLE_HOURS`/`PULSO_SESSION_MAX_DAYS`, P4) |
 | A10 | Segredo do webhook de saída (`webhooks.secret`) guardado em claro no banco | Baixa (V6.4) | Pendente (P5). Entra no cofre por clínica (M10-T2) ou fica como está, por decisão |
 | A11 | Logs em texto (`console`), não em JSON como diz a D19 | Baixa (V7.1) | Pendente (P6), na M9a |
 | A12 | Sem antivírus nos anexos e exames enviados | Baixa (V12.4.2) | Aceito: só PDF, PNG e JPEG com assinatura conferida, servidos em sandbox (P7) |
@@ -67,7 +67,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 1.4.4 | Mecanismo único de controle de acesso | Atende | `/api/admin` passa sempre por `requireAuth` + `activeClinic` (`server/index.mjs`, montagem das rotas `/api/admin`); `/api/v1` pela chave (`server/auth.mjs:728`) |
 | 1.5.1 | Requisitos de validação de entrada definidos | Parcial | Validação por rota, sem esquema central (JSON Schema). Ver V13.2.2 |
 | 1.6.1 | Política de gestão de chaves | Parcial | Chave mestra em arquivo `0600` (`server/secrets.mjs:41`); chave por clínica por HKDF e recifragem (M10-T2, ver Complemento M10y) |
-| 1.7.1 | Formato e destino comuns de log | Parcial | `audit_log` (`server/security.mjs:121`) e `platform_audit` (`server/platform/audit.mjs:12`); log de processo em texto (A11) |
+| 1.7.1 | Formato e destino comuns de log | Parcial | `audit_log` (`server/security.mjs`, `audit`) e `platform_audit` (`server/platform/audit.mjs:12`); log de processo em texto (A11). A trilha da clínica é encadeada por hash (frente SEG, ver 7.3.3) |
 | 1.8.1 | Dados sensíveis identificados e classificados | Atende | Anexo I do DPA (`docs/saas/legal/dpa-operador.md`) e o redator clínico (`server/fila.mjs:140`, `CLINICAL_KEYS`) |
 | 1.9.1 | Comunicação cifrada entre componentes | Infra | TLS no Traefik; Postgres e Evolution na rede interna do Coolify (M9a) |
 | 1.11.2 | Fluxos de negócio sem condição de corrida | Atende | D20: `server/data/locks.mjs:15` e `:27`, testes `*-race.test.mjs` |
@@ -93,11 +93,11 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 2.5.2, 2.5.3 | Sem dica de senha e sem revelar a senha atual | Atende | — |
 | 2.5.4 | Sem conta padrão | Atende (corrigido na M11-REV) | Setup exige `PULSO_SETUP_TOKEN`; demo desligado em produção (`server/security.mjs:22`). A revisão M11 achou a chave de API demo (`key_demo_01`, valor público no repositório, leitura e escrita) ativa no SaaS com o demo desligado: o seed só cria a chave com o demo ligado, no SaaS não cria as clínicas de exemplo sem `PULSO_DEMO=1` (nem repopula banco com conta), e o `hardenInstallation` desativa a chave demo com o demo desligado (`test/demo-saas.test.mjs`) |
 | 2.5.5 | Aviso ao mudar o fator | **Não atende** (A8) | — |
-| 2.5.7 | Perda do TOTP: recuperação com o mesmo nível | Atende | Código de ativação emitido pelo dono da plataforma (`server/platform/auth.mjs`, `emitirCodigoAtivacao`) |
+| 2.5.7 | Perda do TOTP: recuperação com o mesmo nível | Atende | Plataforma: código de ativação emitido pelo dono da plataforma (`server/platform/auth.mjs`, `emitirCodigoAtivacao`). Equipe da clínica (frente SEG): 8 códigos de recuperação de uso único (50 bits, guardados só como HMAC com subchave do cofre, `server/totp-equipe.mjs`); sem eles, a gestão desliga o 2FA de quem é só daquela clínica e conta (`POST /api/admin/acessos/:userId/desligar-2fa`, mesmas regras da troca de senha, derruba as sessões). O link de redefinição de senha não entra sozinho em conta com 2FA (`server/auth-conta.mjs`, `/reset`) |
 | 2.7.x | Fator fora de banda (SMS e afins) | n.a. | — |
-| 2.8.1, 2.8.3 | TOTP com prazo e algoritmo aprovado | Atende | RFC 6238, janela de 1 passo (`server/platform/totp.mjs:88`) |
-| 2.8.4 | Código usado só uma vez | Atende | `totp_last_step` só sobe (`server/platform/auth.mjs`, `aceitarCodigo`) |
-| 2.8.7 | Segredo do TOTP protegido | Atende | `totp_secret_enc` cifrado (`server/platform/auth.mjs:204-237`) |
+| 2.8.1, 2.8.3 | TOTP com prazo e algoritmo aprovado | Atende | RFC 6238, janela de 1 passo (`server/platform/totp.mjs:88`); o da equipe reaproveita o mesmo módulo, emissor `Bio Leitura` |
+| 2.8.4 | Código usado só uma vez | Atende | `totp_last_step` só sobe (`server/platform/auth.mjs`, `aceitarCodigo`; equipe: `server/totp-equipe.mjs`, `conferirSegundoFator`, UPDATE condicional); código de recuperação sai da lista com compare-and-swap. Teste: `test/seg-conta.test.mjs` |
+| 2.8.7 | Segredo do TOTP protegido | Atende | `totp_secret_enc` cifrado (`server/platform/auth.mjs:204-237`). Equipe: cofre v2 com a subchave e o AAD presos ao id do usuário (o cifrado de uma pessoa não serve na linha de outra), recifrado na rotação da chave mestra (`server/jobs/handlers/secrets-reencrypt.mjs`, `SEGREDOS_DE_USUARIO`) |
 | 2.9.x | Dispositivo criptográfico | n.a. | — |
 | 2.10.1, 2.10.2 | Sem credencial padrão entre serviços | Atende | `ASAAS_API_KEY`, `PULSO_EVOLUTION_*` e SMTP vêm do ambiente; sem valor padrão |
 | 2.10.4 | Segredo fora do código | Atende | `.env.example` só com comentários; chave mestra em arquivo fora do repositório |
@@ -111,7 +111,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 3.2.2 | Pelo menos 64 bits de entropia | Atende | `makeToken(32)` = 256 bits (`server/auth.mjs:615`); guardado como hash |
 | 3.2.3 | Guardado no navegador de forma segura | Atende | Cookie `HttpOnly` (`server/auth.mjs:221-232`) |
 | 3.3.1 | Logout invalida no servidor | Atende | `server/auth.mjs:1231` (apaga a linha da sessão) |
-| 3.3.2 | Reautenticação periódica | Parcial (A9) | Ociosidade de 8 h e máximo de 7 dias (`server/security.mjs:41-43`), checados em `server/auth.mjs:675` |
+| 3.3.2 | Reautenticação periódica | Parcial (A9, mitigado) | Ociosidade de 8 h e máximo de 7 dias (`server/security.mjs`, `getSessionPolicy`), checados em `getSessionUser`. Frente SEG: bloqueio da tela por inatividade (política da clínica, 0 ou 5 a 120 min, padrão 15) e Alt+L; com `sessions.locked_at`, `requireAuth` responde 423 `SESSION_LOCKED` e o desbloqueio pede a senha (e o código, com 2FA), no limitador da conta (`server/auth-seguranca.mjs`) |
 | 3.3.3 | Encerrar as outras sessões depois de trocar a senha | Atende | `server/auth.mjs:1226`; o reset apaga todas (`server/auth-conta.mjs:344`) |
 | 3.3.4 | Usuário vê e encerra sessões | Parcial | "Sair de todos" (`server/auth.mjs:1254`); sem lista de sessões |
 | 3.4.1 | Cookie `Secure` | Atende (com A3) | `server/auth.mjs:232` com `req.secure`; o boot exige `PULSO_TRUST_PROXY` (`server/contas.mjs`, `validarConfigSaas`) |
@@ -129,11 +129,11 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 |---|---|---|---|
 | 4.1.1 | Regras aplicadas no servidor | Atende | Ver 1.4.1 |
 | 4.1.2 | Atributos de acesso não manipuláveis pelo usuário | Atende | A clínica do `X-Clinic-Id`/`clinicId` só vale se o usuário é membro (`server/auth.mjs:561`); o suporte fica preso à clínica da impersonação (`server/auth.mjs`, ramo `req.impersonation` do `activeClinic`) |
-| 4.1.3 | Menor privilégio | Atende | Papéis e acessos por membro (`roleGuard`, `server/auth.mjs:502`); recepção sem prontuário e redator clínico (`server/fila.mjs:140`); superadmin sem dado clínico (Q17); admin `support` sem ação de dono (`server/platform/routes.mjs`, `soDono`) |
+| 4.1.3 | Menor privilégio | Atende | Papéis e acessos por membro (`roleGuard`, `server/auth.mjs:502`); recepção sem prontuário e redator clínico (`server/fila.mjs:140`); superadmin sem dado clínico (Q17); admin `support` sem ação de dono (`server/platform/routes.mjs`, `soDono`). Frente SEG: escopo do profissional (`clinics.professional_scope = 'own'`) restringe lista, ficha, agenda e evolução à carteira dele (`server/escopo-profissional.mjs`; teste `test/seg-auditoria-escopo.test.mjs`) |
 | 4.1.5 | Falha fechada | Atende | Direitos da conta com erro dão 503 (`server/billing/site-publico.mjs:23-34`, `server/billing/direitos-jobs.mjs`); limite de plano dentro da tx |
 | 4.2.1 | IDOR e isolamento entre clínicas | Atende | `test/isolation.test.mjs` (193/193) e `test/isolation-fronteiras.test.mjs` (56: 43 exercitadas + 13 na allowlist com motivo). RLS adiado (M10-T6) |
 | 4.2.2 | CSRF | Atende | `server/security.mjs:223-247` (Origin exata do host classificado, M8-T7) e `SameSite=Strict` |
-| 4.3.1 | Interface administrativa com MFA | Parcial (A6) | Superadmin com TOTP obrigatório (`server/platform/auth.mjs:83-100`); o dono da clínica (gestão) sem MFA |
+| 4.3.1 | Interface administrativa com MFA | Atende (A6; obrigatório para o dono por decisão) | Superadmin com TOTP obrigatório (`server/platform/auth.mjs:83-100`). Equipe da clínica (frente SEG): TOTP no login (`server/auth.mjs`, `/login` com `totpCode`), opcional por pessoa e exigível pela clínica (`require_2fa_clinical`: quem vê prontuário sem 2FA recebe 403 `TOTP_REQUIRED_BY_POLICY`, `negacaoPolitica2fa`). Só quem já tem o 2FA liga a exigência |
 | 4.3.2 | Sem listagem de diretório | Atende | `express.static` sem índice; `/midia` só por regex (`server/midia.mjs`) |
 | 4.3.3 | Elevação com controle extra | Atende | Impersonação: motivo, 30 min, auditoria e acesso visível ao dono (`server/platform/impersonacao.mjs:12`, `:33-75`) |
 
@@ -176,7 +176,7 @@ A severidade dos achados vai de Alta a Baixa e aparece na seção **Achados**.
 | 7.1.4 | Evento com contexto para investigar | Atende | Quem, o quê, quando e IP na auditoria |
 | 7.2.1, 7.2.2 | Decisões de autenticação e acesso registradas | Parcial | Login e suporte, sim; negações 403 do `activeClinic` só aparecem via `audit_log` das escritas |
 | 7.3.1 | Injeção de log | Atende | Caminho do Express sem quebra de linha; mensagens cortadas |
-| 7.3.3, 7.3.4 | Proteção e sincronismo de log | Infra | M9a |
+| 7.3.3, 7.3.4 | Proteção e sincronismo de log | Parcial | Frente SEG: trilha da clínica encadeada por SHA-256 (`audit_log.seq`, `prev_hash`, `entry_hash`; cadeia por clínica com a trava `audit-seq`, `server/auditoria-cadeia.mjs`), UPDATE recusado por gatilho no banco e conferência pela gestão (`GET /api/admin/audit-logs/verify`). Quem tem acesso de escrita ao banco ainda pode apagar o fim da cadeia; cópia externa e sincronismo de hora ficam na M9a |
 | 7.4.1 | Mensagem genérica com id para o suporte | Atende (com A4) | `server/index.mjs:398-418`: em produção, 5xx sai como "Erro interno no servidor." e `INTERNAL_ERROR`, e o detalhe vai para o log |
 | 7.4.2, 7.4.3 | Tratamento de exceções e último recurso | Atende | Tratador global (`server/index.mjs:398`); jobs com retentativa e fila de falhas (`server/jobs/boss.mjs`) |
 
@@ -313,7 +313,7 @@ A revisão dedicada da M10y não foi repetida. Os achados dela estão sendo corr
 | # | O quê | Quando |
 |---|---|---|
 | P1 | ~~Limitador `publico-ip` nas rotas por token e no agendamento público (A5)~~ | **Feito** `d038e0f` (`server/limite-publico.mjs`) |
-| P2 | Segundo fator (TOTP) opcional para membros da clínica e obrigatório para o dono (A6) | M12, ou antes se o piloto pedir |
+| P2 | ~~Segundo fator (TOTP) opcional para membros da clínica~~ e obrigatório para o dono (A6) | **Feito** na frente SEG (opcional para todos e exigível pela clínica). Obrigatório para o dono por padrão: decisão de produto |
 | P3 | Senha de 12 caracteres, lista de senhas vazadas e e-mail de aviso na troca de senha ou e-mail (A7, A8) | M11 |
 | P4 | Padrão de ociosidade da sessão no SaaS (A9) | Decisão no go-live |
 | P5 | Segredo do webhook de saída cifrado (A10) | Com a M10-T2 ou M12 |
