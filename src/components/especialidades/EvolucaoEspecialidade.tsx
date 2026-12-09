@@ -38,6 +38,9 @@ export interface NotaComEspecialidade {
 interface ProfissionalLike {
   id: string;
   role?: string;
+  /** [integracao] do cadastro (frente SUS): a ficha sai do CBO (professionals.specialty_key). */
+  specialtyKey?: string;
+  cboCode?: string;
 }
 
 /**
@@ -52,13 +55,8 @@ export function useEvolucaoEspecialidade(opts: {
   notes?: NotaComEspecialidade[];
 }) {
   const { professionalId, professionals, clinicSpecialty, notes } = opts;
-  const prof = useMemo(() => {
-    const p = (professionals || []).find((x) => x.id === professionalId) as
-      | (ProfissionalLike & { specialtyKey?: string; cboCode?: string })
-      | undefined;
-    return p;
-  }, [professionals, professionalId]);
-  // O cadastro do profissional ganha CBO e especialidade em outra frente: leitura defensiva.
+  const prof = useMemo(() => (professionals || []).find((x) => x.id === professionalId), [professionals, professionalId]);
+  // [integracao] specialtyKey e cboCode vêm do cadastro (o /context devolve os dois).
   const cboReal = String(prof?.cboCode || "").trim();
   const detectada = useMemo<SpecialtyKey>(() => {
     const pelaPessoa = detectSpecialtyKey(prof?.specialtyKey, prof?.role, "", cboReal);

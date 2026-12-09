@@ -72,10 +72,12 @@ export const PrescricaoEstruturada: React.FC<{
   medications?: string;
   justificativa: string;
   onJustificativa: (v: string) => void;
-}> = ({ items, onChange, allergies, medications, justificativa, onJustificativa }) => {
+  /** [integracao] QTc do ECG da ficha de cardiologia (frente ESP): alerta de remedio que prolonga QT. */
+  qtcMs?: string | number | null;
+}> = ({ items, onChange, allergies, medications, justificativa, onJustificativa, qtcMs }) => {
   const [sugestoes, setSugestoes] = useState<Record<number, DcbItem[]>>({});
   const busca = useRef<Record<number, number>>({});
-  const alertas = useMemo(() => alertasDaPrescricao(items, allergies, medications), [items, allergies, medications]);
+  const alertas = useMemo(() => alertasDaPrescricao(items, allergies, medications, qtcMs), [items, allergies, medications, qtcMs]);
   const grave = alertas.some((a) => a.severity === "hard");
 
   const muda = (idx: number, patch: Partial<RxDraftItem>) => {
