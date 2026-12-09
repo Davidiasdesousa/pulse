@@ -28,6 +28,7 @@ import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/l
 import { ErroClinico, auditarPrescricao, camposDaEvolucao, clinicalEncounter, evolucaoEditavel, extrasDaFicha, sanitizeCiap2Code, sanitizeCiap2Label, sanitizePrescriptionItems } from "./prontuario.mjs";
 import { RESPOSTA_DOCUMENTO_REPETIDO, documentoRepetido, formatAddressOneLine, identificacaoDaLinha, lerIdentificacao, travasDeDocumento } from "./identidade-paciente.mjs";
 import { contratoPadraoDoPaciente } from "./prefeituras.mjs"; // [upstream-sus]
+import { validateNoteSigtapCbo } from "./cbo.mjs"; // [integracao] SIGTAP x CBO na evolucao
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -3033,10 +3034,13 @@ export function createAdminRouter(db) {
     }
 
     const actorProfessional = actorProfessionalId
-      ? await db.one("SELECT id, name, registry FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [actorProfessionalId, clinic.id])
+      ? await db.one("SELECT id, name, registry, cbo_code FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [actorProfessionalId, clinic.id])
       : null;
     const professionalId = actorProfessional?.id || null;
     const authorName = String(actorProfessional?.name || req.user?.name || "").trim().slice(0, 120);
+    // [integracao] SIGTAP x CBO (sem base SUS ou sem CBO no cadastro, nao valida).
+    const cboFailure = validateNoteSigtapCbo(sigtapCode, actorProfessional);
+    if (cboFailure) return res.status(cboFailure.status).json(cboFailure.body);
 
     let appointmentId = null;
     if (body.appointmentId) {
@@ -3144,6 +3148,12 @@ export function createAdminRouter(db) {
       } catch (err) {
         if (err instanceof ErroClinico) return { status: err.status, body: { error: err.message, code: err.code } };
         throw err;
+      }
+      // [integracao] SIGTAP x CBO do autor do rascunho (sem base SUS ou sem CBO, nao valida).
+      if (body.sigtapCode !== undefined && current.professional_id) {
+        const autor = await tx.one("SELECT id, cbo_code FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [current.professional_id, clinic.id]);
+        const cboFailure = validateNoteSigtapCbo(String(body.sigtapCode).replace(/\D/g, "").slice(0, 16), autor);
+        if (cboFailure) return cboFailure;
       }
       const nextPrescriptionJson =
         body.prescription !== undefined

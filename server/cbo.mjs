@@ -1,7 +1,7 @@
 // [upstream-sus] CBO do profissional (portado do projeto original, server/cbo.mjs).
 import fs from "node:fs";
 import { CBOS_LIBERADOS } from "./cbo-liberados.mjs";
-import { openSusDatabase, resolveSusDbPath } from "./datasus.mjs";
+import { openSusDatabase, resolveSusDbPath, validateAntiGlosa } from "./datasus.mjs";
 
 /**
  * Profissões liberadas no cadastro. Cada grupo abre a sua ficha no prontuário.
@@ -74,4 +74,27 @@ export const CBO_FORA_DA_LISTA =
 export function formatCbo(value) {
   const code = normalizeCbo(value);
   return code ? `${code.slice(0, 4)}-${code.slice(4)}` : "";
+}
+
+/**
+ * [integracao] SIGTAP x CBO na evolucao (validateNoteSigtapCbo do original). Barra o procedimento
+ * que o CBO do profissional nao pode registrar (CBO_INCOMPATIVEL/CBO_OBRIGATORIO da base SUS).
+ * Diferente do original: sem a base SUS baixada (ou ilegivel) nao valida, em vez de dar 503 e travar
+ * o prontuario; e cadastro antigo sem CBO tambem nao trava (o BPA ja mostra "falta CBO").
+ * @returns {{status: number, body: object} | null}
+ */
+export function validateNoteSigtapCbo(sigtapCode, professional, susDbPath = resolveSusDbPath()) {
+  const codigo = String(sigtapCode || "").replace(/\D/g, "");
+  const cbo = normalizeCbo(professional?.cbo_code);
+  if (!codigo || !cbo) return null;
+  let report;
+  try {
+    if (!fs.existsSync(susDbPath)) return null;
+    report = validateAntiGlosa(openSusDatabase(susDbPath, { readOnly: true }), { codigo, cbo });
+  } catch {
+    return null;
+  }
+  const failure = (report?.checks || []).find((c) => c.status === "fail" && ["CBO_INCOMPATIVEL", "CBO_OBRIGATORIO"].includes(c.code));
+  if (!failure) return null;
+  return { status: 422, body: { error: failure.message, code: "CBO_PROCEDURE_MISMATCH", details: failure.suggestion || null } };
 }
