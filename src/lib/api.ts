@@ -106,6 +106,8 @@ export interface AuthUser {
   role: string;
   defaultClinicId: string | null;
   avatarUrl?: string;
+  /** [upstream-seg] verificação em duas etapas (TOTP) ligada. */
+  totpEnabled?: boolean;
 }
 
 /** Telas que o papel "atendente" (multiatendimento) pode abrir. O servidor tambem barra o resto. */
@@ -145,6 +147,10 @@ export interface ClinicBrief {
   keyType?: string;
   pixHolderName?: string;
   pixCity?: string;
+  /** [upstream-seg] política de segurança da clínica (só no contexto do painel). */
+  professionalScope?: "clinic" | "own";
+  clinicalIdleTimeoutMin?: number;
+  require2faClinical?: boolean;
 }
 
 export interface AuthMeResponse {
@@ -155,6 +161,9 @@ export interface AuthMeResponse {
   needsSetup: boolean;
   setupTokenRequired?: boolean;
   demoAvailable: boolean;
+  /** [upstream-seg] sessão bloqueada (tela de bloqueio por cima do painel). */
+  locked?: boolean;
+  lockedAt?: string | null;
 }
 
 export interface ProfessionalItem {
@@ -316,6 +325,7 @@ export interface MemberAccess {
   role: string;
   accesses: string[];
   professionalId: string | null;
+  totpEnabled?: boolean; // [upstream-seg]
 }
 
 export interface AdminContextResponse {
@@ -1263,6 +1273,8 @@ async function request<T>(
     const code = (json && typeof json.code === "string" && json.code) || `HTTP_${res.status}`;
     const retryAfterSec =
       json && typeof json.retryAfterSec === "number" ? json.retryAfterSec : undefined;
+    // [upstream-seg] sessão bloqueada no meio do uso (outra aba, inatividade): o App mostra a tela de bloqueio.
+    if (res.status === 423 && code === "SESSION_LOCKED" && typeof window !== "undefined") window.dispatchEvent(new Event(EVENTO_SESSAO_BLOQUEADA));
     throw new ApiError(message, res.status, code, json?.details, retryAfterSec);
   }
 
@@ -1688,7 +1700,7 @@ export const api = {
         body: data,
         includeClinic: false,
       }),
-    login: (data: { email: string; password: string }) =>
+    login: (data: { email: string; password: string; totpCode?: string }) =>
       request<AuthMeResponse>("/api/auth/login", {
         method: "POST",
         body: data,
@@ -2440,6 +2452,44 @@ export const api = {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   },
+
+  // [upstream-seg] 2FA da equipe, bloqueio da sessão, política de segurança e trilha de auditoria.
+  seguranca: {
+    doisFatores: {
+      status: () => request<DoisFatoresStatus>("/api/auth/2fa/status", { includeClinic: false }),
+      setup: () =>
+        request<{ secret: string; otpauthUrl: string; qrDataUrl: string; issuer: string; accountName: string }>("/api/auth/2fa/setup", {
+          method: "POST",
+          body: {},
+          includeClinic: false,
+        }),
+      enable: (body: { currentPassword: string; code: string }) =>
+        request<{ enabled: boolean; verifiedAt: string; recoveryCodes: string[]; recoveryCodesRemaining: number }>("/api/auth/2fa/enable", {
+          method: "POST",
+          body,
+          includeClinic: false,
+        }),
+      disable: (body: { currentPassword: string; code: string }) =>
+        request<{ enabled: boolean }>("/api/auth/2fa/disable", { method: "POST", body, includeClinic: false }),
+    },
+    sessao: {
+      lock: (reason: "manual" | "idle_timeout" | "shortcut" = "manual") =>
+        request<{ locked: boolean; lockedAt: string }>("/api/auth/session/lock", { method: "POST", body: { reason }, includeClinic: false }),
+      unlock: (body: { password: string; totpCode?: string }) =>
+        request<{ locked: boolean; unlockedAt: string }>("/api/auth/session/unlock", { method: "POST", body, includeClinic: false }),
+    },
+    politica: () => request<PoliticaSeguranca & { meuTotpAtivo: boolean }>("/api/admin/clinic/security-policy"),
+    salvarPolitica: (body: { clinicalIdleTimeoutMin?: number; require2faClinical?: boolean }) =>
+      request<PoliticaSeguranca>("/api/admin/clinic/security-policy", { method: "PATCH", body }),
+    salvarVisibilidade: (professionalScope: "clinic" | "own") =>
+      request<{ professionalScope: "clinic" | "own" }>("/api/admin/clinic/visibility", { method: "PATCH", body: { professionalScope } }),
+    auditoria: (query?: { limit?: number; offset?: number; action?: string; onlyBreakGlass?: string; patientId?: string; userId?: string }) =>
+      request<AuditoriaLista>("/api/admin/audit-logs", { query }),
+    verificarAuditoria: () => request<AuditoriaVerificacao>("/api/admin/audit-logs/verify"),
+    /** A gestão desliga o 2FA de quem perdeu o celular e os códigos (só quem é só desta clínica). */
+    desligar2faDe: (userId: string) =>
+      request<{ ok: boolean }>(`/api/admin/acessos/${encodeURIComponent(userId)}/desligar-2fa`, { method: "POST", body: {} }),
+  },
 };
 
 // [upstream-pront] tipos do prontuario (lista clinica, documentos, certificado A1, consentimentos, DCB).
@@ -2749,6 +2799,52 @@ export interface BpaProducao {
   remessas: BpaRemessa[];
   status: { sent: boolean; sentAt: string | null; latestVersion: number; newSinceLatest: number; leftLatest: number };
   carater: Array<[string, string]>;
+}
+
+// [upstream-seg] tipos da segurança da conta e da trilha de auditoria.
+export const EVENTO_SESSAO_BLOQUEADA = "pulso:sessao-bloqueada";
+export interface DoisFatoresStatus {
+  enabled: boolean;
+  verifiedAt: string | null;
+  recoveryCodesRemaining: number;
+}
+export interface PoliticaSeguranca {
+  professionalScope: "clinic" | "own";
+  clinicalIdleTimeoutMin: number;
+  require2faClinical: boolean;
+}
+export interface AuditoriaItem {
+  id: string;
+  seq: number | null;
+  entryHash: string;
+  userId: string | null;
+  userName: string | null;
+  userEmail: string | null;
+  action: string;
+  method: string;
+  path: string;
+  status: number | null;
+  ip: string;
+  meta: Record<string, unknown>;
+  createdAt: string;
+}
+export interface AuditoriaLista {
+  items: AuditoriaItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  activeBreakGlass: Array<{ id: string; userName: string | null; patientId: string; patientName: string | null; reason: string; createdAt: string; expiresAt: string }>;
+  chainHead: { seq: number; entryHash: string };
+}
+export interface AuditoriaVerificacao {
+  valid: boolean;
+  totalEntries: number;
+  unchainedEntries: number;
+  headSeq: number;
+  headHash: string;
+  immutableTriggersActive: boolean;
+  brokenAt: { seq: number | null; id: string; expectedSeq: number; reason: string } | null;
+  verifiedAt: string;
 }
 
 export type PrimeiroAcesso = {

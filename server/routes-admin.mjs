@@ -29,6 +29,7 @@ import { ErroClinico, auditarPrescricao, camposDaEvolucao, clinicalEncounter, ev
 import { RESPOSTA_DOCUMENTO_REPETIDO, documentoRepetido, formatAddressOneLine, identificacaoDaLinha, lerIdentificacao, travasDeDocumento } from "./identidade-paciente.mjs";
 import { contratoPadraoDoPaciente } from "./prefeituras.mjs"; // [upstream-sus]
 import { validateNoteSigtapCbo } from "./cbo.mjs"; // [integracao] SIGTAP x CBO na evolucao
+import { filtroEscopoConsultas, filtroEscopoPacientes, negacaoDaConsulta, negacaoDoEscopo } from "./escopo-profissional.mjs"; // [upstream-seg]
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -166,6 +167,10 @@ function formatClinicBrief(clinic) {
     pixConfigured: Boolean(clinic.pix_key && clinic.pix_key.trim()),
     keyType: clinic.pix_key_type,
     isDemo: Boolean(clinic.is_demo),
+    // [upstream-seg] politica de seguranca e escopo do profissional
+    professionalScope: clinic.professional_scope === "own" ? "own" : "clinic",
+    clinicalIdleTimeoutMin: Number(clinic.clinical_idle_timeout_min ?? 15),
+    require2faClinical: Boolean(Number(clinic.require_2fa_clinical || 0)),
   };
 }
 
@@ -1153,7 +1158,12 @@ export function createAdminRouter(db) {
     const conditions = ["a.clinic_id = ?", "a.starts_at >= ?", "a.starts_at <= ?"];
     const params = [clinic.id, fromIso, toIso];
 
-    if (professionalId) {
+    // [upstream-seg] profissional preso a carteira: so a propria agenda (mais quebra de vidro).
+    const escopo = await filtroEscopoConsultas(db, req);
+    if (escopo) {
+      conditions.push(escopo.sql);
+      params.push(...escopo.params);
+    } else if (professionalId) {
       conditions.push("a.professional_id = ?");
       params.push(professionalId);
     }
@@ -1263,6 +1273,8 @@ export function createAdminRouter(db) {
     if (!row) {
       return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
     }
+    const foraDoEscopo = await negacaoDaConsulta(db, req, row); // [upstream-seg]
+    if (foraDoEscopo) return res.status(foraDoEscopo.status).json(foraDoEscopo.body);
     return res.json({ appointment: formatAppointmentRow(row, baseOrigin, clinic.name) });
   });
 
@@ -2232,6 +2244,7 @@ export function createAdminRouter(db) {
     const tagFilter = String(req.query.tag || "").trim().toLowerCase();
     const search = String(req.query.search || "").trim().toLowerCase();
     const sort = String(req.query.sort || "updated").trim();
+    const escopo = await filtroEscopoPacientes(db, req); // [upstream-seg] carteira do profissional
 
     const rows = await db.all(`
         SELECT
@@ -2245,9 +2258,9 @@ export function createAdminRouter(db) {
           (SELECT w.id FROM wa_contacts w WHERE w.patient_id = p.id AND w.clinic_id = p.clinic_id ORDER BY w.last_message_at DESC NULLS LAST LIMIT 1) AS wa_contact_id,
           (SELECT MAX(w.last_message_at) FROM wa_contacts w WHERE w.patient_id = p.id AND w.clinic_id = p.clinic_id) AS wa_last_message_at
         FROM patients p
-        WHERE p.clinic_id = ? AND p.archived_at IS NULL
+        WHERE p.clinic_id = ? AND p.archived_at IS NULL${escopo ? ` AND ${escopo.sql}` : ""}
         ORDER BY p.updated_at DESC
-      `, [`${getSaoPauloTodayDateStr()}T00:00:00`, clinic.id]);
+      `, [`${getSaoPauloTodayDateStr()}T00:00:00`, clinic.id, ...(escopo?.params || [])]);
 
     // Atendente nao ve dado clinico (alergia, remedio, queixa, observacoes).
     const hideClinical = !hasClinicalAccess(req);
@@ -2486,6 +2499,8 @@ export function createAdminRouter(db) {
     if (!pat) {
       return res.status(404).json({ error: "Paciente nao encontrado.", code: "NOT_FOUND" });
     }
+    const foraDoEscopo = await negacaoDoEscopo(db, req, pat.id); // [upstream-seg]
+    if (foraDoEscopo) return res.status(foraDoEscopo.status).json(foraDoEscopo.body);
 
     const appointments = (await db.all(`
         SELECT
@@ -2994,6 +3009,8 @@ export function createAdminRouter(db) {
     if (!patient) {
       return res.status(404).json({ error: "Paciente nao encontrado.", code: "NOT_FOUND" });
     }
+    const foraDoEscopo = await negacaoDoEscopo(db, req, patient.id); // [upstream-seg]
+    if (foraDoEscopo) return res.status(foraDoEscopo.status).json(foraDoEscopo.body);
 
     // [upstream-pront] Autoria (CFM): o profissional do registro e o da sessao, nunca um do corpo.
     const actorProfessionalId = req.professionalId || null;
@@ -3132,6 +3149,10 @@ export function createAdminRouter(db) {
   router.patch("/patients/:id/notes/:noteId", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
+    // [upstream-seg] carteira do profissional (so quando a evolucao existe nesta clinica: senao, 404 abaixo).
+    const existe = await db.one("SELECT patient_id FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1", [req.params.noteId, req.params.id, clinic.id]);
+    const foraDoEscopo = existe ? await negacaoDoEscopo(db, req, existe.patient_id) : null;
+    if (foraDoEscopo) return res.status(foraDoEscopo.status).json(foraDoEscopo.body);
     const out = await db.tx(async (tx) => {
       // Releitura travada (D20): duas edicoes (ou edicao e finalizacao) nao se atropelam.
       const current = await tx.one(`SELECT * FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.noteId, req.params.id, clinic.id]);

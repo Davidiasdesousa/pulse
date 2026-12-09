@@ -4,6 +4,7 @@ import { api, ApiError, type DadosProfissionalInput, type MemberAccess, type Pro
 import { SPACES, type Access } from "../lib/spaces";
 import { startVerComo } from "../lib/ver-como";
 import { DadosProfissional, dadosDe, dadosParaEnviar, faltasBpa } from "./DadosProfissional"; // [upstream-sus]
+import { SegurancaClinicaPanel } from "./SegurancaClinicaPanel"; // [upstream-seg]
 
 const ORDER: Access[] = ["recepcao", "enfermagem", "profissional", "gestao"];
 const VER_COMO: Array<"recepcao" | "enfermagem" | "profissional"> = ["recepcao", "enfermagem", "profissional"];
@@ -243,6 +244,9 @@ export const AcessosPanel: React.FC<{
                   <span>
                     {m.email}
                     {m.role === "owner" ? " · dono" : m.id === meId ? " · você" : ""}
+                    {/* [upstream-seg] */}
+                    {" · "}
+                    <span className={m.totpEnabled ? "ac-2fa is-on" : "ac-2fa"}>{m.totpEnabled ? "2 etapas ligada" : "sem 2 etapas"}</span>
                   </span>
                   {prof && <ProfLinha prof={prof} />}
                 </span>
@@ -328,6 +332,28 @@ export const AcessosPanel: React.FC<{
                       >
                         <KeyRound size={14} /> Senha
                       </button>
+                      {m.totpEnabled && (
+                        // [upstream-seg] perdeu o celular e os códigos: a gestão desliga e a pessoa liga de novo
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={saving === m.id}
+                          onClick={() => {
+                            if (!window.confirm(`Desligar a verificação em duas etapas de ${primeiro(m.name)}? Ela sai de todos os aparelhos e liga de novo no perfil.`)) return;
+                            setSaving(m.id);
+                            api.seguranca
+                              .desligar2faDe(m.id)
+                              .then(() => {
+                                onNotice("ok", `Verificação em duas etapas de ${primeiro(m.name)} desligada.`);
+                                return load();
+                              })
+                              .catch((err) => onNotice("err", err instanceof ApiError ? err.message : "Não deu certo."))
+                              .finally(() => setSaving(null));
+                          }}
+                        >
+                          Desligar 2 etapas
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm ac-danger"
@@ -497,6 +523,8 @@ export const AcessosPanel: React.FC<{
           )}
         </div>
       </div>
+
+      <SegurancaClinicaPanel onNotice={onNotice} />
     </div>
   );
 };

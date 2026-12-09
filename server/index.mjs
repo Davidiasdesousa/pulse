@@ -1,5 +1,6 @@
 import { createMidiaRouter, createMidiaStatic } from "./midia.mjs";
 import { createGestaoRouter } from "./routes-gestao.mjs";
+import { createSegurancaAdminRouter } from "./routes-seguranca.mjs"; // [upstream-seg]
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -319,6 +320,7 @@ export async function createApp({
   app.use("/api/admin", createGrowthAdminRouter(db, { wa, jobs, log })); // [M11-REV] dados I-2: limpeza ao remover clinica
   app.use("/api/admin", createGestaoRouter(db));
   app.use("/api/admin", createProntuarioRouter(db)); // [upstream-pront] adendo, documentos/A1, alergias, remedios, consentimentos, quebra de vidro, DCB
+  app.use("/api/admin", createSegurancaAdminRouter(db)); // [upstream-seg] politica, escopo e trilha
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
   app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs, storage, log })); // [trilha A] sus.sync pela fila; [upstream-sus] storage das remessas BPA
   app.use("/api/v1", createPublicApiV1Router(db));

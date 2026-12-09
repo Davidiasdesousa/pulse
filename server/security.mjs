@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { makeId } from "./db.mjs";
+import { AUDIT_GENESIS_HASH, computeAuditEntryHash, gravarNaCadeia, verifyAuditChain } from "./auditoria-cadeia.mjs";
 import { configDeHosts, normalizarHost } from "./hosts.mjs";
 import { turnstileSecret, turnstileSiteKey } from "./turnstile-env.mjs";
 
@@ -45,6 +46,8 @@ export function soCookieHost(req, env = process.env) {
   if (!String(env.PULSO_ROOT_DOMAIN || "").trim()) return false;
   return /^https:\/\//i.test(String(env.PULSO_PUBLIC_URL || "").trim());
 }
+
+export { AUDIT_GENESIS_HASH, computeAuditEntryHash, verifyAuditChain };
 
 export function getTrustProxySetting() {
   const raw = String(process.env.PULSO_TRUST_PROXY || "").trim();
@@ -117,29 +120,64 @@ function comSuporte(req, meta) {
 }
 
 export async function audit(db, req, action, { userId, clinicId, status, meta } = {}) {
+  const entry = {
+    id: makeId("aud"),
+    user_id: userId ?? req?.user?.id ?? null,
+    clinic_id: clinicId ?? req?.clinic?.id ?? null,
+    action: String(action).slice(0, 80),
+    method: String(req?.method || "").slice(0, 10),
+    path: String(req?.originalUrl || "").split("?")[0].slice(0, 300),
+    status: status ?? null,
+    ip: req ? getClientIp(req) : "",
+    user_agent: String(req?.headers?.["user-agent"] || "").slice(0, 200),
+    meta_json: JSON.stringify(comSuporte(req, meta)).slice(0, 2000),
+    created_at: new Date().toISOString(),
+  };
   try {
-    await db.run(`
-      INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [
-      makeId("aud"),
-      userId ?? req?.user?.id ?? null,
-      clinicId ?? req?.clinic?.id ?? null,
-      String(action).slice(0, 80),
-      String(req?.method || "").slice(0, 10),
-      String(req?.originalUrl || "").split("?")[0].slice(0, 300),
-      status ?? null,
-      req ? getClientIp(req) : "",
-      String(req?.headers?.["user-agent"] || "").slice(0, 200),
-      JSON.stringify(comSuporte(req, meta)).slice(0, 2000),
-      new Date().toISOString(),
-    ]);
-  } catch {
-    // auditoria nunca derruba a requisicao
+    // [upstream-seg] trilha encadeada por clinica (server/auditoria-cadeia.mjs).
+    await gravarNaCadeia(db, entry);
+  } catch (err) {
+    // A linha nunca se perde: sem a cadeia (erro inesperado), entra fora dela (seq NULL), e a
+    // verificacao conta essas linhas a parte. Auditoria nunca derruba a requisicao.
+    console.error?.("[audit] cadeia falhou:", /** @type {any} */ (err)?.message || err);
+    try {
+      await db.run(`
+        INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [entry.id, entry.user_id, entry.clinic_id, entry.action, entry.method, entry.path, entry.status, entry.ip, entry.user_agent, entry.meta_json, entry.created_at]);
+    } catch {
+      // ignora
+    }
   }
 }
 
 const SENSITIVE_READ = /\/(patients|records|notes|prontuario)(\/|$)/i;
+
+const AUDIT_SECRET_KEY = /(password|passphrase|senha|secret|token|key|hash|authorization|cookie|credential|private|totp)/i;
+
+/**
+ * [upstream-seg] Nomes dos campos enviados numa escrita, nunca os valores; percorre objetos
+ * aninhados e pula campo com cara de segredo (senha, token, codigo).
+ * @param {any} value
+ */
+export function auditFieldPaths(value, { limit = 30, maxDepth = 4 } = {}) {
+  /** @type {string[]} */
+  const fields = [];
+  const visit = (record, prefix = "", depth = 0) => {
+    if (!record || typeof record !== "object" || depth > maxDepth || fields.length >= limit) return;
+    const entries = Array.isArray(record) ? record.slice(0, limit).map((item, index) => [String(index), item]) : Object.entries(record);
+    for (const [rawKey, child] of entries) {
+      if (fields.length >= limit) break;
+      const key = String(rawKey).slice(0, 40);
+      if (!/^[\w-]+$/.test(key) || AUDIT_SECRET_KEY.test(key)) continue;
+      const fieldPath = prefix ? `${prefix}.${key}` : key;
+      fields.push(fieldPath);
+      if (child && typeof child === "object") visit(child, fieldPath, depth + 1);
+    }
+  };
+  visit(value);
+  return fields;
+}
 
 /**
  * Registra toda alteracao no painel e toda leitura de dado de paciente. Na sessao de suporte
@@ -154,7 +192,9 @@ export function createAuditMiddleware(db) {
       // req.impersonation so existe depois do requireAuth: decide aqui, no fim da resposta.
       const acao = mutating ? "admin.write" : sensitiveRead ? "admin.read_patient" : req.impersonation ? "support.read" : null;
       if (!acao) return;
-      audit(db, req, acao, { status: res.statusCode }).catch((err) => console.error?.("[audit] falha:", err?.message || err));
+      // [upstream-seg] nas escritas, os NOMES dos campos enviados (nunca os valores).
+      const changedFields = mutating && req.body && typeof req.body === "object" && !Array.isArray(req.body) ? auditFieldPaths(req.body) : [];
+      audit(db, req, acao, { status: res.statusCode, meta: changedFields.length ? { changedFields } : undefined }).catch((err) => console.error?.("[audit] falha:", err?.message || err));
     });
     next();
   };

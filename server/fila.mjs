@@ -1284,7 +1284,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
   router.get("/acessos", async (req, res) => {
     if (!hasAccess(req)) return deny(res, "Só a gestão vê os acessos da equipe.");
     const rows = await db.all(`
-        SELECT u.id, u.name, u.email, m.role, m.accesses, m.professional_id
+        SELECT u.id, u.name, u.email, u.totp_enabled, m.role, m.accesses, m.professional_id
         FROM clinic_members m JOIN users u ON u.id = m.user_id
         WHERE m.clinic_id = ? ORDER BY u.name
       `, [req.clinic.id]);
@@ -1303,6 +1303,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         role: r.role,
         accesses: [...parseAccesses(r.accesses, r.role, r.professional_id)],
         professionalId: r.professional_id || null,
+        totpEnabled: Boolean(Number(r.totp_enabled)), // [upstream-seg]
       })),
       professionals,
     });
@@ -1471,6 +1472,30 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     });
     if (out.status !== 200) return res.status(out.status).json(out.body);
     await audit(db, req, "staff.password_reset", { meta: { userId: req.params.userId } });
+    return res.json({ ok: true });
+  });
+
+  // [upstream-seg] Funcionario perdeu o celular e os codigos de recuperacao: a gestao desliga o
+  // 2FA dele, com as mesmas regras da troca de senha (so quem e so desta clinica e desta conta).
+  // Ele sai de todos os aparelhos e liga de novo no proprio perfil.
+  router.post("/acessos/:userId/desligar-2fa", async (req, res) => {
+    const out = await db.tx(async (tx) => {
+      const pm = await podeMexer(req, req.params.userId, tx);
+      if (pm.erro) return pm.erro;
+      const outras = (await tx.one("SELECT COUNT(*) AS n FROM clinic_members WHERE user_id = ? AND clinic_id != ?", [req.params.userId, req.clinic.id])).n;
+      if (outras > 0 || !(await usuarioSoDestaConta(tx, req.params.userId, req.clinic.account_id))) {
+        return { status: 403, body: { error: "Essa pessoa tem acesso fora desta clínica. Só ela (ou o suporte) desliga a verificação.", code: "ROLE_FORBIDDEN" } };
+      }
+      const r = await tx.run(
+        "UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_verified_at = NULL, totp_last_step = NULL, totp_recovery_hashes_json = '[]' WHERE id = ? AND totp_enabled = 1",
+        [req.params.userId],
+      );
+      if (r.changes !== 1) return { status: 409, body: { error: "A verificação em duas etapas dessa pessoa já está desligada.", code: "TOTP_NOT_ENABLED" } };
+      await tx.run("DELETE FROM sessions WHERE user_id = ?", [req.params.userId]);
+      return { status: 200 };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    await audit(db, req, "staff.totp_reset", { meta: { userId: req.params.userId } });
     return res.json({ ok: true });
   });
 

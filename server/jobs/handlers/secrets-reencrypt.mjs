@@ -9,7 +9,8 @@
 //   - wa_connections.config_enc: credenciais do WhatsApp (Meta, WAHA, Z-API, UAZAPI, marca do
 //     gerenciado) por clinica -> v2;
 //   - clinic_ai.config_enc: chave e endpoint do provedor de IA por clinica -> v2;
-//   - platform_admins.totp_secret_enc: TOTP do superadmin (nao e de clinica) -> fica no enc1.
+//   - platform_admins.totp_secret_enc: TOTP do superadmin (nao e de clinica) -> fica no enc1;
+//   - users.totp_secret_enc: TOTP da equipe (frente SEG) -> ja nasce v2, preso ao id do usuario.
 //
 // Rotacao da chave mestra (M11a): com PULSO_SECRET_KEY_ANTERIOR no ambiente, o job tambem le os
 // v2 de clinica e os enc1 da plataforma (TOTP) e regrava com a chave atual o que so abre com a
@@ -35,6 +36,12 @@ export const SEGREDOS_POR_LINHA = Object.freeze([{ tabela: "user_certificates", 
 /** Segredos da plataforma (enc1 com a chave mestra), so revistos na rotacao da chave. */
 export const SEGREDOS_DA_PLATAFORMA = Object.freeze([{ tabela: "platform_admins", coluna: "totp_secret_enc", chave: "user_id" }]);
 
+/**
+ * [upstream-seg] Segredos v2 presos ao id da linha (nao a uma clinica): ja nascem no v2, entao so
+ * entram na rotacao da chave mestra.
+ */
+export const SEGREDOS_DE_USUARIO = Object.freeze([{ tabela: "users", coluna: "totp_secret_enc", chave: "id" }]);
+
 export const SECRETS_REENCRYPT_KEY = "secrets.reencrypt";
 
 /**
@@ -49,6 +56,8 @@ export async function recifrarSegredos(db, { lote = 100, log = console } = {}) {
     ...SEGREDOS_POR_CLINICA.map((t) => ({ ...t, chave: "clinic_id", colunaClinica: "clinic_id", clinica: true })),
     ...SEGREDOS_POR_LINHA.map((t) => ({ ...t, clinica: true })),
     ...(rotacao ? SEGREDOS_DA_PLATAFORMA.map((t) => ({ ...t, colunaClinica: "", clinica: false })) : []),
+    // [upstream-seg] v2 preso ao id da linha: recifra como "clinica" com a chave da linha (cid = id).
+    ...(rotacao ? SEGREDOS_DE_USUARIO.map((t) => ({ ...t, colunaClinica: "", clinica: true })) : []),
   ];
   for (const { tabela, coluna, chave, colunaClinica, clinica } of alvos) {
     out.porTabela[tabela] = 0;
