@@ -30,6 +30,9 @@ import {
   soCookieHost,
 } from "./security.mjs";
 
+import { montarRotasDeSeguranca } from "./auth-seguranca.mjs";
+import { conferirSegundoFator } from "./totp-equipe.mjs";
+
 export { getClientIp } from "./security.mjs";
 
 export const SESSION_COOKIE_NAME = "pulso_session";
@@ -268,6 +271,9 @@ export function sanitizeUser(user) {
     role: user.role,
     defaultClinicId: user.default_clinic_id || null,
     avatarUrl: user.avatar_url || "",
+    // [upstream-seg] segundo fator da pessoa (TOTP)
+    totpEnabled: Boolean(user.totp_enabled),
+    totpVerifiedAt: user.totp_verified_at || null,
     createdAt: user.created_at,
   };
 }
@@ -520,7 +526,30 @@ async function roleGuard(db, req, res, next) {
     await audit(db, req, "access.denied_role", { meta: { accesses: [...(req.clinicAccesses || [])] }, status: 403 });
     return res.status(403).json({ error: "Seu acesso nesta clínica não inclui esta área.", code: "ROLE_FORBIDDEN" });
   }
+  // [upstream-seg] politica da clinica: quem ve prontuario precisa do segundo fator ligado.
+  const politica = negacaoPolitica2fa(req);
+  if (politica) {
+    await audit(db, req, "access.denied_2fa_policy", { status: 403 });
+    return res.status(403).json(politica);
+  }
   return direitosGuard(db, req, res, next);
+}
+
+/**
+ * [upstream-seg] Com `clinics.require_2fa_clinical`, quem tem acesso a dado clinico (gestao,
+ * profissional, enfermagem) e ainda nao ligou o TOTP so alcanca o contexto, o proprio perfil e a
+ * politica (para a gestao poder desligar). O 2FA se liga em /api/auth/2fa, fora de /api/admin.
+ */
+const LIBERADO_SEM_2FA = [/^\/context$/, /^\/me\/perfil$/, /^\/midia\/minha-foto$/, /^\/billing\/status$/, /^\/clinic\/security-policy$/];
+export function negacaoPolitica2fa(req) {
+  if (!Number(req.clinic?.require_2fa_clinical)) return null;
+  if (req.user?.totpEnabled || !hasClinicalAccess(req)) return null;
+  const path = String(req.originalUrl || "").split("?")[0].replace(/^\/api\/admin/, "") || "/";
+  if (LIBERADO_SEM_2FA.some((re) => re.test(path))) return null;
+  return {
+    error: "Esta clínica exige a verificação em duas etapas para quem vê prontuário. Ative em Meu perfil.",
+    code: "TOTP_REQUIRED_BY_POLICY",
+  };
 }
 
 /**
@@ -669,7 +698,9 @@ export async function getSessionUser(db, req, { suporte = true } = {}) {
         s.last_seen_at,
         s.created_at AS session_created_at,
         s.platform_mfa_at,
-        u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at
+        s.locked_at,
+        u.id, u.name, u.email, u.role, u.default_clinic_id, u.active, u.created_at, u.email_verified_at,
+        u.totp_enabled, u.totp_verified_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.impersonation_id IS NULL
@@ -685,7 +716,8 @@ export async function getSessionUser(db, req, { suporte = true } = {}) {
     await db.run("DELETE FROM sessions WHERE id = ?", [row.session_id]);
     return null;
   }
-  if (now - lastSeen > LAST_SEEN_WRITE_INTERVAL_MS) {
+  // [upstream-seg] sessao bloqueada nao renova a ociosidade: ela vence no prazo normal.
+  if (!row.locked_at && now - lastSeen > LAST_SEEN_WRITE_INTERVAL_MS) {
     await db.run("UPDATE sessions SET last_seen_at = ? WHERE id = ?", [new Date(now).toISOString(), row.session_id]);
   }
 
@@ -693,6 +725,8 @@ export async function getSessionUser(db, req, { suporte = true } = {}) {
     sessionId: row.session_id,
     user: sanitizeUser(row),
     platformMfaAt: row.platform_mfa_at || null,
+    locked: Boolean(row.locked_at),
+    lockedAt: row.locked_at || null,
   };
 }
 
@@ -771,9 +805,18 @@ export async function authenticateApiKey(db, req) {
   };
 }
 
+/** [upstream-seg] Resposta de quem chega com a sessao bloqueada (tela de bloqueio). */
+export const SESSAO_BLOQUEADA = (session) => ({
+  error: "Sessão bloqueada. Informe sua senha para desbloquear.",
+  code: "SESSION_LOCKED",
+  locked: true,
+  lockedAt: session?.lockedAt || null,
+});
+
 export function createRequireAuth(db) {
   return async function requireAuth(req, res, next) {
     const session = await getSessionUser(db, req);
+    if (session?.locked) return res.status(423).json(SESSAO_BLOQUEADA(session));
     if (session) {
       req.user = session.user;
       req.sessionId = session.sessionId;
@@ -996,6 +1039,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     }
     return res.json({
       authenticated: true,
+      // [upstream-seg] a tela de bloqueio aparece por cima do painel
+      locked: Boolean(session.locked),
+      lockedAt: session.lockedAt || null,
       user: session.user,
       clinics,
       activeClinicId: pickDefaultClinicId(db, session.user, clinics),
@@ -1142,6 +1188,33 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
       });
     }
 
+    // [upstream-seg] Com o 2FA ligado, a senha certa sozinha nao entra: falta o codigo (TOTP ou de
+    // recuperacao). Sem codigo, a tentativa e devolvida (nao e falha); codigo errado conta como
+    // falha nos dois limitadores, como senha errada.
+    let mfa = null;
+    if (Number(userRow.totp_enabled)) {
+      const codigo = String(req.body?.totpCode || "").trim();
+      if (!codigo) {
+        await ipLimiter.release(ipKey, ipGate.token);
+        await accountLimiter.release(accountKey, accountGate.token);
+        return res.status(401).json({
+          error: "Informe o código de 6 dígitos do aplicativo autenticador (ou um código de recuperação).",
+          code: "TOTP_REQUIRED",
+          totpRequired: true,
+        });
+      }
+      const conf = await conferirSegundoFator(db, userRow, codigo);
+      if (!conf.ok) {
+        await audit(db, req, "auth.totp_failed", { userId: userRow.id, status: 401, meta: { reusado: conf.reusado } });
+        return res.status(401).json({
+          error: conf.reusado ? "Este código já foi usado. Aguarde o próximo código do aplicativo." : "Código de verificação inválido.",
+          code: "INVALID_TOTP",
+          totpRequired: true,
+        });
+      }
+      mfa = conf.metodo;
+    }
+
     await ipLimiter.release(ipKey, ipGate.token);
     await accountLimiter.reset(accountKey);
     if (passwordNeedsRehash(userRow.password_hash)) {
@@ -1150,7 +1223,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
 
     const { rawToken } = await createSession(db, userRow.id, req);
     setSessionCookie(req, res, rawToken);
-    await audit(db, req, "auth.login", { userId: userRow.id, status: 200 });
+    await audit(db, req, "auth.login", { userId: userRow.id, status: 200, meta: mfa ? { mfa } : undefined });
     return res.json(await authPayload(userRow));
   });
 
@@ -1216,6 +1289,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
       return res.status(401).json({ error: "Faca login para continuar.", code: "UNAUTHORIZED" });
     }
     if (session.impersonation) return res.status(403).json(SUPORTE_NEGADO);
+    if (session.locked) return res.status(423).json(SESSAO_BLOQUEADA(session));
     const current = String(req.body?.currentPassword || "").slice(0, 256);
     const next = String(req.body?.newPassword || "");
     const accountKey = `login-acct:${String(session.user.email).toLowerCase()}`;
@@ -1273,6 +1347,9 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter({ db, sco
     }
     return res.json({ ok: true, authenticated: false });
   });
+
+  // [upstream-seg] 2FA da equipe e bloqueio da sessao (server/auth-seguranca.mjs).
+  montarRotasDeSeguranca(router, db, { accountLimiter, tooMany });
 
   router.post("/logout-all", async (req, res) => {
     const session = await getSessionUser(db, req);

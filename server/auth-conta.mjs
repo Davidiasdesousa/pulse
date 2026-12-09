@@ -349,9 +349,12 @@ export function createContaAuthRouter(db, { mailer, log = console }) {
     });
     if ("code" in out) return res.status(400).json({ error: ERRO_TOKEN[out.code], code: out.code });
     await tokenIpLimiter.release(`reset:${ip}`, gate.token);
-    const user = await db.one("SELECT id, active FROM users WHERE id = ?", [out.userId]);
+    const user = await db.one("SELECT id, active, totp_enabled FROM users WHERE id = ?", [out.userId]);
     await audit(db, req, "auth.password_reset", { userId: out.userId, status: 200, meta: { chavesRevogadas: out.chavesRevogadas || 0 } });
     if (!user?.active) return res.json({ ok: true, authenticated: false });
+    // [upstream-seg] Com o 2FA ligado, o link do e-mail troca a senha mas nao entra: o login pede
+    // o codigo do aplicativo (o e-mail sozinho nao vale como segundo fator).
+    if (Number(user.totp_enabled)) return res.json({ ok: true, authenticated: false, totpRequired: true });
     const { rawToken } = await createSession(db, out.userId, req, { lembrar: false });
     setSessionCookie(req, res, rawToken);
     return res.json({ ok: true, ...(await payloadDoUsuario(out.userId)) });
