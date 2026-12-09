@@ -312,7 +312,7 @@
 /* [integracao] Profissão fora da lista liberada: a tela explica o porquê em vez de só falhar. */
 .pa-porque { justify-self: center; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 4px 10px; border: 0; border-radius: var(--raio-pilula, 999px); background: transparent; color: var(--acao); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .pa-porque:hover { background: var(--acao-suave); }
-.pa-nota.is-aviso { display: grid; justify-items: center; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--alerta-suave, #fff6e0); color: var(--tinta-1); font-size: 13px; line-height: 1.45; max-width: 60ch; text-align: center; }
+.pa-nota.is-aviso { justify-self: center; display: grid; justify-items: center; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--alerta-suave, #fff6e0); color: var(--tinta-1); font-size: 13px; line-height: 1.45; max-width: 60ch; text-align: center; }
 .pa-nota.is-aviso p { margin: 0; }
 .pa-nota.is-aviso svg { color: var(--alerta, #b7791f); }
 /* A logo da Bio Leitura no lugar do mascote do original. */
