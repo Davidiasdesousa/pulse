@@ -4,10 +4,10 @@
 // meio quebra a cadeia, e a verificacao aponta onde.
 //
 // Diferenca do original (SQLite, uma cadeia so, SAVEPOINT): no fork a cadeia e POR CLINICA
-// (`COALESCE(clinic_id, '')`), gravada numa tx com a trava consultiva `audit-seq:<clinica>`
-// (D20): varias instancias da API nao repetem o numero, e o pedido de uma clinica nao espera a
-// trilha de outra (a auditoria roda em todo pedido de /api/admin). A verificacao de uma clinica
-// le so as linhas dela, entao nao revela nada de outra.
+// (`COALESCE(clinic_id, '')`), com indice unico (cadeia, seq): varias instancias da API nao
+// repetem o numero (insercao otimista e, sob muita disputa, a trava consultiva
+// `audit-seq:<clinica>`, D20), e o pedido de uma clinica nao espera a trilha de outra. A
+// verificacao de uma clinica le so as linhas dela, entao nao revela nada de outra.
 import crypto from "node:crypto";
 import { lockResource } from "./data/locks.mjs";
 
@@ -42,41 +42,66 @@ const chaveDaCadeia = (clinicId) => (clinicId == null ? "" : String(clinicId));
 
 const INSERIR = `
   INSERT INTO audit_log (id, user_id, clinic_id, action, method, path, status, ip, user_agent, meta_json, created_at, seq, prev_hash, entry_hash)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT DO NOTHING`;
+const CABECA = "SELECT seq, entry_hash FROM audit_log WHERE COALESCE(clinic_id, '') = ? AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1";
+
+/** Tentativas otimistas antes de cair na trava. */
+const TENTATIVAS_SEM_TRAVA = 6;
+
+/** Monta a linha seguinte a `cabeca` e tenta gravar; true se entrou (o numero estava livre). */
+async function tentarGravar(h, entry, cabeca) {
+  const seq = Number(cabeca?.seq || 0) + 1;
+  const prevHash = cabeca?.entry_hash || AUDIT_GENESIS_HASH;
+  const entryHash = computeAuditEntryHash({ ...entry, seq, prev_hash: prevHash });
+  const r = await h.run(INSERIR, [
+    entry.id,
+    entry.user_id,
+    entry.clinic_id,
+    entry.action,
+    entry.method,
+    entry.path,
+    entry.status,
+    entry.ip,
+    entry.user_agent,
+    entry.meta_json,
+    entry.created_at,
+    seq,
+    prevHash,
+    entryHash,
+  ]);
+  return r.changes === 1;
+}
 
 /**
  * Grava a linha no fim da cadeia da clinica dela. Lanca se nao conseguir (quem chama decide).
+ *
+ * Otimista primeiro: le a cabeca e insere o numero seguinte; o indice unico (cadeia, seq) recusa
+ * (ON CONFLICT DO NOTHING, sem erro: nao aborta uma tx de fora) se outra instancia chegou antes, e
+ * tenta de novo com a cabeca nova. Cada tentativa sao dois comandos soltos, sem conexao parada
+ * esperando trava (a auditoria roda em todo pedido de /api/admin e no login). Com muita disputa,
+ * cai na tx com a trava consultiva `audit-seq:<clinica>` (D20). Como a linha anterior e unica por
+ * numero e nao muda (gatilho de UPDATE), o `prev_hash` gravado e sempre o da linha anterior.
  * @param {import("./data/types.mjs").Db} db
  * @param {{id: string, user_id: string|null, clinic_id: string|null, action: string, method: string, path: string,
  *   status: number|null, ip: string, user_agent: string, meta_json: string, created_at: string}} entry
  */
 export async function gravarNaCadeia(db, entry) {
   const cadeia = chaveDaCadeia(entry.clinic_id);
+  for (let i = 0; i < TENTATIVAS_SEM_TRAVA; i++) {
+    if (await tentarGravar(db, entry, await db.one(CABECA, [cadeia]))) return;
+    // O id pode ter entrado (corrida com uma retentativa nossa): nada a fazer.
+    if (await db.one("SELECT 1 AS ok FROM audit_log WHERE id = ?", [entry.id])) return;
+  }
+  // Sob a trava so os retardatarios disputam entre si; os otimistas ainda podem passar na frente,
+  // entao continua tentando (cada volta e um numero que alguem de fato gravou).
   await db.tx(async (tx) => {
     await lockResource(tx, "audit-seq", cadeia);
-    const ultima = await tx.one(
-      "SELECT seq, entry_hash FROM audit_log WHERE COALESCE(clinic_id, '') = ? AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1",
-      [cadeia],
-    );
-    const seq = Number(ultima?.seq || 0) + 1;
-    const prevHash = ultima?.entry_hash || AUDIT_GENESIS_HASH;
-    const entryHash = computeAuditEntryHash({ ...entry, seq, prev_hash: prevHash });
-    await tx.run(INSERIR, [
-      entry.id,
-      entry.user_id,
-      entry.clinic_id,
-      entry.action,
-      entry.method,
-      entry.path,
-      entry.status,
-      entry.ip,
-      entry.user_agent,
-      entry.meta_json,
-      entry.created_at,
-      seq,
-      prevHash,
-      entryHash,
-    ]);
+    for (let i = 0; i < 100; i++) {
+      if (await tentarGravar(tx, entry, await tx.one(CABECA, [cadeia]))) return;
+      if (await tx.one("SELECT 1 AS ok FROM audit_log WHERE id = ?", [entry.id])) return;
+    }
+    throw new Error("audit_log: a cadeia nao parou de andar");
   });
 }
 
