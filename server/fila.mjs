@@ -9,6 +9,8 @@
 import { publicOriginFor } from "./origens.mjs";
 import crypto from "node:crypto";
 import express from "express";
+import { CBO_FORA_DA_LISTA, cboInfo, formatCbo, listarCbosLiberados, specialtyFromCbo } from "./cbo.mjs"; // [upstream-sus]
+import { validCns, validCpf } from "./bpa.mjs"; // [upstream-sus]
 import fs from "node:fs";
 import path from "node:path";
 import { hasAccess, hasClinicalAccess, invalidarLinksDeRedefinicao, parseAccesses, ACCESSES } from "./auth.mjs";
@@ -1087,39 +1089,194 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     return res.json({ exam: formatExam(await getExam(req), req) });
   });
 
+  // [upstream-sus] Dados do profissional (CBO, conselho, CPF, CNS, INE) -------------------------
+
+  const UFS = ["AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA", "PB", "PE", "PI", "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE", "SP", "TO"];
+  const CONSELHOS = ["CRM", "CRO", "CREFITO"];
+
+  /**
+   * Dados do profissional para agenda, prontuário e BPA: CBO (só os liberados),
+   * conselho/UF/número, CPF, CNS e INE da equipe. Campo ausente = não mexe.
+   * Devolve { set: {coluna: valor} } ou { error, code }.
+   */
+  function lerDadosProfissional(body, { exigirCbo = false } = {}) {
+    const set = {};
+    const has = (k) => body && Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined && body[k] !== null;
+    if (has("cboCode") && String(body.cboCode).trim()) {
+      const info = cboInfo(body.cboCode);
+      if (!info) return { error: CBO_FORA_DA_LISTA, code: "CBO_NOT_ALLOWED" };
+      set.cbo_code = formatCbo(info.codigo);
+      set.specialty_key = specialtyFromCbo(info.codigo);
+      if (!has("council")) set.council = info.conselho;
+    } else if (exigirCbo) {
+      return { error: "Selecione o CBO do profissional.", code: "CBO_REQUIRED" };
+    }
+    if (has("council")) {
+      const c = String(body.council).trim().toUpperCase();
+      if (c && !CONSELHOS.includes(c)) return { error: "Conselho inválido (CRM, CRO ou CREFITO).", code: "INVALID_COUNCIL" };
+      set.council = c;
+    }
+    if (has("councilUf")) {
+      const uf = String(body.councilUf).trim().toUpperCase();
+      if (uf && !UFS.includes(uf)) return { error: "UF do conselho inválida.", code: "INVALID_UF" };
+      set.council_uf = uf;
+    }
+    if (has("councilNumber")) {
+      const n = String(body.councilNumber).trim().toUpperCase().replace(/\s+/g, "");
+      if (n && !/^[0-9A-Z./-]{1,15}$/.test(n)) return { error: "Número do conselho inválido.", code: "INVALID_COUNCIL_NUMBER" };
+      set.council_number = n;
+    }
+    if (has("cpf")) {
+      const cpf = String(body.cpf).replace(/\D/g, "");
+      if (cpf && !validCpf(cpf)) return { error: "CPF inválido: confira os números.", code: "INVALID_CPF" };
+      set.cpf = cpf;
+    }
+    if (has("cns")) {
+      const cns = String(body.cns).replace(/\D/g, "");
+      if (cns && !validCns(cns)) return { error: "CNS inválido: o cartão do SUS tem 15 números e o último confere os outros.", code: "INVALID_CNS" };
+      set.cns = cns;
+    }
+    if (has("ine")) {
+      const ine = String(body.ine).replace(/\D/g, "");
+      if (ine && ine.length !== 10) return { error: "O INE da equipe tem 10 números.", code: "INVALID_INE" };
+      set.ine = ine;
+    }
+    if (has("professionalRole") && String(body.professionalRole).trim()) set.role = String(body.professionalRole).trim().slice(0, 120);
+    return { set };
+  }
+
+  /**
+   * CPF ou CNS que já é de outro cadastro da clínica? Trava o documento antes (D20): dois
+   * cadastros com o mesmo CPF ao mesmo tempo não passam. `profId` null = cadastro novo.
+   */
+  async function docDuplicado(req, profId, set, h) {
+    for (const [col, label] of [["cpf", "CPF"], ["cns", "CNS"]]) {
+      const val = set[col];
+      if (!val) continue;
+      await lockResource(h, "profissional-doc", `${req.clinic.id}:${col}:${val}`);
+      const other = await h.one(`SELECT name FROM professionals WHERE clinic_id = ? AND ${col} = ? AND id != ? LIMIT 1`, [req.clinic.id, val, profId || ""]);
+      if (other) return { error: `Esse ${label} já está no cadastro de ${other.name}.`, code: "DUPLICATE_PROFESSIONAL_DOC" };
+    }
+    return null;
+  }
+
+  /** Grava os dados no cadastro do profissional e refaz o texto do registro ("CRM-SP 123456"). */
+  async function gravarDadosProfissional(req, profId, set, h) {
+    const conflito = await docDuplicado(req, profId, set, h);
+    if (conflito) return conflito;
+    const cols = Object.keys(set);
+    if (cols.length) {
+      await h.run(`UPDATE professionals SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ? AND clinic_id = ?`, [...cols.map((c) => set[c]), profId, req.clinic.id]);
+    }
+    const p = await h.one("SELECT council, council_uf, council_number, registry FROM professionals WHERE id = ? AND clinic_id = ?", [profId, req.clinic.id]);
+    if (p && p.council_number) {
+      const registry = `${p.council || "Registro"}${p.council_uf ? `-${p.council_uf}` : ""} ${p.council_number}`;
+      if (registry !== p.registry) await h.run("UPDATE professionals SET registry = ? WHERE id = ? AND clinic_id = ?", [registry, profId, req.clinic.id]);
+    }
+    return null;
+  }
+
+  function formatProfDados(p) {
+    const info = cboInfo(p.cbo_code);
+    return {
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      cboCode: p.cbo_code || "",
+      cboDescricao: info?.descricao || "",
+      cboGrupo: info?.grupo || "",
+      cboLiberado: Boolean(info),
+      specialtyKey: p.specialty_key || "",
+      registry: p.registry || "",
+      council: p.council || "",
+      councilUf: p.council_uf || "",
+      councilNumber: p.council_number || "",
+      cpf: p.cpf || "",
+      cns: p.cns || "",
+      ine: p.ine || "",
+    };
+  }
+
+  /** Lista de CBOs liberados, por grupo (cadastro de profissional). */
+  router.get("/cbos", (_req, res) => {
+    res.set("Cache-Control", "private, max-age=3600");
+    return res.json({ grupos: listarCbosLiberados() });
+  });
+
+  /** Dados profissionais (CBO, conselho, CPF, CNS, INE) de um cadastro da agenda. Só a gestão. */
+  router.put("/profissionais/:id/dados", async (req, res) => {
+    if (!hasAccess(req)) return deny(res, "Só a gestão muda os dados dos profissionais.");
+    const dados = lerDadosProfissional(req.body || {});
+    // Releitura e gravação na mesma transação (D20): a trava do documento vem antes da linha.
+    const out = await db.tx(async (tx) => {
+      const existe = await tx.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?", [req.params.id, req.clinic.id]);
+      if (!existe) return { status: 404, body: { error: "Profissional não encontrado.", code: "NOT_FOUND" } };
+      if (dados.error) return { status: 400, body: { error: dados.error, code: dados.code } };
+      const conflito = await docDuplicado(req, existe.id, dados.set, tx);
+      if (conflito) return { status: 409, body: conflito };
+      await tx.one(`SELECT id FROM professionals WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [existe.id, req.clinic.id]);
+      const err = await gravarDadosProfissional(req, existe.id, dados.set, tx);
+      if (err) return { status: 409, body: err };
+      return { status: 200, prof: await tx.one("SELECT * FROM professionals WHERE id = ? AND clinic_id = ?", [existe.id, req.clinic.id]) };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    await audit(db, req, "professional.data_updated", { meta: { professionalId: out.prof.id, changedFields: Object.keys(dados.set) } });
+    return res.json({ professional: formatProfDados(out.prof) });
+  });
+
   // ------------------------------------------------------------------ Acessos da equipe
 
   /**
    * Cadastro na agenda de quem atende (equipe Consultório).
    * - professionalId de um cadastro que já existe: liga (se não estiver ligado a outra pessoa);
    * - vazio ou "new": cria o profissional na hora, com o nome da pessoa, e ele já aparece na agenda e no site.
-   * Devolve { id, created } ou { error }.
+   * Os dados profissionais (CBO, conselho, CPF, CNS, INE) vão junto; o CBO é obrigatório no
+   * cadastro novo [upstream-sus]. Devolve { id, created } ou { error }.
    */
-  async function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null }, h = db) {
+  async function ligarProfissional(req, { userId = null, name, professionalId, professionalRole, registry, keepId = null, ...resto }, h = db) {
     const wanted = String(professionalId || "").trim();
-    if (wanted && wanted !== "new") {
-      const prof = await h.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?", [wanted, req.clinic.id]);
-      if (!prof) return { error: "Profissional inválido.", code: "INVALID_PROFESSIONAL" };
-      // Um cadastro da agenda, uma pessoa: trava o vinculo antes de conferir quem ja o tem (D20).
-      await lockResource(h, "profissional-vinculo", `${req.clinic.id}:${prof.id}`);
-      const taken = await h.one("SELECT u.name FROM clinic_members m JOIN users u ON u.id = m.user_id WHERE m.clinic_id = ? AND m.professional_id = ? AND m.user_id != ?", [req.clinic.id, prof.id, userId || ""]);
-      if (taken) return { error: `Esse cadastro da agenda já é de ${taken.name}.`, code: "PROFESSIONAL_TAKEN" };
+    const body = { ...resto, professionalRole };
+    const existente = wanted && wanted !== "new" ? wanted : !wanted && keepId ? keepId : null;
+    if (existente) {
+      const prof = await h.one("SELECT id FROM professionals WHERE id = ? AND clinic_id = ?", [existente, req.clinic.id]);
+      // Cadastro que ja era da pessoa e sumiu: fica como antes (so o escolhido agora e conferido).
+      if (!prof) return existente === wanted ? { error: "Profissional inválido.", code: "INVALID_PROFESSIONAL" } : { id: keepId, created: false };
+      const dados = lerDadosProfissional(body);
+      if (dados.error) return dados;
+      if (existente === wanted) {
+        // Um cadastro da agenda, uma pessoa: trava o vinculo antes de conferir quem ja o tem (D20).
+        await lockResource(h, "profissional-vinculo", `${req.clinic.id}:${prof.id}`);
+        const taken = await h.one("SELECT u.name FROM clinic_members m JOIN users u ON u.id = m.user_id WHERE m.clinic_id = ? AND m.professional_id = ? AND m.user_id != ?", [req.clinic.id, prof.id, userId || ""]);
+        if (taken) return { error: `Esse cadastro da agenda já é de ${taken.name}.`, code: "PROFESSIONAL_TAKEN" };
+      }
+      const err = await gravarDadosProfissional(req, prof.id, dados.set, h);
+      if (err) return err;
       return { id: prof.id, created: false };
     }
-    if (!wanted && keepId) return { id: keepId, created: false };
+    const dados = lerDadosProfissional(body, { exigirCbo: true });
+    if (dados.error) return dados;
+    // Documento repetido barra antes de criar (o retorno com erro não desfaz a tx de quem chama).
+    const conflito = await docDuplicado(req, null, dados.set, h);
+    if (conflito) return conflito;
     await assertLimit(h, req.clinic.account_id, "professionals"); // M7-T3
     const id = makeId("prof");
+    const info = cboInfo(dados.set.cbo_code);
     await h.run(`
-      INSERT INTO professionals (id, clinic_id, name, role, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
-      VALUES (?, ?, ?, ?, ?, '', '/clinica/medico-1.webp', 'Consultório 01', 45, 30, '{}', 1, ?)
+      INSERT INTO professionals (id, clinic_id, name, role, cbo_code, specialty_key, registry, bio, avatar_url, room_name, commission_pct, slot_interval_min, schedule_json, active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '', '/clinica/medico-1.webp', 'Consultório 01', 45, 30, '{}', 1, ?)
     `, [
       id,
       req.clinic.id,
       String(name || "").trim().slice(0, 120) || "Profissional",
-      String(professionalRole || "").trim().slice(0, 120) || "Profissional de saúde",
+      dados.set.role || info?.descricao || "Profissional de saúde",
+      dados.set.cbo_code,
+      dados.set.specialty_key,
       String(registry || "").trim().slice(0, 80),
       nowIso(),
     ]);
+    const { cbo_code: _c, specialty_key: _s, role: _r, ...rest } = dados.set;
+    const err = await gravarDadosProfissional(req, id, rest, h);
+    if (err) return err;
     // A auditoria fica a cargo de quem chama, depois da tx (um erro de SQL na auditoria derrubaria a tx no Postgres).
     return { id, created: true };
   }
@@ -1133,11 +1290,11 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
       `, [req.clinic.id]);
     // linkedUserId: de quem já é o cadastro da agenda (um cadastro, uma pessoa).
     const professionals = (await db.all(`
-        SELECT p.id, p.name, p.role,
+        SELECT p.*,
           (SELECT m.user_id FROM clinic_members m WHERE m.clinic_id = p.clinic_id AND m.professional_id = p.id LIMIT 1) AS linked_user_id
         FROM professionals p WHERE p.clinic_id = ? AND p.active = 1 ORDER BY p.name
       `, [req.clinic.id]))
-      .map((p) => ({ id: p.id, name: p.name, role: p.role, linkedUserId: p.linked_user_id || null }));
+      .map((p) => ({ ...formatProfDados(p), linkedUserId: p.linked_user_id || null })); // [upstream-sus] com os dados profissionais
     return res.json({
       members: rows.map((r) => ({
         id: r.id,
@@ -1177,7 +1334,8 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
         auditarCriado = lig.created;
       } else if (req.body?.professionalId) {
         // Sem Consultório o vínculo é opcional (ex.: dono que também aparece na agenda).
-        const lig = await ligarProfissional(req, { professionalId: req.body.professionalId, userId: req.params.userId }, tx);
+        // [upstream-sus] Os dados profissionais (CBO no cadastro novo) vão junto.
+        const lig = await ligarProfissional(req, { ...(req.body || {}), name: undefined, professionalId: req.body.professionalId, userId: req.params.userId }, tx);
         if (lig.error) return { status: 400, body: { error: lig.error, code: lig.code } };
         professionalId = lig.id;
         // So para a auditoria: a resposta continua com professionalCreated=false neste ramo.

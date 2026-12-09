@@ -40,7 +40,7 @@ before(async () => {
       assert.ok(r.status < 300, `${m} ${url}: ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`);
       return r.json;
     };
-    const prof = await ok("POST", "/api/admin/studio/professionals", { name: `Dra ${lado}`, role: "Clinica" });
+    const prof = await ok("POST", "/api/admin/studio/professionals", { name: `Dra ${lado}`, role: "Clinica", cboCode: "2251-25" });
     const svc = await ok("POST", "/api/admin/studio/services", { name: `Consulta ${lado}`, priceCents: 20000, durationMin: 30 });
     const pac = await ok("POST", "/api/admin/patients", { name: `Paciente ${lado}`, phone: `1199999000${lado === "a" ? 1 : 2}` });
     const apt = await ok("POST", "/api/admin/appointments", { patientId: pac.patient.id, professionalId: prof.professional.id, serviceId: svc.service.id, startsAt: "2030-03-05T10:00:00-03:00" });

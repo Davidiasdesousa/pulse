@@ -1,5 +1,5 @@
 import express from "express";
-import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
+import { createActiveClinicMiddleware, createRequireAuth, hasAccess } from "./auth.mjs";
 import { buildClinicSusRadar } from "./sus-clinica.mjs";
 import {
   GRUPOS_SIGTAP,
@@ -17,8 +17,27 @@ import {
   syncDatasusPackage,
   validateAntiGlosa,
 } from "./datasus.mjs";
-import { lockResource } from "./data/locks.mjs";
+import { forNoKeyUpdate, lockResource } from "./data/locks.mjs";
 import { searchCiap2 } from "./interoperabilidade.mjs"; // [upstream-pront]
+// [upstream-sus] BPA automático
+import { audit } from "./security.mjs";
+import { normalizeCns } from "./cns.mjs";
+import { CAMPOS_MAPEAVEIS, salvarConfigPrefeitura } from "./prefeituras.mjs";
+import { BpaSerializationError } from "./bpa-serializer.mjs";
+import {
+  arquivoDaRemessa,
+  buildBpaIExport,
+  buildProducao,
+  isCompetencia,
+  marcarEnviada,
+  marcarFora,
+  resumoProducao,
+  salvarRegra,
+  salvarRemessa,
+  validCns,
+  voltarAoLote,
+} from "./bpa.mjs";
+import { createStorage, isNotFound, pipeToResponse } from "./storage/index.mjs";
 import { QUEUES } from "./jobs/boss.mjs";
 import { SUS_SYNC_KEY } from "./jobs/handlers/sus-sync.mjs";
 import { assinar, assinaturaConfere } from "./secrets.mjs";
@@ -91,13 +110,13 @@ function idDoTicket(clinicId, ticket) {
 
 /**
  * @param {any} db
- * @param {{ susDbPath?: string, packagesDir?: string, jobs?: import("./jobs/boss.mjs").Jobs|null }} [opts]
+ * @param {{ susDbPath?: string, packagesDir?: string, jobs?: import("./jobs/boss.mjs").Jobs|null, storage?: any, log?: any }} [opts]
  *   `jobs`: com fila (o app), a sincronização vira job `sus.sync` no worker e a API só lê
  *   sus.sqlite; sem fila (scripts), sincroniza na própria requisição como antes.
  */
 export function createSusAdminRouter(
   db,
-  { susDbPath = resolveSusDbPath(), packagesDir = resolveDatasusDir(), jobs = null } = {},
+  { susDbPath = resolveSusDbPath(), packagesDir = resolveDatasusDir(), jobs = null, storage = null, log = console } = {},
 ) {
   const router = express.Router();
   const requireAuth = createRequireAuth(db);
@@ -408,6 +427,260 @@ export function createSusAdminRouter(
         code: "SUS_MUNICIPIOS_ERROR",
       });
     }
+  });
+
+  /* ---------- [upstream-sus] BPA automático (faturamento SUS para prefeitura) ---------- */
+  const getStorage = () => storage || (storage = createStorage());
+  const susOrNull = () => {
+    try {
+      return getSus();
+    } catch {
+      return null;
+    }
+  };
+  const onlyGestao = (req, res) => {
+    if (hasAccess(req, "gestao")) return true;
+    res.status(403).json({ error: "O faturamento SUS é só da gestão.", code: "FORBIDDEN" });
+    return false;
+  };
+
+  // GET /api/admin/sus/bpa-professionals — CNS e CBO de quem atende (para o BPA-I)
+  router.get("/bpa-professionals", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!onlyGestao(req, res)) return;
+    const professionals = await db.all(
+      "SELECT id, name, cns, cbo_code AS \"cboCode\" FROM professionals WHERE clinic_id = ? ORDER BY active DESC, name, id",
+      [req.clinic.id],
+    );
+    return res.json({ professionals });
+  });
+
+  // PATCH /api/admin/sus/bpa-professionals/:id { cns } — CNS do profissional (vazio tira)
+  router.patch("/bpa-professionals/:id", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const cns = normalizeCns(req.body?.cns);
+    const cnsInvalido = cns === null || (cns && !validCns(cns));
+    const out = await db.tx(async (tx) => {
+      // O profissional e conferido antes da validacao: id de outra clinica da 404, nunca 400.
+      if (!(await tx.one("SELECT id FROM professionals WHERE clinic_id = ? AND id = ?", [req.clinic.id, req.params.id]))) {
+        return { status: 404, body: { error: "Profissional não encontrado.", code: "NOT_FOUND" } };
+      }
+      if (cnsInvalido) return { status: 400, body: { error: "Informe um CNS com 15 dígitos ou deixe o campo vazio.", code: "INVALID_CNS" } };
+      // Trava consultiva do documento antes da linha (D20).
+      if (cns) await lockResource(tx, "profissional-doc", `${req.clinic.id}:cns:${cns}`);
+      const prof = await tx.one(`SELECT id FROM professionals WHERE clinic_id = ? AND id = ?${forNoKeyUpdate(tx)}`, [req.clinic.id, req.params.id]);
+      if (!prof) return { status: 404, body: { error: "Profissional não encontrado.", code: "NOT_FOUND" } };
+      if (cns) {
+        const outro = await tx.one("SELECT name FROM professionals WHERE clinic_id = ? AND cns = ? AND id != ? LIMIT 1", [req.clinic.id, cns, prof.id]);
+        if (outro) return { status: 409, body: { error: `Esse CNS já está no cadastro de ${outro.name}.`, code: "DUPLICATE_PROFESSIONAL_DOC" } };
+      }
+      await tx.run("UPDATE professionals SET cns = ? WHERE clinic_id = ? AND id = ?", [cns, req.clinic.id, prof.id]);
+      return { status: 200 };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
+    await audit(db, req, "sus.professional.cns_updated", {
+      userId: req.user?.id, clinicId: req.clinic.id, status: 200,
+      meta: { professionalId: req.params.id, changedFields: ["cns"] },
+    });
+    res.set("Cache-Control", "no-store");
+    return res.json({ cns });
+  });
+
+  // GET /api/admin/sus/bpa-settings — órgão responsável e destino da remessa
+  router.get("/bpa-settings", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const settings = await db.one(`
+      SELECT bpa_responsible_name AS "responsibleName",
+             bpa_responsible_acronym AS "responsibleAcronym",
+             bpa_responsible_document AS "responsibleDocument",
+             bpa_destination_name AS "destinationName",
+             bpa_destination_indicator AS "destinationIndicator",
+             bpa_system_version AS "systemVersion"
+        FROM clinics WHERE id = ?
+    `, [req.clinic.id]);
+    res.set("Cache-Control", "no-store");
+    return res.json({ settings });
+  });
+
+  router.put("/bpa-settings", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const textField = (value, max) => {
+      const text = String(value || "").trim();
+      return text.length > 0 && text.length <= max && Array.from(text).every((char) => {
+        const code = char.codePointAt(0) || 0;
+        return code >= 32 && code <= 255;
+      }) ? text : null;
+    };
+    const responsibleName = textField(req.body?.responsibleName, 30);
+    const responsibleAcronym = textField(req.body?.responsibleAcronym, 6);
+    const responsibleDocument = String(req.body?.responsibleDocument || "").replace(/\D/g, "");
+    const destinationName = textField(req.body?.destinationName, 40);
+    const destinationIndicator = String(req.body?.destinationIndicator || "").trim().toUpperCase();
+    const systemVersion = textField(req.body?.systemVersion, 10);
+    if (!responsibleName || !responsibleAcronym || ![11, 14].includes(responsibleDocument.length)
+      || !destinationName || !["M", "E"].includes(destinationIndicator)
+      || !systemVersion || !/^[A-Za-z0-9]+$/.test(systemVersion)) {
+      return res.status(400).json({
+        error: "Revise os dados do órgão responsável, documento, destino, tipo de gestão e versão do sistema.",
+        code: "INVALID_BPA_SETTINGS",
+      });
+    }
+    await db.run(`
+      UPDATE clinics SET bpa_responsible_name = ?, bpa_responsible_acronym = ?,
+        bpa_responsible_document = ?, bpa_destination_name = ?,
+        bpa_destination_indicator = ?, bpa_system_version = ?, updated_at = ?
+      WHERE id = ?
+    `, [responsibleName, responsibleAcronym, responsibleDocument, destinationName,
+      destinationIndicator, systemVersion, new Date().toISOString(), req.clinic.id]);
+    await audit(db, req, "sus.bpa.settings_updated", {
+      userId: req.user?.id, clinicId: req.clinic.id, status: 200,
+      meta: { changedFields: ["responsibleName", "responsibleAcronym", "responsibleDocument", "destinationName", "destinationIndicator", "systemVersion"] },
+    });
+    res.set("Cache-Control", "no-store");
+    return res.json({ ok: true });
+  });
+
+  // GET /api/admin/sus/export/bpa-i?competencia=AAAAMM&format=json|txt — exportação BPA-I (SIA/SUS), arquivo único
+  router.get("/export/bpa-i", async (req, res) => {
+    if (!hasAccess(req, "gestao", "profissional")) {
+      return res.status(403).json({ error: "Exportação BPA-I restrita à gestão ou profissional de saúde.", code: "FORBIDDEN" });
+    }
+    res.set("Cache-Control", "no-store");
+    try {
+      const result = await buildBpaIExport(db, req.clinic.id, {
+        competencia: isCompetencia(req.query.competencia) ? String(req.query.competencia) : undefined,
+      });
+      await audit(db, req, "sus.export.bpa_i", {
+        userId: req.user?.id,
+        clinicId: req.clinic.id,
+        status: 200,
+        meta: { competencia: result.competencia, readyCount: result.summary.readyCount, pendingCount: result.summary.pendingCount },
+      });
+      if (String(req.query.format || "").toLowerCase() === "txt") {
+        res.setHeader("Content-Type", "text/plain; charset=iso-8859-1");
+        res.setHeader("Content-Disposition", `attachment; filename="BPA-I-${result.competencia}.txt"`);
+        return res.send(Buffer.from(result.txt, "latin1"));
+      }
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err.message || "Falha ao gerar BPA-I.", code: "SUS_BPAI_ERROR" });
+    }
+  });
+
+  // GET /api/admin/sus/bpa?competencia=AAAAMM&contrato= — produção do mês montada das evoluções
+  router.get("/bpa", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    res.set("Cache-Control", "no-store");
+    try {
+      const comp = isCompetencia(req.query.competencia) ? String(req.query.competencia) : undefined;
+      const contractId = req.query.contrato ? String(req.query.contrato) : undefined;
+      const producao = await buildProducao(db, req.clinic.id, comp, { susDb: susOrNull(), contractId });
+      return res.json({ ...(await resumoProducao(db, producao)), campos: CAMPOS_MAPEAVEIS });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || "Falha ao montar a produção.", code: "BPA_ERROR" });
+    }
+  });
+
+  // PUT /api/admin/sus/bpa/cnes { cnes } — CNES da clínica (7 dígitos), direto do BPA
+  router.put("/bpa/cnes", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const cnes = String(req.body?.cnes || "").replace(/\D/g, "");
+    if (!/^\d{7}$/.test(cnes)) return res.status(400).json({ error: "O CNES tem 7 dígitos.", code: "INVALID_CNES" });
+    await db.run("UPDATE clinics SET cnes = ?, updated_at = ? WHERE id = ?", [cnes, new Date().toISOString(), req.clinic.id]);
+    await audit(db, req, "sus.bpa.cnes_updated", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { changedFields: ["cnes"] } });
+    return res.json({ cnes });
+  });
+
+  // PUT /api/admin/sus/bpa/regras/:sigtap — caráter, serviço/classificação e quantidade fixos do procedimento
+  router.put("/bpa/regras/:sigtap", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const out = await salvarRegra(db, req.clinic.id, req.params.sigtap, req.body || {});
+    if (out.error) return res.status(400).json({ error: out.error, code: "INVALID_BPA_RULE" });
+    await audit(db, req, "sus.bpa.rule_saved", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { sigtap: req.params.sigtap } });
+    return res.json(out);
+  });
+
+  // PUT /api/admin/sus/bpa/prefeituras/:id — destino do arquivo e mapeamento dos campos deste contrato
+  router.put("/bpa/prefeituras/:id", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const out = await salvarConfigPrefeitura(db, req.clinic.id, req.params.id, req.body || {});
+    if (out.error) return res.status(out.status || 400).json({ error: out.error, code: out.status === 404 ? "NOT_FOUND" : "INVALID_BPA_PREFEITURA" });
+    await audit(db, req, "sus.bpa.prefeitura_saved", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { contractId: req.params.id } });
+    return res.json(out);
+  });
+
+  // POST /api/admin/sus/bpa/fora/:noteId — tira o atendimento do lote (com motivo)
+  router.post("/bpa/fora/:noteId", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    if (!(await marcarFora(db, req.clinic.id, req.params.noteId, req.body?.reason, req.user?.id))) {
+      return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
+    }
+    await audit(db, req, "sus.bpa.note_excluded", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { noteId: req.params.noteId } });
+    return res.json({ ok: true });
+  });
+
+  // DELETE /api/admin/sus/bpa/fora/:noteId — volta para o lote
+  router.delete("/bpa/fora/:noteId", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    if (!(await voltarAoLote(db, req.clinic.id, req.params.noteId))) {
+      return res.status(404).json({ error: "Atendimento não encontrado.", code: "NOT_FOUND" });
+    }
+    await audit(db, req, "sus.bpa.note_included", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { noteId: req.params.noteId } });
+    return res.json({ ok: true });
+  });
+
+  // POST /api/admin/sus/bpa/remessas { competencia, contrato } — gera e guarda o arquivo (nova versão)
+  router.post("/bpa/remessas", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const comp = String(req.body?.competencia || "");
+    if (!isCompetencia(comp)) return res.status(400).json({ error: "Competência inválida (AAAAMM).", code: "INVALID_COMPETENCIA" });
+    try {
+      const contractId = req.body?.contrato ? String(req.body.contrato) : undefined;
+      const producao = await buildProducao(db, req.clinic.id, comp, { susDb: susOrNull(), contractId });
+      if (contractId && producao.prefeitura?.id !== contractId) {
+        return res.status(404).json({ error: "Contrato com prefeitura não encontrado.", code: "NOT_FOUND" });
+      }
+      const remessa = await salvarRemessa(db, getStorage(), req.clinic.id, producao, req.user?.id, log);
+      await audit(db, req, "sus.export.bpa_i", {
+        userId: req.user?.id, clinicId: req.clinic.id, status: 201,
+        meta: { competencia: comp, versao: remessa.versao, records: remessa.recordCount, contractId: producao.prefeitura?.id || null },
+      });
+      return res.status(201).json({ remessa });
+    } catch (err) {
+      if (!(err instanceof BpaSerializationError)) log.error?.(`[bpa] remessa nao gerada: ${err?.message || err}`);
+      return res.status(400).json({ error: err instanceof BpaSerializationError ? err.message : "Falha ao gerar o arquivo BPA.", code: "SUS_BPAI_ERROR" });
+    }
+  });
+
+  // GET /api/admin/sus/bpa/remessas/:id/arquivo — o arquivo exatamente como foi gerado (Latin-1)
+  router.get("/bpa/remessas/:id/arquivo", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    const file = await arquivoDaRemessa(db, req.clinic.id, req.params.id);
+    if (!file) return res.status(404).json({ error: "Remessa não encontrada.", code: "NOT_FOUND" });
+    let obj;
+    try {
+      obj = await getStorage().getStream(file.storage_key);
+    } catch (err) {
+      if (isNotFound(err)) return res.status(404).json({ error: "O arquivo desta remessa não está mais no armazenamento.", code: "NOT_FOUND" });
+      log.error?.(`[bpa] storage falhou ao ler ${file.storage_key}: ${err?.message || err}`);
+      return res.status(503).json({ error: "O arquivo não está disponível agora. Tente de novo em instantes.", code: "STORAGE_UNAVAILABLE" });
+    }
+    await audit(db, req, "sus.bpa.file_downloaded", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { remessaId: req.params.id } });
+    res.set("Cache-Control", "private, no-store");
+    res.setHeader("Content-Type", "text/plain; charset=iso-8859-1");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${String(file.file_name).replace(/[^\w.-]/g, "_")}"`);
+    return pipeToResponse(res, obj);
+  });
+
+  // POST /api/admin/sus/bpa/remessas/:id/enviada — marca que foi entregue à prefeitura
+  router.post("/bpa/remessas/:id/enviada", async (req, res) => {
+    if (!onlyGestao(req, res)) return;
+    if (!(await marcarEnviada(db, req.clinic.id, req.params.id, req.user?.id))) {
+      return res.status(404).json({ error: "Remessa não encontrada ou já marcada.", code: "NOT_FOUND" });
+    }
+    await audit(db, req, "sus.bpa.sent", { userId: req.user?.id, clinicId: req.clinic.id, status: 200, meta: { remessaId: req.params.id } });
+    return res.json({ ok: true });
   });
 
   return router;

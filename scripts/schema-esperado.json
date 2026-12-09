@@ -131,6 +131,7 @@
       "started_at": {"tipo":"text","notnull":false,"def":null},
       "starts_at": {"tipo":"text","notnull":true,"def":null},
       "status": {"tipo":"text","notnull":true,"def":"scheduled"},
+      "sus_autorizacao": {"tipo":"text","notnull":true,"def":""},
       "title": {"tipo":"text","notnull":true,"def":""},
       "triage_completed_at": {"tipo":"text","notnull":false,"def":null},
       "triage_json": {"tipo":"text","notnull":true,"def":"{}"},
@@ -218,6 +219,89 @@
       "idx_billing_events_received": {"cols":"received_at","unico":false,"pred":null}
     },
     "fks": [
+    ]
+  },
+  "bpa_contratos": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "contract_id": {"tipo":"text","notnull":true,"def":null},
+      "destino_indicador": {"tipo":"text","notnull":true,"def":"M"},
+      "destino_nome": {"tipo":"text","notnull":true,"def":""},
+      "mapeamento_json": {"tipo":"text","notnull":true,"def":"{}"},
+      "municipio_ibge": {"tipo":"text","notnull":true,"def":""},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"contract_id","unico":true,"pred":null},
+      "idx_bpa_contratos_clinic": {"cols":"clinic_id","unico":false,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "contract_id -> contracts.id ON DELETE CASCADE"
+    ]
+  },
+  "bpa_fora": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "note_id": {"tipo":"text","notnull":true,"def":null},
+      "reason": {"tipo":"text","notnull":true,"def":""},
+      "user_id": {"tipo":"text","notnull":false,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id,note_id","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE",
+      "note_id -> clinical_notes.id ON DELETE CASCADE"
+    ]
+  },
+  "bpa_regras": {
+    "colunas": {
+      "carater": {"tipo":"text","notnull":true,"def":""},
+      "classificacao": {"tipo":"text","notnull":true,"def":""},
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "quantidade": {"tipo":"text","notnull":true,"def":""},
+      "servico": {"tipo":"text","notnull":true,"def":""},
+      "sigtap_code": {"tipo":"text","notnull":true,"def":null},
+      "updated_at": {"tipo":"text","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"clinic_id,sigtap_code","unico":true,"pred":null}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
+    ]
+  },
+  "bpa_remessas": {
+    "colunas": {
+      "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "competencia": {"tipo":"text","notnull":true,"def":null},
+      "contract_id": {"tipo":"text","notnull":false,"def":null},
+      "control": {"tipo":"text","notnull":true,"def":null},
+      "created_at": {"tipo":"text","notnull":true,"def":null},
+      "created_by": {"tipo":"text","notnull":false,"def":null},
+      "file_name": {"tipo":"text","notnull":true,"def":null},
+      "id": {"tipo":"text","notnull":true,"def":null},
+      "note_ids_json": {"tipo":"text","notnull":true,"def":"[]"},
+      "record_count": {"tipo":"integer","notnull":true,"def":null},
+      "sent_at": {"tipo":"text","notnull":false,"def":null},
+      "sent_by": {"tipo":"text","notnull":false,"def":null},
+      "sha256": {"tipo":"text","notnull":true,"def":null},
+      "sheet_count": {"tipo":"integer","notnull":true,"def":null},
+      "size_bytes": {"tipo":"integer","notnull":true,"def":"0"},
+      "storage_key": {"tipo":"text","notnull":true,"def":null},
+      "value_cents": {"tipo":"integer","notnull":true,"def":"0"},
+      "versao": {"tipo":"integer","notnull":true,"def":null}
+    },
+    "indices": {
+      "(pk)": {"cols":"id","unico":true,"pred":null},
+      "idx_bpa_remessas_comp": {"cols":"clinic_id,competencia,versao","unico":false,"pred":null},
+      "idx_bpa_remessas_versao_contrato": {"cols":"clinic_id,competencia,contract_id,versao","unico":true,"pred":"contract_id is not null"},
+      "idx_bpa_remessas_versao_unico": {"cols":"clinic_id,competencia,versao","unico":true,"pred":"contract_id is null"}
+    },
+    "fks": [
+      "clinic_id -> clinics.id ON DELETE CASCADE"
     ]
   },
   "break_glass_access": {
@@ -389,7 +473,15 @@
       "account_id": {"tipo":"text","notnull":true,"def":null},
       "address": {"tipo":"text","notnull":true,"def":""},
       "avg_ticket_cents": {"tipo":"integer","notnull":true,"def":"38000"},
+      "bpa_destination_indicator": {"tipo":"text","notnull":true,"def":""},
+      "bpa_destination_name": {"tipo":"text","notnull":true,"def":""},
+      "bpa_responsible_acronym": {"tipo":"text","notnull":true,"def":""},
+      "bpa_responsible_document": {"tipo":"text","notnull":true,"def":""},
+      "bpa_responsible_name": {"tipo":"text","notnull":true,"def":""},
+      "bpa_system_version": {"tipo":"text","notnull":true,"def":""},
       "city": {"tipo":"text","notnull":true,"def":""},
+      "cnes": {"tipo":"text","notnull":true,"def":""},
+      "cnpj": {"tipo":"text","notnull":true,"def":""},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "deposit_policy": {"tipo":"text","notnull":true,"def":"Sinal abatido integralmente na consulta. Reagendamento gratuito com ate 12h de antecedencia."},
       "deposit_required": {"tipo":"integer","notnull":true,"def":"1"},
@@ -683,6 +775,7 @@
       "chief_complaint": {"tipo":"text","notnull":true,"def":""},
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
       "cns": {"tipo":"text","notnull":true,"def":""},
+      "contract_id": {"tipo":"text","notnull":false,"def":null},
       "cpf": {"tipo":"text","notnull":true,"def":""},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "email": {"tipo":"text","notnull":true,"def":""},
@@ -785,16 +878,24 @@
       "active": {"tipo":"integer","notnull":true,"def":"1"},
       "avatar_url": {"tipo":"text","notnull":true,"def":"/clinica/medico-1.webp"},
       "bio": {"tipo":"text","notnull":true,"def":""},
+      "cbo_code": {"tipo":"text","notnull":true,"def":""},
       "clinic_id": {"tipo":"text","notnull":true,"def":null},
+      "cns": {"tipo":"text","notnull":true,"def":""},
       "commission_pct": {"tipo":"double precision","notnull":true,"def":"45"},
+      "council": {"tipo":"text","notnull":true,"def":""},
+      "council_number": {"tipo":"text","notnull":true,"def":""},
+      "council_uf": {"tipo":"text","notnull":true,"def":""},
+      "cpf": {"tipo":"text","notnull":true,"def":""},
       "created_at": {"tipo":"text","notnull":true,"def":null},
       "id": {"tipo":"text","notnull":true,"def":null},
+      "ine": {"tipo":"text","notnull":true,"def":""},
       "name": {"tipo":"text","notnull":true,"def":null},
       "registry": {"tipo":"text","notnull":true,"def":""},
       "role": {"tipo":"text","notnull":true,"def":null},
       "room_name": {"tipo":"text","notnull":true,"def":"Consultorio 01"},
       "schedule_json": {"tipo":"text","notnull":true,"def":"{}"},
-      "slot_interval_min": {"tipo":"integer","notnull":true,"def":"30"}
+      "slot_interval_min": {"tipo":"integer","notnull":true,"def":"30"},
+      "specialty_key": {"tipo":"text","notnull":true,"def":""}
     },
     "indices": {
       "(pk)": {"cols":"id","unico":true,"pred":null},

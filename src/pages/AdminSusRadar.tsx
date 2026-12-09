@@ -39,6 +39,7 @@ import {
   type SusClinicStatus,
 } from "../lib/api";
 import { SigtapPicker } from "../components/SigtapPicker";
+import { navigate } from "../lib/router"; // [upstream-sus]
 import { buildExecutiveReportHtml } from "../lib/relatorio-executivo";
 import { openHtmlPrintWindow } from "../lib/a4-print";
 import { sincronizarSus } from "../lib/sus-sync";
@@ -1127,6 +1128,21 @@ export const AdminSusRadar: React.FC<{
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* [upstream-sus] Do validador para o BPA automático do mês. */}
+      {tab === "validator" && (
+        <div className="panel" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16 }}>
+          <div>
+            <h2 className="panel-title">BPA automático</h2>
+            <p className="panel-sub">
+              O arquivo do faturamento SUS para a prefeitura sai sozinho dos atendimentos, com pendências, regras por procedimento e histórico de remessas.
+            </p>
+          </div>
+          <button type="button" className="btn btn-primary" onClick={() => navigate("/admin/bpa")}>
+            <Landmark size={15} /> Abrir o BPA do mês
+          </button>
         </div>
       )}
 

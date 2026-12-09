@@ -160,7 +160,7 @@ test("cadastro simultâneo de profissional novo não deixa cadastro órfão na a
   const email = "prof-novo@teste.com";
   const antes = (await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = 'cli_a'")).n;
   const respostas = await Promise.all(
-    Array.from({ length: 4 }, () => api("/acessos", "POST", { name: "Prof Novo", email, password: "senha-inicial-123", accesses: ["profissional"], professionalId: "new" })),
+    Array.from({ length: 4 }, () => api("/acessos", "POST", { name: "Prof Novo", email, password: "senha-inicial-123", accesses: ["profissional"], professionalId: "new", cboCode: "2251-25" })),
   );
   const status = respostas.map((r) => r.status);
   assert.equal(contar(status, 201), 1, `status: ${status}`);

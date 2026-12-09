@@ -193,6 +193,11 @@ const RECURSO_DO_ID = {
   "api-keys": "apiKey",
   webhooks: "webhook",
   contracts: "contract",
+  // [upstream-sus] BPA automatico e dados do profissional
+  remessas: "bpaRemessa",
+  prefeituras: "convenio",
+  "bpa-professionals": "professional",
+  profissionais: "professional",
 };
 const RECURSO_DO_PARAM = {
   noteId: "note",
@@ -282,6 +287,12 @@ const CORPO_POR_ROTA = {
   "POST /api/admin/whatsapp/conversations/:id/ai": { paused: true },
   "POST /api/admin/anexos": { file: { name: "laudo.pdf", mime: "application/pdf", dataBase64: () => PDF("anexo de teste").toString("base64") } },
   "POST /api/admin/sus/sync": { source: "local" },
+  // [upstream-sus] CBO obrigatorio no cadastro de profissional.
+  "POST /api/admin/studio/professionals": { cboCode: "2251-25" },
+  "POST /api/admin/primeiro-acesso/eu-atendo": { cboCode: "2251-25" },
+  "PATCH /api/admin/sus/bpa-professionals/:id": { cns: "" },
+  "PUT /api/admin/sus/bpa/cnes": { cnes: "1234567" },
+  "PUT /api/admin/sus/bpa-settings": { responsibleName: "Clinica A", responsibleAcronym: "CLA", responsibleDocument: "11222333000181", destinationName: "SECRETARIA MUNICIPAL DE SAUDE", destinationIndicator: "M", systemVersion: "BIO1" },
   // M5-T2: WhatsApp gerenciado contra a Evolution falsa (sem rede; nao le id).
   "POST /api/admin/whatsapp/connect": { provider: "evolution_managed" },
   "POST /api/admin/exames/:id/chegou": { file: { name: "resultado.pdf", mime: "application/pdf", dataBase64: () => PDF("resultado de teste").toString("base64") } },
@@ -395,7 +406,7 @@ async function montarClinica(lado, ctx) {
   const marca = lado === "A" ? MARCA_A : MARCA_B;
   const fone = lado === "A" ? FONE_A : FONE_B;
   const ids = { clinic: ctx.clinicId, user: ctx.userId };
-  const prof = await ok("POST", "/api/admin/studio/professionals", ctx, { name: `Dra ${marca}`, role: `Clinica ${marca}`, bio: marca });
+  const prof = await ok("POST", "/api/admin/studio/professionals", ctx, { name: `Dra ${marca}`, role: `Clinica ${marca}`, bio: marca, cboCode: "2251-25" });
   ids.professional = prof.professional.id;
   const svc = await ok("POST", "/api/admin/studio/services", ctx, { name: `Consulta ${marca}`, description: marca, priceCents: 20000, durationMin: 30 });
   ids.service = svc.service.id;
@@ -541,6 +552,27 @@ async function montarClinica(lado, ctx) {
   await storage.put(storageKey(ctx.clinicId, "site", ids.sitePhoto), PNG, { contentType: "image/png" });
   // Sincronizacao DATASUS pedida pela clinica (fila sus.sync): o ticket do job e so dela.
   ids.susSyncJob = (await ok("POST", "/api/admin/sus/sync", ctx, { source: "local" }, [202])).jobId;
+  // [upstream-sus] BPA automatico: evolucao com SIGTAP (entra na producao do mes), regra,
+  // atendimento fora do lote, configuracao da prefeitura, prefeitura padrao do paciente,
+  // autorizacao da consulta e uma remessa com o arquivo no storage da clinica.
+  await db.run("UPDATE clinical_notes SET sigtap_code = '0301010072', sigtap_label = ? WHERE id = ?", [`Consulta ${marca}`, ids.note]);
+  await db.run("UPDATE patients SET contract_id = ? WHERE id = ?", [ids.convenio, ids.patient]);
+  await db.run("UPDATE appointments SET sus_autorizacao = ? WHERE id = ?", [marca, ids.appointment]);
+  await db.run("UPDATE clinics SET cnes = ?, cnpj = ?, bpa_responsible_name = ? WHERE id = ?", [lado === "A" ? "1111111" : "2222222", "", `Resp ${marca}`.slice(0, 30), ctx.clinicId]);
+  await db.run("INSERT INTO bpa_regras (clinic_id, sigtap_code, carater, servico, classificacao, quantidade, updated_at) VALUES (?, '0301010072', '01', '', '', '', ?)", [ctx.clinicId, agora]);
+  await db.run("INSERT INTO bpa_fora (clinic_id, note_id, reason, user_id, created_at) VALUES (?, ?, ?, NULL, ?)", [ctx.clinicId, ids.note, `Fora ${marca}`, agora]);
+  await db.run(
+    "INSERT INTO bpa_contratos (contract_id, clinic_id, destino_nome, destino_indicador, municipio_ibge, mapeamento_json, updated_at) VALUES (?, ?, ?, 'M', '', ?, ?)",
+    [ids.convenio, ctx.clinicId, `SECRETARIA ${marca}`, JSON.stringify({ situacao_rua: { origem: "fixo", valor: "N" } }), agora],
+  );
+  ids.bpaRemessa = `bpa_iso_${lado}_${rand}`;
+  const chaveBpa = storageKey(ctx.clinicId, "bpa", `${ids.bpaRemessa}.txt`);
+  await storage.put(chaveBpa, Buffer.from(`01#BPA#203003 ${marca}\r\n`, "latin1"), { contentType: "text/plain" });
+  await db.run(
+    `INSERT INTO bpa_remessas (id, clinic_id, competencia, versao, contract_id, file_name, storage_key, size_bytes, sha256, record_count, sheet_count, control, value_cents, note_ids_json, created_by, created_at)
+     VALUES (?, ?, '203003', 1, ?, ?, ?, 10, 'x', 1, 1, '1111', 0, ?, ?, ?)`,
+    [ids.bpaRemessa, ctx.clinicId, ids.convenio, `BPA-203003-${marca}.txt`, chaveBpa, JSON.stringify([ids.note]), ctx.userId, agora],
+  );
   ids.message = `msg_iso_${lado}_${rand}`;
   await db.run(
     "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, body, status, meta_json, created_at) VALUES (?, ?, ?, 'in', ?, 'received', ?, ?)",

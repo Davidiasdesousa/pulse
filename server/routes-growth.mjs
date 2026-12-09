@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import express from "express";
+import { CBO_FORA_DA_LISTA, formatCbo, isAllowedCbo, normalizeCbo, specialtyFromCbo } from "./cbo.mjs"; // [upstream-sus]
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -408,6 +409,8 @@ function formatClinicFull(clinic, baseOrigin = "") {
     id: clinic.id,
     slug: clinic.slug,
     name: clinic.name,
+    cnes: clinic.cnes || "", // [upstream-sus]
+    cnpj: clinic.cnpj || "",
     specialty: clinic.specialty,
     tagline: clinic.tagline,
     heroHeadline: clinic.hero_headline,
@@ -485,12 +488,30 @@ function cleanSigtap(body, existing = null) {
   return [code, String(body.sigtapName || "").trim().slice(0, 250)];
 }
 
+// [upstream-sus] CNPJ da unidade: 14 dígitos com dígito verificador; vazio vale ("" ), inválido é null.
+function normalizeClinicCnpj(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.length !== 14 || /^([0-9])\1{13}$/.test(digits)) return null;
+  const digit = (base, weights) => {
+    const sum = [...base].reduce((total, char, index) => total + Number(char) * weights[index], 0);
+    const remainder = sum % 11;
+    return remainder < 2 ? 0 : 11 - remainder;
+  };
+  const first = digit(digits.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const second = digit(digits.slice(0, 12) + first, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  return digits[12] === String(first) && digits[13] === String(second) ? digits : null;
+}
+
 function formatProfessionalRow(p) {
   return {
     id: p.id,
     clinicId: p.clinic_id,
     name: p.name,
     role: p.role,
+    // [upstream-sus] CBO e a ficha do prontuário que ele abre.
+    cboCode: p.cbo_code || "",
+    specialtyKey: p.specialty_key || "",
     registry: p.registry,
     bio: p.bio,
     avatarUrl: p.avatar_url,
@@ -1771,6 +1792,11 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
   async function handleUpdateStudioClinic(req, res) {
     const clinic = req.clinic;
     const body = req.body || {};
+    // [upstream-sus] CNES (7 dígitos) e CNPJ (com dígito verificador) da unidade, para o BPA.
+    const nextCnes = body.cnes != null ? String(body.cnes).replace(/\D/g, "") : undefined;
+    const nextCnpj = body.cnpj != null ? normalizeClinicCnpj(body.cnpj) : undefined;
+    if (nextCnes && nextCnes.length !== 7) return res.status(400).json({ error: "O CNES deve conter 7 dígitos ou ficar vazio.", code: "INVALID_CNES" });
+    if (nextCnpj === null) return res.status(400).json({ error: "Informe um CNPJ válido ou deixe o campo vazio.", code: "INVALID_CNPJ" });
 
     const out = await db.tx(async (tx) => {
     // Travas (D20, Postgres): o slug pedido, depois a linha da clinica (NO KEY: nao barra
@@ -1902,6 +1928,8 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
     if (body.payAtClinic != null) {
       await tx.run("UPDATE clinics SET pay_at_clinic = ? WHERE id = ?", [body.payAtClinic ? 1 : 0, clinic.id]);
     }
+    if (nextCnes !== undefined) await tx.run("UPDATE clinics SET cnes = ? WHERE id = ?", [nextCnes, clinic.id]); // [upstream-sus]
+    if (nextCnpj !== undefined) await tx.run("UPDATE clinics SET cnpj = ? WHERE id = ?", [nextCnpj, clinic.id]); // [upstream-sus]
     const updated = await tx.one("SELECT * FROM clinics WHERE id = ? LIMIT 1", [clinic.id]);
     return { updated };
     });
@@ -2095,6 +2123,8 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
     if (!name) {
       return res.status(400).json({ error: "Informe o nome do profissional.", code: "MISSING_NAME" });
     }
+    // [upstream-sus] CBO obrigatório e da lista liberada; a ficha do prontuário sai dele.
+    if (!isAllowedCbo(body.cboCode)) return res.status(400).json({ error: CBO_FORA_DA_LISTA, code: "CBO_REQUIRED" });
     const id = makeId("prof");
     const nowIso = new Date().toISOString();
     const scheduleJson =
@@ -2107,13 +2137,15 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
     if (body.active !== false) await assertLimit(tx, clinic.account_id, "professionals");
     await tx.run(`
       INSERT INTO professionals (
-        id, clinic_id, name, role, registry, bio, avatar_url, room_name,
+        id, clinic_id, name, role, cbo_code, specialty_key, registry, bio, avatar_url, room_name,
         commission_pct, slot_interval_min, schedule_json, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [id,
       clinic.id,
       name,
       role,
+      formatCbo(body.cboCode),
+      specialtyFromCbo(body.cboCode),
       String(body.registry || "").trim().slice(0, 80),
       String(body.bio || "").trim().slice(0, 500),
       String(body.avatarUrl || "/clinica/medico-1.webp").trim().slice(0, 300),
@@ -2139,6 +2171,10 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
       return { early: [404, { error: "Profissional não encontrado.", code: "NOT_FOUND" }] };
     }
     const body = req.body || {};
+    // [upstream-sus] Trocar o CBO só para um da lista liberada. Sem cboCode no corpo, o cadastro
+    // fica como está (cadastro antigo sem CBO continua editável; o BPA mostra a pendência).
+    const cboMudou = body.cboCode !== undefined && normalizeCbo(body.cboCode) !== normalizeCbo(existing.cbo_code);
+    if (cboMudou && !isAllowedCbo(body.cboCode)) return { early: [400, { error: CBO_FORA_DA_LISTA, code: "CBO_REQUIRED" }] };
     // Reativar conta no limite de profissionais do plano (M7-T3).
     if (body.active != null && body.active && !Number(existing.active)) await assertLimit(tx, clinic.account_id, "professionals");
     let scheduleJson = existing.schedule_json;
@@ -2166,6 +2202,9 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
       body.active != null ? (body.active ? 1 : 0) : existing.active,
       existing.id,
       clinic.id]);
+    if (cboMudou) {
+      await tx.run("UPDATE professionals SET cbo_code = ?, specialty_key = ? WHERE id = ? AND clinic_id = ?", [formatCbo(body.cboCode), specialtyFromCbo(body.cboCode), existing.id, clinic.id]);
+    }
 
     const updated = await tx.one("SELECT * FROM professionals WHERE id = ? LIMIT 1", [existing.id]);
     return { updated };
@@ -2399,13 +2438,15 @@ export function createGrowthAdminRouter(db, { wa = null, jobs = null, log = cons
         const clonedName = i === 0 && doctorName ? doctorName : sp.name;
         await tx.run(`
           INSERT INTO professionals (
-            id, clinic_id, name, role, registry, bio, avatar_url, room_name,
+            id, clinic_id, name, role, cbo_code, specialty_key, registry, bio, avatar_url, room_name,
             commission_pct, slot_interval_min, schedule_json, active, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         `, [newProfId,
           newClinicId,
           clonedName,
           sp.role,
+          sp.cbo_code || "", // [upstream-sus] o clone leva o CBO (sem CPF/CNS: são da pessoa)
+          sp.specialty_key || "",
           sp.registry,
           sp.bio,
           sp.avatar_url,

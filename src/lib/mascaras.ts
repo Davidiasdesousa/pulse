@@ -104,3 +104,34 @@ export function dinheiroDeCentavos(c: unknown, { zeroVazio = true } = {}): strin
   const abs = Math.abs(n);
   return `${neg}${mascaraDinheiro(`${Math.floor(abs / 100)},${String(abs % 100).padStart(2, "0")}`)}`;
 }
+
+// [upstream-sus] Documentos do SUS para o cadastro do profissional e o BPA (a máscara do CNS
+// vem da frente PRONT, logo acima).
+
+/** CNS válido: 15 dígitos, não todos iguais, soma ponderada (15..1) múltipla de 11. */
+export function cnsValido(v: string): boolean {
+  const c = soDigitos(v);
+  return /^\d{15}$/.test(c) && !/^(\d)\1{14}$/.test(c) && [...c].reduce((s, d, i) => s + Number(d) * (15 - i), 0) % 11 === 0;
+}
+
+/** CPF válido (dígitos verificadores). */
+export function cpfValido(v: string): boolean {
+  const c = soDigitos(v);
+  if (!/^\d{11}$/.test(c) || /^(\d)\1{10}$/.test(c)) return false;
+  const dv = (n: number) => {
+    const s = [...c.slice(0, n)].reduce((t, d, i) => t + Number(d) * (n + 1 - i), 0);
+    const r = (s * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return dv(9) === Number(c[9]) && dv(10) === Number(c[10]);
+}
+
+/** CNES da unidade: só os 7 dígitos. */
+export function mascaraCnes(v: string): string {
+  return soDigitos(v).slice(0, 7);
+}
+
+/** INE da equipe: só os 10 dígitos. */
+export function mascaraIne(v: string): string {
+  return soDigitos(v).slice(0, 10);
+}

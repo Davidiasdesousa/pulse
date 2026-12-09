@@ -201,7 +201,7 @@ export const AdminRadar: React.FC<{
     <div className="radar-page">
       <div className="page-head">
         <div>
-          <span className="page-eyebrow">Motor Hormozi · Dinheiro na Mesa</span>
+          <span className="page-eyebrow">Radar de recuperação · Dinheiro na mesa</span>
           <h1 className="page-title">Radar de recuperação</h1>
           <p className="page-sub">
             Três filas ordenadas pelo maior retorno imediato: sinal pendente antes da falta, orçamentos parados e retornos vencidos.
@@ -384,7 +384,7 @@ export const AdminRadar: React.FC<{
                 <div className="radar-script-wrap">
                   <div className="radar-script-head">
                     <span className="radar-script-title">
-                      {item.scriptTitle || "Script WhatsApp Hormozi (pronto para envio)"}
+                      {item.scriptTitle || "Mensagem pronta para o WhatsApp"}
                     </span>
                   </div>
                   <textarea

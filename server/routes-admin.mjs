@@ -27,6 +27,7 @@ import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/l
 // [upstream-pront] evolucao com status/emenda, prescricao estruturada e identificacao do paciente
 import { ErroClinico, auditarPrescricao, camposDaEvolucao, clinicalEncounter, evolucaoEditavel, extrasDaFicha, sanitizeCiap2Code, sanitizeCiap2Label, sanitizePrescriptionItems } from "./prontuario.mjs";
 import { RESPOSTA_DOCUMENTO_REPETIDO, documentoRepetido, formatAddressOneLine, identificacaoDaLinha, lerIdentificacao, travasDeDocumento } from "./identidade-paciente.mjs";
+import { contratoPadraoDoPaciente } from "./prefeituras.mjs"; // [upstream-sus]
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -174,6 +175,9 @@ function formatProfessional(prof) {
     clinicId: prof.clinic_id,
     name: prof.name,
     role: prof.role,
+    // [upstream-sus] CBO e a ficha do prontuário que ele abre.
+    cboCode: prof.cbo_code || "",
+    specialtyKey: prof.specialty_key || "",
     registry: prof.registry,
     bio: prof.bio,
     avatarUrl: prof.avatar_url,
@@ -311,6 +315,7 @@ function formatAppointmentRow(row, baseOrigin = "", clinicName = "") {
     professionalId: row.professional_id,
     serviceId: row.service_id || null,
     contractId: row.contract_id || null,
+    susAutorizacao: row.sus_autorizacao || "", // [upstream-sus]
     kind: row.kind,
     title: row.title,
     startsAt: row.starts_at,
@@ -1527,6 +1532,21 @@ export function createAdminRouter(db) {
           nowIso,
           nowIso,]);
 
+        // [upstream-sus] Quem paga: o convênio escolhido ou, sem escolha, a prefeitura padrão do
+        // paciente (paciente encaminhado pela prefeitura já entra no BPA dela). A recepção troca
+        // em "Pago por". Convênio de outra clínica, inativo ou fora da vigência fica de fora.
+        {
+          const dia = String(startsIso).slice(0, 10);
+          let pagador = null;
+          if (body.contractId) {
+            const c = await tx.one("SELECT id, starts_on, ends_on FROM contracts WHERE id = ? AND clinic_id = ? AND kind = 'convenio' AND status = 'ativo'", [String(body.contractId), clinic.id]);
+            if (c && !(c.starts_on && dia < c.starts_on) && !(c.ends_on && dia > c.ends_on)) pagador = c.id;
+          } else if (body.contractId === undefined && patient.contract_id) {
+            pagador = await contratoPadraoDoPaciente(tx, clinic.id, patient.id, dia);
+          }
+          if (pagador) await tx.run("UPDATE appointments SET contract_id = ? WHERE id = ? AND clinic_id = ?", [pagador, apptId, clinic.id]);
+        }
+
         if (depositCents > 0) {
           await tx.run(`
             INSERT INTO transactions (
@@ -2570,6 +2590,7 @@ export function createAdminRouter(db) {
         cpf: pat.cpf,
         birthDate: pat.birth_date,
         ...identificacaoDaLinha(pat), // [upstream-pront]
+        contractId: pat.contract_id || null, // [upstream-sus] prefeitura padrão
         stage: pat.stage,
         estimatedValueCents: pat.estimated_value_cents,
         source: pat.source,
@@ -2674,6 +2695,12 @@ export function createAdminRouter(db) {
       ]);
       const fresco = (await tx.one(`SELECT * FROM patients WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [current.id, clinic.id])) || current;
       const phoneFinal = body.phone !== undefined ? nextPhone : fresco.phone;
+      // [upstream-sus] Prefeitura/convênio padrão do paciente (contrato ativo da clínica): as
+      // consultas novas nascem com esse "Pago por" e as evoluções sem consulta entram no BPA dela.
+      const nextContractId = body.contractId !== undefined ? (body.contractId ? String(body.contractId).slice(0, 80) : null) : undefined;
+      if (nextContractId && !(await tx.one(`SELECT id FROM contracts WHERE id = ? AND clinic_id = ? AND kind = 'convenio' AND status = 'ativo'${forNoKeyUpdate(tx)}`, [nextContractId, clinic.id]))) {
+        return { invalidPayer: true };
+      }
       if (phoneFinal !== fresco.phone) {
         const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, phoneFinal, current.id]);
         if (c) return c;
@@ -2686,6 +2713,8 @@ export function createAdminRouter(db) {
         excetoId: current.id,
       });
       if (doc) return { documento: doc };
+      // [upstream-sus] grava a prefeitura padrao so depois das recusas (o retorno nao desfaz a tx).
+      if (nextContractId !== undefined) await tx.run("UPDATE patients SET contract_id = ? WHERE id = ? AND clinic_id = ?", [nextContractId, current.id, clinic.id]);
       let nextStage = fresco.stage;
       let nextStageHistory = fresco.stage_history_json;
       if (body.stage !== undefined && body.stage !== fresco.stage) {
@@ -2751,6 +2780,7 @@ export function createAdminRouter(db) {
     if (clash?.invalidStage) {
       return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
     }
+    if (clash?.invalidPayer) return res.status(404).json({ error: "Convênio ou prefeitura não encontrado (precisa de contrato ativo).", code: "INVALID_PAYER" }); // [upstream-sus]
     if (clash) {
       return res.status(409).json({
         error: `Este telefone ja pertence ao paciente ${clash.name}.`,
@@ -2779,6 +2809,7 @@ export function createAdminRouter(db) {
         tags: safeJsonParse(updated.tags_json, []),
         stageHistory: safeJsonParse(updated.stage_history_json, []),
         notes: updated.notes,
+        contractId: updated.contract_id || null, // [upstream-sus]
         lastVisitAt: updated.last_visit_at || null,
         createdAt: updated.created_at,
         updatedAt: updated.updated_at,
