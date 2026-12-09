@@ -16,6 +16,7 @@ import { AdminShell, type AdminShellBadges } from "./components/AdminShell";
 import { AuthGate } from "./components/AuthGate";
 import { PulsoLogo } from "./components/PulsoLogo";
 import { PrimeiroAcesso } from "./components/PrimeiroAcesso";
+import { NovidadesPortao } from "./components/novidades/NovidadesPortao"; // [upstream-esp]
 import type { PrimeiroAcesso as PrimeiroAcessoStatus } from "./lib/api";
 import { ClinicLandingPage } from "./pages/ClinicLandingPage";
 import { contaRotaDe } from "./lib/conta-rotas"; // [trilha B] M6
@@ -129,6 +130,7 @@ export const App: React.FC = () => {
   const [adminRefreshing, setAdminRefreshing] = useState<boolean>(false);
   const [primeiroAcesso, setPrimeiroAcesso] = useState<PrimeiroAcessoStatus | null>(null);
   const [configPendente, setConfigPendente] = useState(false);
+  const [paChecado, setPaChecado] = useState(false); // [upstream-esp] novidades esperam o primeiro acesso
 
   useEffect(() => {
     applyThemeToDom(theme);
@@ -203,6 +205,7 @@ export const App: React.FC = () => {
       // ignore
     }
     if (st?.mostrar && !adiado) setPrimeiroAcesso(st);
+    setPaChecado(true); // [upstream-esp]
   }, []);
 
   /** Menu: abre o assistente de novo, concluído ou não. */
@@ -512,6 +515,15 @@ export const App: React.FC = () => {
           onFechar={fecharPrimeiroAcesso}
         />
       )}
+      {/* [upstream-esp] Novidades da versao: uma vez por versao, ou pelo botao da barra */}
+      <NovidadesPortao
+        // Suporte da plataforma dentro da clinica nao recebe a tela sozinha (so pelo botao).
+        userId={(auth as AuthMeResponse & { impersonation?: unknown }).impersonation ? "" : adminCtx?.user?.id || auth.user?.id || ""}
+        nome={adminCtx?.user?.name || auth.user?.name || ""}
+        accesses={accesses}
+        primeiroAcessoAberto={Boolean(primeiroAcesso?.mostrar)}
+        primeiroAcessoChecado={paChecado}
+      />
     </AdminShell>
   );
 };
