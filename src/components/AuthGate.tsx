@@ -56,6 +56,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [setupToken, setSetupToken] = useState("");
+  // [upstream-seg] verificação em duas etapas: o campo aparece quando o servidor pede o código.
+  const [totpRequired, setTotpRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
   const [showPwd, setShowPwd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [demoBusy, setDemoBusy] = useState<false | "gestao" | "recepcao" | "enfermagem" | "medico">(false);
@@ -104,10 +107,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             password,
             setupToken: setupTokenRequired ? setupToken.trim() : undefined,
           })
-        : await api.auth.login({ email: email.trim(), password });
+        : await api.auth.login({ email: email.trim(), password, totpCode: totpRequired ? totpCode.trim() : undefined });
       onAuthenticated(payload);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.code === "TOTP_REQUIRED" || err.code === "INVALID_TOTP") setTotpRequired(true); // [upstream-seg]
         setError(err.message);
       } else {
         setError("Nao foi possivel concluir o acesso. Tente novamente.");
@@ -311,6 +315,32 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span className="field-hint">{strength.text}</span>
               )}
             </div>
+
+            {!needsSetup && totpRequired && (
+              <div className="field">
+                <label className="field-label" htmlFor="auth-totp">
+                  Código de verificação
+                </label>
+                <input
+                  id="auth-totp"
+                  className="input"
+                  type="text"
+                  inputMode="text"
+                  autoComplete="one-time-code"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  autoFocus
+                  placeholder="000000"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  maxLength={14}
+                  required
+                />
+                <span className="field-hint">
+                  Os 6 números do aplicativo autenticador ou um dos códigos de recuperação (XXXXX-XXXXX).
+                </span>
+              </div>
+            )}
 
             {needsSetup && (
               <div className="field">

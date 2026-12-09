@@ -4,6 +4,7 @@ import { api, type MeuPerfil as Perfil } from "../lib/api";
 import { ClinicIcon, ClinicStat } from "../components/ClinicStat";
 import { fileToBase64 } from "../components/ExamesPanel";
 import { navigate } from "../lib/router";
+import { DoisFatores } from "../components/DoisFatores"; // [upstream-seg]
 import type { ClinicIconName } from "../lib/clinic-icons";
 import "../styles/meu-perfil.css";
 
@@ -348,6 +349,7 @@ export const MeuPerfil: React.FC<{ theme: "light" | "dark"; onToggleTheme: () =>
                 <ShieldCheck size={13} /> Tudo o que você faz fica registrado com seu nome.
               </p>
             </section>
+            <DoisFatores onMudou={onSaved} />
       </div>
     </form>
   );
