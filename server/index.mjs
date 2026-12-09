@@ -7,6 +7,7 @@ import cors from "cors";
 import express from "express";
 import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, createRequireAuth, hardenInstallation } from "./auth.mjs";
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
+import { createProntuarioRouter } from "./prontuario.mjs"; // [upstream-pront]
 import { backfillClinicMembers } from "./db.mjs";
 import { createPgDb } from "./data/pg.mjs";
 import { migrate } from "./migrate.mjs";
@@ -317,6 +318,7 @@ export async function createApp({
   app.use("/api/admin", createAdminRouter(db));
   app.use("/api/admin", createGrowthAdminRouter(db, { wa, jobs, log })); // [M11-REV] dados I-2: limpeza ao remover clinica
   app.use("/api/admin", createGestaoRouter(db));
+  app.use("/api/admin", createProntuarioRouter(db)); // [upstream-pront] adendo, documentos/A1, alergias, remedios, consentimentos, quebra de vidro, DCB
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir, storage, log })); // [trilha A] storage (M4)
   app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir, jobs })); // [trilha A] sus.sync pela fila
   app.use("/api/v1", createPublicApiV1Router(db));

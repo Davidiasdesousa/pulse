@@ -445,6 +445,13 @@ export function isAllowedByAccess(req) {
   if (/^\/patients\/[^/]+$/.test(path)) return m === "GET" || m === "PATCH";
   if (/^\/patients\/[^/]+\/stage$/.test(path)) return R;
   if (/^\/patients\/[^/]+\/notes(\/|$)/.test(path)) return clinical;
+  // [upstream-pront] lista clinica estruturada, certificado A1, quebra de vidro, DCB e consentimentos.
+  if (/^\/patients\/[^/]+\/(allergies|medications)(\/|$)/.test(path)) return clinical;
+  if (/^\/patients\/[^/]+\/break-glass$/.test(path)) return m === "POST" && clinical;
+  if (/^\/certificates(\/|$)/.test(path)) return clinical;
+  if (path === "/dcb/search") return m === "GET" && clinical;
+  // Consentimento LGPD: a recepcao registra na chegada (canal, aviso de privacidade, comunicacao).
+  if (/^\/patients\/[^/]+\/consents$/.test(path)) return (m === "GET" || m === "POST") && (clinical || R);
   // Problemas do paciente: enfermagem vê; quem atende abre, resolve e reabre.
   if (/^\/patients\/[^/]+\/problemas(\/|$)/.test(path)) return m === "GET" ? clinical : a.has("profissional");
   if (/^\/patients\/[^/]+\/proposals$/.test(path) || /^\/proposals(\/|$)/.test(path)) return R || a.has("profissional");
@@ -453,7 +460,7 @@ export function isAllowedByAccess(req) {
     return m === "GET";
   }
   if (path.startsWith("/whatsapp/")) return R;
-  if (/^\/sus\/(search|procedures|cids)(\/|$)/.test(path)) return clinical;
+  if (/^\/sus\/(search|procedures|cids|ciap2)(\/|$)/.test(path)) return clinical; // [upstream-pront] ciap2
   // Conferir se o SUS aceita o procedimento (idade, sexo, CID, profissão) antes de faturar.
   if (path === "/sus/validate") return m === "POST" && clinical;
   // Meu perfil: cada pessoa vê e ajusta os próprios dados.

@@ -161,6 +161,9 @@ async function montar(lado) {
   const propToken = (await S.db.one("SELECT token FROM proposals WHERE id = ?", [prop.proposal.id])).token;
   assert.ok(propToken, "proposta com token");
   const key = await adm(lado, "POST", "/api/admin/api-keys", { name: `Chave ${m}` });
+  // [upstream-pront] Documento clinico selado: o codigo abre a conferencia publica.
+  const nota = await adm(lado, "POST", `/api/admin/patients/${pac.patient.id}/notes`, { subjective: `Conteudo sigiloso ${m}`, plan: `Plano ${m}` });
+  const documento = await adm(lado, "POST", `/api/admin/patients/${pac.patient.id}/notes/${nota.note.id}/documents`, { kind: "atestado" });
   Object.assign(C[lado], {
     professional: prof.professional.id,
     service: svc.service.id,
@@ -171,6 +174,7 @@ async function montar(lado) {
     triage: tokens.triage_token,
     propToken,
     apiKey: key.apiKey,
+    verifyCode: documento.document.verifyCode,
   });
 
   // Foto do site no storage local da suite (/midia publica, M4-T3).
@@ -486,6 +490,36 @@ test("3c. enumeracao de token: variacoes, curingas e lixo nunca acham consulta o
         assert.ok(!vaza(r, "A") && !vaza(r, "B"), `${rota} com ${f.slice(0, 30)} vazou`);
       }
     }
+  }
+});
+
+test("3d. conferencia publica de documento: codigo de A no host de B da 404 igual a inexistente; no host de A e no app, sem dado do paciente", async () => {
+  cobertas.add("GET /api/public/verify-document/:code");
+  const url = (code) => `/api/public/verify-document/${encodeURIComponent(code)}`;
+  const inexistente = "BL-0000-0000-0000-0000";
+  for (const host of [C.B.hostSub, C.B.hostDominio]) {
+    const r = await S.http("GET", url(C.A.verifyCode), { host });
+    const ref = await S.http("GET", url(inexistente), { host });
+    assert.equal(r.status, 404, `codigo de A no host de B (${host})`);
+    assert.equal(resumo(r), resumo(ref), "igual a codigo inexistente");
+    assert.ok(!vaza(r, "A"));
+  }
+  for (const host of [C.A.hostSub, C.A.hostDominio, APP]) {
+    const r = await S.http("GET", url(C.A.verifyCode), { host });
+    assert.equal(r.status, 200, `controle no host ${host}`);
+    assert.equal(r.json.valid, true);
+    const texto = JSON.stringify(r.json);
+    for (const proibido of [`${MARCA.A} Paciente`, `Conteudo sigiloso ${MARCA.A}`, `Plano ${MARCA.A}`, C.A.patient, C.A.id]) {
+      assert.ok(!texto.includes(proibido), `a conferencia publica vazou ${proibido}`);
+    }
+    assert.ok(!vaza(r, "B"));
+  }
+  // Enumeracao: variacoes do codigo real e curingas nao acham nada.
+  const real = C.A.verifyCode;
+  for (const f of [`${real.slice(0, -1)}${real.at(-1) === "0" ? "1" : "0"}`, real.toLowerCase().replace("bl-", "BL-").slice(0, 10), "%", "BL-%", "' OR '1'='1"]) {
+    const r = await S.http("GET", url(f), { host: APP });
+    assert.equal(r.status, 404, f);
+    assert.ok(!vaza(r, "A") && !vaza(r, "B"));
   }
 });
 

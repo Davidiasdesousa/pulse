@@ -100,7 +100,7 @@ test("secrets.reencrypt: recifra wa_connections e clinic_ai em lotes, uma vez so
     await db.run("INSERT INTO platform_admins (user_id, role, totp_secret_enc, created_at) VALUES ('usr_rc', 'owner', ?, ?)", [totp, now]);
 
     const r1 = await recifrarSegredos(db, { lote: 2, log: {} });
-    assert.deepEqual(r1, { recifrados: 9, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 5, clinic_ai: 4 } });
+    assert.deepEqual(r1, { recifrados: 9, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 5, clinic_ai: 4, user_certificates: 0 } });
     for (const id of ids) {
       const w = await db.one("SELECT config_enc FROM wa_connections WHERE clinic_id = ?", [id]);
       assert.match(w.config_enc, new RegExp(`^v2:${id}:`));

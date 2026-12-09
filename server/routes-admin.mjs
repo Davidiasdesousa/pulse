@@ -24,6 +24,9 @@ import { openSusDatabase, openSusDatabaseReadOnly, resolveSusDbPath } from "./da
 import { countClinicSusAlerts } from "./sus-clinica.mjs";
 import { touchProblemFromNote } from "./problemas.mjs";
 import { forNoKeyUpdate, forUpdate, lockResource, lockResources } from "./data/locks.mjs";
+// [upstream-pront] evolucao com status/emenda, prescricao estruturada e identificacao do paciente
+import { ErroClinico, auditarPrescricao, camposDaEvolucao, clinicalEncounter, evolucaoEditavel, extrasDaFicha, sanitizeCiap2Code, sanitizeCiap2Label, sanitizePrescriptionItems } from "./prontuario.mjs";
+import { RESPOSTA_DOCUMENTO_REPETIDO, documentoRepetido, formatAddressOneLine, identificacaoDaLinha, lerIdentificacao, travasDeDocumento } from "./identidade-paciente.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "..", "data");
@@ -114,20 +117,6 @@ function sanitizeTags(raw) {
     if (out.length >= 20) break;
   }
   return out;
-}
-
-function sanitizePrescriptionItems(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item) => ({
-      medication: String(item?.medication || item?.name || item?.drug || "").trim().slice(0, 160),
-      dosage: String(item?.dosage || "").trim().slice(0, 120),
-      frequency: String(item?.frequency || "").trim().slice(0, 120),
-      duration: String(item?.duration || "").trim().slice(0, 120),
-      instructions: String(item?.instructions || "").trim().slice(0, 300),
-    }))
-    .filter((item) => item.medication.length > 0)
-    .slice(0, 30);
 }
 
 const BODY_MARK_KINDS = new Set(["dor", "lesao", "procedimento", "observacao"]);
@@ -238,6 +227,7 @@ function formatClinicalNote(row) {
     sigtapLabel: row.sigtap_label || "",
     prescription: safeJsonParse(row.prescription_json, []),
     bodyMarks: safeJsonParse(row.body_marks_json, []),
+    ...camposDaEvolucao(row), // [upstream-pront] status, emenda, atendimento e CIAP-2
     createdAt: row.created_at,
   };
 }
@@ -2374,25 +2364,32 @@ export function createAdminRouter(db) {
       },
     ]);
 
+    // [upstream-pront] identificacao (CNS, sexo, mae, nome social, raca/cor, endereco, contato).
+    const ident = lerIdentificacao(body);
+    if (ident.error) return res.status(400).json({ error: ident.error, code: ident.code });
+    const cpfDigits = String(body.cpf || "").replace(/\D/g, "").slice(0, 14);
     // Checagem de duplicidade e insercao na mesma transacao (D20).
     const duplicate = await db.tx(async (tx) => {
-      // Trava o telefone na clinica antes da releitura (D20, Postgres).
-      await lockResource(tx, "paciente-tel", `${clinic.id}:${phone}`);
+      // Trava o telefone (e o CPF/CNS) na clinica antes da releitura (D20, Postgres).
+      await lockResources(tx, [["paciente-tel", `${clinic.id}:${phone}`], ...travasDeDocumento(clinic.id, { cpf: cpfDigits, cns: ident.set.cns })]);
       const dup = await tx.one("SELECT id, name, phone, stage FROM patients WHERE clinic_id = ? AND phone = ? LIMIT 1", [clinic.id, phone]);
       if (dup) return dup;
+      const doc = await documentoRepetido(tx, { clinicId: clinic.id, cpf: cpfDigits, cns: ident.set.cns });
+      if (doc) return { documento: doc };
       await tx.run(`
         INSERT INTO patients (
           id, clinic_id, name, phone, email, cpf, birth_date, stage,
           estimated_value_cents, source, utm_source, utm_campaign,
           allergies, medications, blood_type, chief_complaint,
-          tags_json, stage_history_json, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          tags_json, stage_history_json, notes, created_at, updated_at,
+          cns, sex, mother_name, social_name, race_color, nationality, address_json, emergency_contact_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `, [patientId,
         clinic.id,
         name.slice(0, 140),
         phone,
         String(body.email || "").trim().toLowerCase().slice(0, 140),
-        String(body.cpf || "").replace(/\D/g, "").slice(0, 14),
+        cpfDigits,
         String(body.birthDate || "").trim().slice(0, 20),
         stage,
         Math.max(0, Number(body.estimatedValueCents ?? clinic.avg_ticket_cents ?? 0)),
@@ -2407,9 +2404,12 @@ export function createAdminRouter(db) {
         stageHistory,
         String(body.notes || "").trim().slice(0, 2000),
         nowIso,
-        nowIso,]);
+        nowIso,
+        ident.set.cns, ident.set.sex, ident.set.mother_name, ident.set.social_name,
+        ident.set.race_color, ident.set.nationality, ident.set.address_json, ident.set.emergency_contact_json,]);
       return null;
     });
+    if (duplicate?.documento) return res.status(409).json(RESPOSTA_DOCUMENTO_REPETIDO(duplicate.documento));
     if (duplicate) {
       return res.status(409).json({
         error: `Ja existe um paciente cadastrado com este telefone (${duplicate.name}).`,
@@ -2436,6 +2436,7 @@ export function createAdminRouter(db) {
         email: row.email,
         cpf: row.cpf,
         birthDate: row.birth_date,
+        ...identificacaoDaLinha(row), // [upstream-pront]
         stage: row.stage,
         estimatedValueCents: row.estimated_value_cents,
         source: row.source,
@@ -2554,9 +2555,12 @@ export function createAdminRouter(db) {
       .reduce((acc, p) => acc + Number(p.finalCents || 0), 0);
 
     const firstName = String(pat.name || "").split(/\s+/)[0] || "ola";
+    // [upstream-pront] alergias e remedios estruturados e acesso de emergencia vigente.
+    const extras = await extrasDaFicha(db, req, pat.id);
 
     return res.json({
       clinic: formatClinicBrief(clinic),
+      breakGlass: extras.breakGlass,
       patient: {
         id: pat.id,
         clinicId: pat.clinic_id,
@@ -2565,6 +2569,7 @@ export function createAdminRouter(db) {
         email: pat.email,
         cpf: pat.cpf,
         birthDate: pat.birth_date,
+        ...identificacaoDaLinha(pat), // [upstream-pront]
         stage: pat.stage,
         estimatedValueCents: pat.estimated_value_cents,
         source: pat.source,
@@ -2598,6 +2603,8 @@ export function createAdminRouter(db) {
       },
       appointments,
       clinicalNotes,
+      structuredAllergies: extras.structuredAllergies, // [upstream-pront]
+      structuredMedications: extras.structuredMedications, // [upstream-pront]
       proposals,
       transactions,
       recoveryActions,
@@ -2650,19 +2657,35 @@ export function createAdminRouter(db) {
     const nextTagsJson =
       body.tags !== undefined ? JSON.stringify(sanitizeTags(body.tags)) : current.tags_json;
     const nowIso = new Date().toISOString();
+    // [upstream-pront] identificacao: so o que veio no corpo; CPF/CNS novos nao repetem na clinica.
+    const ident = lerIdentificacao(body, { parcial: true });
+    if (ident.error) return res.status(400).json({ error: ident.error, code: ident.code });
+    const cpfNovo = body.cpf !== undefined ? String(body.cpf).replace(/\D/g, "").slice(0, 14) : "";
+    const docsNovos = { cpf: cpfNovo, cns: ident.set.cns || "" };
 
     // Rechecagem do telefone na mesma transacao do UPDATE (D20): dois PATCH simultaneos.
     const clash = await db.tx(async (tx) => {
       // Todo campo que o corpo nao definiu sai da leitura DENTRO da tx: uma escrita concorrente
       // (POST /patients/:id/stage, triagem publica) nao e sobrescrita por um PATCH que nao a pediu.
-      // Travas (D20, Postgres): o telefone novo na clinica, depois a linha do paciente.
-      if (body.phone !== undefined) await lockResource(tx, "paciente-tel", `${clinic.id}:${nextPhone}`);
+      // Travas (D20, Postgres): o telefone novo (e o CPF/CNS novos) na clinica, depois a linha do paciente.
+      await lockResources(tx, [
+        ...(body.phone !== undefined ? [["paciente-tel", `${clinic.id}:${nextPhone}`]] : []),
+        ...travasDeDocumento(clinic.id, docsNovos),
+      ]);
       const fresco = (await tx.one(`SELECT * FROM patients WHERE id = ? AND clinic_id = ?${forNoKeyUpdate(tx)}`, [current.id, clinic.id])) || current;
       const phoneFinal = body.phone !== undefined ? nextPhone : fresco.phone;
       if (phoneFinal !== fresco.phone) {
         const c = await tx.one("SELECT id, name FROM patients WHERE clinic_id = ? AND phone = ? AND id != ? LIMIT 1", [clinic.id, phoneFinal, current.id]);
         if (c) return c;
       }
+      // Documento so e conferido quando muda (cadastros antigos repetidos ficam como estao).
+      const doc = await documentoRepetido(tx, {
+        clinicId: clinic.id,
+        cpf: cpfNovo && cpfNovo !== fresco.cpf ? cpfNovo : "",
+        cns: docsNovos.cns && docsNovos.cns !== fresco.cns ? docsNovos.cns : "",
+        excetoId: current.id,
+      });
+      if (doc) return { documento: doc };
       let nextStage = fresco.stage;
       let nextStageHistory = fresco.stage_history_json;
       if (body.stage !== undefined && body.stage !== fresco.stage) {
@@ -2717,8 +2740,14 @@ export function createAdminRouter(db) {
         nowIso,
         current.id,
         clinic.id,]);
+      // [upstream-pront] identificacao: so as colunas que vieram no corpo.
+      const cols = Object.keys(ident.set);
+      if (cols.length) {
+        await tx.run(`UPDATE patients SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ? AND clinic_id = ?`, [...cols.map((c) => ident.set[c]), current.id, clinic.id]);
+      }
       return null;
     });
+    if (clash?.documento) return res.status(409).json(RESPOSTA_DOCUMENTO_REPETIDO(clash.documento));
     if (clash?.invalidStage) {
       return res.status(400).json({ error: "Etapa do funil invalida.", code: "INVALID_STAGE" });
     }
@@ -2739,6 +2768,7 @@ export function createAdminRouter(db) {
         email: updated.email,
         cpf: updated.cpf,
         birthDate: updated.birth_date,
+        ...identificacaoDaLinha(updated), // [upstream-pront]
         stage: updated.stage,
         estimatedValueCents: updated.estimated_value_cents,
         source: updated.source,
@@ -2841,8 +2871,13 @@ export function createAdminRouter(db) {
       consultas: await todos("SELECT * FROM appointments WHERE patient_id = ? AND clinic_id = ? ORDER BY starts_at", patient.id, clinic.id),
       prontuario: await todos("SELECT * FROM clinical_notes WHERE patient_id = ? ORDER BY created_at", patient.id),
       problemas: await todos("SELECT * FROM patient_problems WHERE patient_id = ?", patient.id),
-      exames: await todos("SELECT * FROM exames WHERE patient_id = ?", patient.id),
+      exames: (await todos("SELECT * FROM exames WHERE patient_id = ? AND clinic_id = ?", patient.id, clinic.id)).map(({ file_path, ...resto }) => resto),
       anexos: (await todos("SELECT * FROM anexos WHERE patient_id = ?", patient.id)).map(({ file_path, ...resto }) => resto),
+      // [upstream-pront] lista clinica estruturada, consentimentos e documentos emitidos (sem a chave do certificado).
+      alergias_estruturadas: await todos("SELECT * FROM patient_allergies WHERE patient_id = ? AND clinic_id = ?", patient.id, clinic.id),
+      medicamentos_estruturados: await todos("SELECT * FROM patient_medications WHERE patient_id = ? AND clinic_id = ?", patient.id, clinic.id),
+      consentimentos: await todos("SELECT * FROM patient_consents WHERE patient_id = ? AND clinic_id = ? ORDER BY recorded_at DESC", patient.id, clinic.id),
+      documentos: await todos("SELECT id, note_id, kind, verify_code, sha256, signer_name, signer_registry, icp_status, issued_at, signed_at FROM clinical_documents WHERE patient_id = ? AND clinic_id = ?", patient.id, clinic.id),
       propostas: await todos("SELECT * FROM proposals WHERE patient_id = ?", patient.id),
       pagamentos: await todos("SELECT * FROM transactions WHERE patient_id = ? AND clinic_id = ?", patient.id, clinic.id),
       whatsapp: [],
@@ -2923,9 +2958,15 @@ export function createAdminRouter(db) {
   router.post("/patients/:id/notes", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
-    const patient = await db.one("SELECT id, name FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
+    const patient = await db.one("SELECT id, name, address_json FROM patients WHERE id = ? AND clinic_id = ? LIMIT 1", [req.params.id, clinic.id]);
     if (!patient) {
       return res.status(404).json({ error: "Paciente nao encontrado.", code: "NOT_FOUND" });
+    }
+
+    // [upstream-pront] Autoria (CFM): o profissional do registro e o da sessao, nunca um do corpo.
+    const actorProfessionalId = req.professionalId || null;
+    if (body.professionalId && String(body.professionalId).trim() !== (actorProfessionalId || "")) {
+      return res.status(403).json({ error: "O profissional do registro deve ser o profissional vinculado à sua sessão.", code: "NOTE_AUTHOR_MISMATCH" });
     }
 
     const noteType = NOTE_TYPES.has(body.noteType) ? body.noteType : "evolution";
@@ -2937,6 +2978,8 @@ export function createAdminRouter(db) {
     const content = String(body.content || "").trim().slice(0, 8000);
     const cidCode = String(body.cidCode || "").trim().toUpperCase().slice(0, 16);
     const cidLabel = String(body.cidLabel || "").trim().slice(0, 200);
+    const ciap2Code = sanitizeCiap2Code(body.ciap2Code);
+    const ciap2Label = sanitizeCiap2Label(body.ciap2Label);
     const sigtapCode = String(body.sigtapCode || "").replace(/\D/g, "").slice(0, 16);
     const sigtapLabel = String(body.sigtapLabel || "").trim().slice(0, 240);
     const prescription = sanitizePrescriptionItems(body.prescription);
@@ -2948,21 +2991,28 @@ export function createAdminRouter(db) {
         code: "EMPTY_NOTE",
       });
     }
-
-    let professionalId = null;
-    let authorName = String(body.authorName || req.user?.name || "").trim().slice(0, 120);
-    if (body.professionalId) {
-      const prof = await db.one("SELECT id, name FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.professionalId).trim(), clinic.id]);
-      if (prof) {
-        professionalId = prof.id;
-        if (!body.authorName) authorName = prof.name;
-      }
+    // [upstream-pront] Rascunho (editavel) ou finalizada (imutavel; o legado 'signed' vale como finalizada).
+    const noteStatus = body.status === "draft" ? "draft" : "finalized";
+    let encounter;
+    try {
+      encounter = clinicalEncounter(body);
+    } catch (err) {
+      if (err instanceof ErroClinico) return res.status(err.status).json({ error: err.message, code: err.code });
+      throw err;
     }
+
+    const actorProfessional = actorProfessionalId
+      ? await db.one("SELECT id, name, registry FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1", [actorProfessionalId, clinic.id])
+      : null;
+    const professionalId = actorProfessional?.id || null;
+    const authorName = String(actorProfessional?.name || req.user?.name || "").trim().slice(0, 120);
 
     let appointmentId = null;
     if (body.appointmentId) {
-      const appt = await db.one("SELECT id FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1", [String(body.appointmentId).trim(), clinic.id]);
-      if (appt) appointmentId = appt.id;
+      // A consulta precisa ser da clinica e deste paciente.
+      const appt = await db.one("SELECT id FROM appointments WHERE id = ? AND clinic_id = ? AND patient_id = ? LIMIT 1", [String(body.appointmentId).trim(), clinic.id, patient.id]);
+      if (!appt) return res.status(404).json({ error: "Agendamento não encontrado para este paciente.", code: "INVALID_NOTE_APPOINTMENT" });
+      appointmentId = appt.id;
     }
 
     const noteId = makeId("note");
@@ -2982,8 +3032,10 @@ export function createAdminRouter(db) {
         id, clinic_id, patient_id, appointment_id, professional_id,
         author_name, note_type, title, subjective, objective,
         assessment, plan, content, cid_code, cid_label,
-        sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at,
+        ciap2_code, ciap2_label, status, finalized_at, finalized_by_user_id,
+        encounter_at, encounter_modality, telemedicine_acknowledged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [noteId,
       clinic.id,
       patient.id,
@@ -3003,14 +3055,30 @@ export function createAdminRouter(db) {
       sigtapLabel,
       JSON.stringify(prescription),
       JSON.stringify(bodyMarks),
-      nowIso,]);
+      nowIso,
+      ciap2Code,
+      ciap2Label,
+      noteStatus,
+      noteStatus === "finalized" ? nowIso : null,
+      noteStatus === "finalized" ? req.user?.id || null : null,
+      encounter.at,
+      encounter.modality,
+      encounter.acknowledgedAt,]);
 
-    await db.run("UPDATE patients SET updated_at = ? WHERE id = ?", [nowIso, patient.id]);
+    await db.run("UPDATE patients SET updated_at = ? WHERE id = ? AND clinic_id = ?", [nowIso, patient.id, clinic.id]);
     try {
       await touchProblemFromNote(db, { clinicId: clinic.id, patientId: patient.id, cidCode, cidLabel, by: authorName, at: nowIso });
     } catch {
       /* lista de problemas e um extra: nao derruba a evolucao */
     }
+    // [upstream-pront] trilha de alerta CDS ignorado e de receita controlada.
+    const regulatory = await auditarPrescricao(db, req, {
+      noteId,
+      patientId: patient.id,
+      prescription,
+      patientAddress: String(body.patientAddress || "").trim() || formatAddressOneLine(safeJsonParse(patient.address_json, {})),
+      signerRegistry: actorProfessional?.registry || "",
+    });
 
     const created = await db.one(`
         SELECT n.*, pr.name AS professional_name, pr.role AS professional_role, pr.registry AS professional_registry
@@ -3019,78 +3087,124 @@ export function createAdminRouter(db) {
         WHERE n.id = ?
       `, [noteId]);
 
-    return res.status(201).json({ note: formatClinicalNote(created) });
+    return res.status(201).json({ note: formatClinicalNote(created), regulatory });
   });
 
   /**
    * PATCH /api/admin/patients/:id/notes/:noteId
+   * [upstream-pront] So rascunho e editavel; finalizada e imutavel (registre um adendo).
    */
   router.patch("/patients/:id/notes/:noteId", async (req, res) => {
     const clinic = req.clinic;
     const body = req.body || {};
-    const current = await db.one("SELECT * FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1", [req.params.noteId, req.params.id, clinic.id]);
-    if (!current) {
-      return res.status(404).json({ error: "Registro clinico nao encontrado.", code: "NOT_FOUND" });
-    }
+    const out = await db.tx(async (tx) => {
+      // Releitura travada (D20): duas edicoes (ou edicao e finalizacao) nao se atropelam.
+      const current = await tx.one(`SELECT * FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1${forNoKeyUpdate(tx)}`, [req.params.noteId, req.params.id, clinic.id]);
+      if (!current) return { status: 404, body: { error: "Registro clinico nao encontrado.", code: "NOT_FOUND" } };
+      if (!evolucaoEditavel(current)) {
+        return { status: 409, body: { error: "Registro clínico finalizado é imutável. Registre um adendo ou retificação.", code: "NOTE_SIGNED_IMMUTABLE" } };
+      }
+      if (current.professional_id && current.professional_id !== (req.professionalId || "")) {
+        return { status: 403, body: { error: "Só o autor edita o rascunho.", code: "NOTE_AUTHOR_MISMATCH" } };
+      }
+      let encounter;
+      try {
+        encounter = clinicalEncounter(body, current);
+      } catch (err) {
+        if (err instanceof ErroClinico) return { status: err.status, body: { error: err.message, code: err.code } };
+        throw err;
+      }
+      const nextPrescriptionJson =
+        body.prescription !== undefined
+          ? JSON.stringify(sanitizePrescriptionItems(body.prescription))
+          : current.prescription_json;
+      const finalizar = body.status !== "draft";
+      const nowIso = new Date().toISOString();
 
-    const nextPrescriptionJson =
-      body.prescription !== undefined
-        ? JSON.stringify(sanitizePrescriptionItems(body.prescription))
-        : current.prescription_json;
-
-    await db.run(`
-      UPDATE clinical_notes
-      SET
-        note_type = ?,
-        title = ?,
-        subjective = ?,
-        objective = ?,
-        assessment = ?,
-        plan = ?,
-        content = ?,
-        cid_code = ?,
-        cid_label = ?,
-        sigtap_code = ?,
-        sigtap_label = ?,
-        prescription_json = ?,
-        body_marks_json = ?
-      WHERE id = ?
-    `, [NOTE_TYPES.has(body.noteType) ? body.noteType : current.note_type,
-      body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
-      body.subjective !== undefined ? String(body.subjective).trim().slice(0, 4000) : current.subjective,
-      body.objective !== undefined ? String(body.objective).trim().slice(0, 4000) : current.objective,
-      body.assessment !== undefined ? String(body.assessment).trim().slice(0, 4000) : current.assessment,
-      body.plan !== undefined ? String(body.plan).trim().slice(0, 4000) : current.plan,
-      body.content !== undefined ? String(body.content).trim().slice(0, 8000) : current.content,
-      body.cidCode !== undefined ? String(body.cidCode).trim().toUpperCase().slice(0, 16) : current.cid_code,
-      body.cidLabel !== undefined ? String(body.cidLabel).trim().slice(0, 200) : current.cid_label,
-      body.sigtapCode !== undefined ? String(body.sigtapCode).replace(/\D/g, "").slice(0, 16) : current.sigtap_code,
-      body.sigtapLabel !== undefined ? String(body.sigtapLabel).trim().slice(0, 240) : current.sigtap_label,
-      nextPrescriptionJson,
-      body.bodyMarks !== undefined ? JSON.stringify(sanitizeBodyMarks(body.bodyMarks)) : current.body_marks_json,
-      current.id,]);
+      await tx.run(`
+        UPDATE clinical_notes
+        SET
+          note_type = ?,
+          title = ?,
+          subjective = ?,
+          objective = ?,
+          assessment = ?,
+          plan = ?,
+          content = ?,
+          cid_code = ?,
+          cid_label = ?,
+          sigtap_code = ?,
+          sigtap_label = ?,
+          prescription_json = ?,
+          body_marks_json = ?,
+          ciap2_code = ?,
+          ciap2_label = ?,
+          status = ?,
+          finalized_at = ?,
+          finalized_by_user_id = ?,
+          encounter_at = ?,
+          encounter_modality = ?,
+          telemedicine_acknowledged_at = ?
+        WHERE id = ? AND clinic_id = ?
+      `, [NOTE_TYPES.has(body.noteType) ? body.noteType : current.note_type,
+        body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
+        body.subjective !== undefined ? String(body.subjective).trim().slice(0, 4000) : current.subjective,
+        body.objective !== undefined ? String(body.objective).trim().slice(0, 4000) : current.objective,
+        body.assessment !== undefined ? String(body.assessment).trim().slice(0, 4000) : current.assessment,
+        body.plan !== undefined ? String(body.plan).trim().slice(0, 4000) : current.plan,
+        body.content !== undefined ? String(body.content).trim().slice(0, 8000) : current.content,
+        body.cidCode !== undefined ? String(body.cidCode).trim().toUpperCase().slice(0, 16) : current.cid_code,
+        body.cidLabel !== undefined ? String(body.cidLabel).trim().slice(0, 200) : current.cid_label,
+        body.sigtapCode !== undefined ? String(body.sigtapCode).replace(/\D/g, "").slice(0, 16) : current.sigtap_code,
+        body.sigtapLabel !== undefined ? String(body.sigtapLabel).trim().slice(0, 240) : current.sigtap_label,
+        nextPrescriptionJson,
+        body.bodyMarks !== undefined ? JSON.stringify(sanitizeBodyMarks(body.bodyMarks)) : current.body_marks_json,
+        body.ciap2Code !== undefined ? sanitizeCiap2Code(body.ciap2Code) : current.ciap2_code || "",
+        body.ciap2Label !== undefined ? sanitizeCiap2Label(body.ciap2Label) : current.ciap2_label || "",
+        finalizar ? "finalized" : "draft",
+        finalizar ? nowIso : null,
+        finalizar ? req.user?.id || null : null,
+        encounter.at,
+        encounter.modality,
+        encounter.acknowledgedAt,
+        current.id,
+        clinic.id,]);
+      return { status: 200, id: current.id, finalizar, prescription: safeJsonParse(nextPrescriptionJson, []), patientId: current.patient_id };
+    });
+    if (out.status !== 200) return res.status(out.status).json(out.body);
 
     const updated = await db.one(`
         SELECT n.*, pr.name AS professional_name, pr.role AS professional_role, pr.registry AS professional_registry
         FROM clinical_notes n
         LEFT JOIN professionals pr ON pr.id = n.professional_id
         WHERE n.id = ?
-      `, [current.id]);
+      `, [out.id]);
+    const regulatory = out.finalizar
+      ? await auditarPrescricao(db, req, { noteId: out.id, patientId: out.patientId, prescription: out.prescription, signerRegistry: updated?.professional_registry || "" })
+      : null;
 
-    return res.json({ note: formatClinicalNote(updated) });
+    return res.json({ note: formatClinicalNote(updated), regulatory });
   });
 
   /**
    * DELETE /api/admin/patients/:id/notes/:noteId
+   * [upstream-pront] So rascunho sai; finalizada fica no prontuario (registre um adendo).
    */
   router.delete("/patients/:id/notes/:noteId", async (req, res) => {
     const clinic = req.clinic;
-    const current = await db.one("SELECT id FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1", [req.params.noteId, req.params.id, clinic.id]);
-    if (!current) {
-      return res.status(404).json({ error: "Registro clinico nao encontrado.", code: "NOT_FOUND" });
-    }
-    await db.run("DELETE FROM clinical_notes WHERE id = ?", [current.id]);
-    return res.json({ ok: true, id: current.id });
+    const out = await db.tx(async (tx) => {
+      const current = await tx.one(`SELECT id, status, professional_id FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1${forUpdate(tx)}`, [req.params.noteId, req.params.id, clinic.id]);
+      if (!current) return { status: 404, body: { error: "Registro clinico nao encontrado.", code: "NOT_FOUND" } };
+      if (!evolucaoEditavel(current)) {
+        return { status: 409, body: { error: "Registro clínico finalizado não pode ser apagado. Registre um adendo.", code: "NOTE_SIGNED_IMMUTABLE" } };
+      }
+      if (current.professional_id && current.professional_id !== (req.professionalId || "")) {
+        return { status: 403, body: { error: "Só o autor apaga o rascunho.", code: "NOTE_AUTHOR_MISMATCH" } };
+      }
+      await tx.run("DELETE FROM clinical_notes WHERE id = ? AND clinic_id = ?", [current.id, clinic.id]);
+      return { status: 200, body: { ok: true, id: current.id } };
+    });
+    return res.status(out.status).json(out.body);
   });
 
   /**

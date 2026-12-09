@@ -45,7 +45,7 @@ export const FEATURE_MAP = [
   { re: /^\/api\/v1(\/|$)/, features: ["api"] },
   // D13: o prontuario (notas, problemas, exames e anexos) nunca fica ilegivel por causa do plano;
   // fora do plano, so a escrita e barrada.
-  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas)(\/|$)/, features: ["prontuario"], soEscrita: true },
+  { re: /^\/api\/admin\/patients\/[^/]+\/(notes|problemas|allergies|medications|consents)(\/|$)/, features: ["prontuario"], soEscrita: true },
   { re: /^\/api\/admin\/(exames|anexos)(\/|$)/, features: ["prontuario"], soEscrita: true },
   // Revisao M11 (contas I1): o assistente de IA do atendimento e do recurso `ia`; antes da regra da fila.
   { re: /^\/api\/admin\/fila\/[^/]+\/ia$|^\/api\/admin\/fila\/ia-medico$/, features: ["recepcao", "ia"] },
