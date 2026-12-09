@@ -113,17 +113,20 @@ test("evolucao vazia continua recusada, mesmo com a especialidade escolhida", as
 });
 
 test("PATCH troca a especialidade e os dados; sem os campos, preserva", async () => {
-  const criada = await nota({ specialtyKey: "fisioterapia", specialtyData: { evaDor: 7 } });
+  // [integracao] com a PRONT, so o rascunho e editavel (PATCH sem status "draft" finaliza).
+  const criada = await nota({ status: "draft", specialtyKey: "fisioterapia", specialtyData: { evaDor: 7 } });
   const id = criada.json.note.id;
   const patch = async (body) => {
     const r = await fetch(`${base}/api/admin/patients/${patientId}/notes/${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
     return { status: r.status, json: await r.json() };
   };
-  const sem = await patch({ plan: "alongamento" });
+  const sem = await patch({ status: "draft", plan: "alongamento" });
   assert.equal(sem.status, 200, JSON.stringify(sem.json));
   assert.equal(sem.json.note.specialtyKey, "fisioterapia");
   assert.equal(sem.json.note.specialtyData.evaDor, 7);
   const com = await patch({ specialtyKey: "cardiologia", specialtyData: { fc: "80" } });
+  assert.equal(com.status, 200, JSON.stringify(com.json));
+  assert.equal(com.json.note.status, "finalized");
   assert.equal(com.json.note.specialtyKey, "cardiologia");
   assert.deepEqual(com.json.note.specialtyData, { fc: "80" });
 });
