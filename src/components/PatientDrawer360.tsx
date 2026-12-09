@@ -38,6 +38,7 @@ import { accessesOf, canSeeClinical } from "../lib/spaces";
 import { ApiError, type StructuredAllergy, type StructuredMedication } from "../lib/api";
 import type { RxDraftItem } from "../lib/cds-farmaco";
 import { ConsentimentosPanel } from "./ConsentimentosPanel";
+import { PrefeituraPadrao } from "./prontuario/PrefeituraPadrao"; // [integracao]
 import { ClinicalProvenancePanel } from "./especialidades/ClinicalProvenancePanel";
 import { QuebraDeVidro } from "./prontuario/QuebraDeVidro";
 import { IdentificacaoCampos, identDoPaciente, identParaApi, identVazia, type IdentificacaoApi } from "./prontuario/IdentificacaoPaciente";
@@ -63,6 +64,7 @@ interface PatientDetailPayload {
     email?: string;
     cpf?: string;
     birthDate?: string;
+    contractId?: string | null; // [integracao] prefeitura padrao
     stage: string;
     estimatedValueCents: number;
     source?: string;
@@ -251,6 +253,7 @@ export const PatientDrawer360: React.FC<{
   const [cdsJustificativa, setCdsJustificativa] = useState("");
   const [atend, setAtend] = useState(atendimentoVazio());
   const [ident, setIdent] = useState(identVazia());
+  const [contractId, setContractId] = useState(""); // [integracao] prefeitura padrao
   const [scopeRestricted, setScopeRestricted] = useState<string | null>(null);
 
   // Nova Proposta
@@ -280,6 +283,7 @@ export const PatientDrawer360: React.FC<{
       setData(res);
       const p = res.patient;
       setIdent(identDoPaciente(p));
+      setContractId(p.contractId || ""); // [integracao]
       setForm({
         name: p.name || "",
         phone: mascaraTelefone(p.phone || ""),
@@ -458,6 +462,8 @@ export const PatientDrawer360: React.FC<{
         birthDate: form.birthDate,
         ...identParaApi(ident), // [upstream-pront]
       };
+      // [integracao] prefeitura padrao: so quando mudou (a recepcao sem acesso aos convenios nao mexe).
+      if (contractId !== (patient.contractId || "")) cadastro.contractId = contractId || null;
       if (canMoney) cadastro.estimatedValueCents = valCents;
       if (clinical) {
         Object.assign(cadastro, {
@@ -879,6 +885,7 @@ export const PatientDrawer360: React.FC<{
                       </div>
                       {/* [upstream-pront] identificacao CADSUS: sexo, CNS, mae, endereco, contato */}
                       <IdentificacaoCampos value={ident} onChange={setIdent} />
+                      <PrefeituraPadrao value={contractId} onChange={setContractId} />
                       {canMoney && (
                       <div>
                         <label className="field-label">Valor estimado (R$)</label>
