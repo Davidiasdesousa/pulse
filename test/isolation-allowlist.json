@@ -6,6 +6,10 @@
     "codigo": {
       "valor": "0301010072",
       "motivo": "codigo SIGTAP/CID: tabela global do SUS, sem dono; a rota so roda a passada 1 (X-Clinic-Id de B)"
+    },
+    "sigtap": {
+      "valor": "0301010072",
+      "motivo": "codigo SIGTAP da regra do BPA (tabela global do SUS); a regra gravada e sempre da clinica do pedido (clinic_id da sessao), nunca de outra"
     }
   },
   "semCorpoCruzado": {
@@ -40,6 +44,12 @@
     "POST /api/auth/demo-login": "login da clinica demo (desligado sem PULSO_DEMO); entra so na clinica demo",
     "POST /api/auth/password": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
     "POST /api/auth/logout": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
-    "POST /api/auth/logout-all": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)"
+    "POST /api/auth/logout-all": "conta do proprio usuario (sessao ou token de uso unico com hash e prazo); nao recebe id de clinica nem devolve dado de clinica. Coberto em cadastro.test, conta-tokens.test e auth-async.test; no host de clinica da 404 (passada 4d)",
+    "GET /api/auth/2fa/status": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test",
+    "POST /api/auth/2fa/setup": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test",
+    "POST /api/auth/2fa/enable": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test",
+    "POST /api/auth/2fa/disable": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test",
+    "POST /api/auth/session/lock": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test",
+    "POST /api/auth/session/unlock": "[upstream-seg] conta e sessao do proprio usuario (2FA e bloqueio da tela): le e grava so a linha do usuario da sessao (e a propria sessao); nao recebe id de clinica nem devolve dado de clinica; sessao de suporte da 403. Coberto em seg-conta.test"
   }
 }

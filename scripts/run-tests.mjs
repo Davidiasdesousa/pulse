@@ -1694,7 +1694,7 @@ try {
     const service = await db.one("SELECT id, price_cents FROM services WHERE clinic_id = ? AND price_cents > 0 LIMIT 1", [clinicA.id]);
 
     // Acessos: medico sem cadastro na agenda ganha um na hora, com o nome dele; dono nunca perde a gestao.
-    const noProf = await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"] }) });
+    const noProf = await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"], cboCode: "2251-25" }) });
     assert.equal(noProf.status, 200, JSON.stringify(noProf.json));
     assert.equal(noProf.json.professionalCreated, true);
     const autoProf = await db.one("SELECT * FROM professionals WHERE id = ?", [noProf.json.professionalId]);
@@ -1709,7 +1709,7 @@ try {
     assert.equal((await httpJson(`/api/admin/acessos/${caioId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["profissional"], professionalId: prof.id }) })).status, 200);
     assert.equal((await httpJson(`/api/admin/acessos/${liaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["enfermagem"] }) })).status, 200);
     // Sem "profissional", professionalId "new" cria o cadastro da agenda: a resposta nao muda, mas a auditoria registra.
-    const semConsultorio = await httpJson(`/api/admin/acessos/${ritaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"], professionalId: "new" }) });
+    const semConsultorio = await httpJson(`/api/admin/acessos/${ritaId}`, { method: "PUT", headers: H, body: JSON.stringify({ accesses: ["recepcao"], professionalId: "new", cboCode: "2251-25" }) });
     assert.equal(semConsultorio.status, 200, JSON.stringify(semConsultorio.json));
     assert.equal(semConsultorio.json.professionalCreated, false);
     assert.ok(semConsultorio.json.professionalId);
@@ -2010,7 +2010,7 @@ try {
     const doc = await httpJson("/api/admin/acessos", {
       method: "POST",
       headers: H,
-      body: JSON.stringify({ name: "Dra. Marta Lins", email: "marta@clinica-a.com", password: "senha-inicial-forte", accesses: ["profissional"], professionalRole: "Dermatologista", registry: "CRM-SP 123456" }),
+      body: JSON.stringify({ name: "Dra. Marta Lins", email: "marta@clinica-a.com", password: "senha-inicial-forte", accesses: ["profissional"], professionalRole: "Dermatologista", registry: "CRM-SP 123456", cboCode: "2251-25" }),
     });
     assert.equal(doc.status, 201, JSON.stringify(doc.json));
     assert.equal(doc.json.professionalCreated, true);
@@ -2022,7 +2022,7 @@ try {
     assert.equal((await db.one("SELECT professional_id FROM clinic_members WHERE user_id = ?", [doc.json.id])).professional_id, marta.id);
     // Senha fraca: nada é criado (nem o cadastro da agenda).
     const antes = (await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [clinicA.id])).n;
-    const fraca = await httpJson("/api/admin/acessos", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Fraco", email: "fraco@clinica-a.com", password: "123", accesses: ["profissional"] }) });
+    const fraca = await httpJson("/api/admin/acessos", { method: "POST", headers: H, body: JSON.stringify({ name: "Dr. Fraco", email: "fraco@clinica-a.com", password: "123", accesses: ["profissional"], cboCode: "2251-25" }) });
     assert.equal(fraca.status, 400);
     assert.equal((await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [clinicA.id])).n, antes);
     // Recepção não ganha cadastro na agenda.
@@ -2559,12 +2559,12 @@ try {
       const st2 = await httpJson("/api/admin/primeiro-acesso", { headers: JC });
       assert.equal(st2.json.modo, "completar", JSON.stringify(st2.json));
       assert.equal(st2.json.clinica.nome, "Clínica Bem Viver");
-      const eu = await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "CRM-SP 1234" }) });
+      const eu = await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "CRM-SP 1234", cboCode: "2251-24" }) });
       assert.equal(eu.status, 200, eu.text);
       const m = await db.one("SELECT accesses, professional_id FROM clinic_members WHERE user_id = ? AND clinic_id = ?", [novoId, cid]);
       assert.ok(m.professional_id && m.accesses.includes("gestao") && m.accesses.includes("profissional"), JSON.stringify(m));
       // De novo não duplica o cadastro.
-      await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "" }) });
+      await httpJson("/api/admin/primeiro-acesso/eu-atendo", { method: "POST", headers: JC, body: JSON.stringify({ funcao: "Pediatra", registro: "", cboCode: "2251-24" }) });
       assert.equal((await db.one("SELECT COUNT(*) AS n FROM professionals WHERE clinic_id = ?", [cid])).n, 1);
       const fim = await httpJson("/api/admin/primeiro-acesso/concluir", { method: "POST", headers: JC, body: "{}" });
       assert.equal(fim.status, 200);

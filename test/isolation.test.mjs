@@ -39,6 +39,7 @@ import { createEvolutionClient } from "../server/wa/evolution-client.mjs";
 import { criarEvolutionFalsa } from "./helpers/evolution-falso.mjs";
 import { exportarConta, linkDoPacote, montarPacote } from "../server/lgpd/exportacao.mjs";
 import { lerZip } from "../server/lgpd/zip.mjs";
+import { certificadoAutoassinado } from "./helpers/certificado.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWLIST = JSON.parse(fs.readFileSync(path.join(__dirname, "isolation-allowlist.json"), "utf8"));
@@ -192,6 +193,11 @@ const RECURSO_DO_ID = {
   "api-keys": "apiKey",
   webhooks: "webhook",
   contracts: "contract",
+  // [upstream-sus] BPA automatico e dados do profissional
+  remessas: "bpaRemessa",
+  prefeituras: "convenio",
+  "bpa-professionals": "professional",
+  profissionais: "professional",
 };
 const RECURSO_DO_PARAM = {
   noteId: "note",
@@ -203,6 +209,10 @@ const RECURSO_DO_PARAM = {
   file: "mediaFile",
   domain: "domain",
   jobId: "susSyncJob",
+  // [upstream-pront] lista clinica estruturada e certificado A1.
+  allergyId: "allergy",
+  medId: "medication",
+  certId: "certificate",
 };
 /** Parametros que nao sao dado de clinica (tabela global do SUS): so a passada 1 vale. */
 const PARAMS_GLOBAIS = new Set(Object.keys(ALLOWLIST.parametrosGlobais || {}));
@@ -277,10 +287,30 @@ const CORPO_POR_ROTA = {
   "POST /api/admin/whatsapp/conversations/:id/ai": { paused: true },
   "POST /api/admin/anexos": { file: { name: "laudo.pdf", mime: "application/pdf", dataBase64: () => PDF("anexo de teste").toString("base64") } },
   "POST /api/admin/sus/sync": { source: "local" },
+  // [upstream-sus] CBO obrigatorio no cadastro de profissional.
+  "POST /api/admin/studio/professionals": { cboCode: "2251-25" },
+  "POST /api/admin/primeiro-acesso/eu-atendo": { cboCode: "2251-25" },
+  "PATCH /api/admin/sus/bpa-professionals/:id": { cns: "" },
+  "PUT /api/admin/sus/bpa/cnes": { cnes: "1234567" },
+  "PUT /api/admin/sus/bpa-settings": { responsibleName: "Clinica A", responsibleAcronym: "CLA", responsibleDocument: "11222333000181", destinationName: "SECRETARIA MUNICIPAL DE SAUDE", destinationIndicator: "M", systemVersion: "BIO1" },
   // M5-T2: WhatsApp gerenciado contra a Evolution falsa (sem rede; nao le id).
   "POST /api/admin/whatsapp/connect": { provider: "evolution_managed" },
   "POST /api/admin/exames/:id/chegou": { file: { name: "resultado.pdf", mime: "application/pdf", dataBase64: () => PDF("resultado de teste").toString("base64") } },
+  // [upstream-pront] autoria e a da sessao (o dono da suite nao atende): sem professionalId no corpo valido.
+  "POST /api/admin/patients/:id/notes": { professionalId: undefined },
+  "POST /api/admin/patients/:id/notes/:noteId/amendments": { professionalId: undefined, reason: "Complemento", content: "Adendo de teste" },
+  "POST /api/admin/patients/:id/notes/:noteId/documents": { kind: "receita" },
+  "POST /api/admin/patients/:id/allergies": { substance: "Penicilina", severity: "grave" },
+  "PATCH /api/admin/patients/:id/allergies/:allergyId": { status: "inativo" },
+  "POST /api/admin/patients/:id/medications": { name: "Metformina", dosage: "850 mg" },
+  "PATCH /api/admin/patients/:id/medications/:medId": { status: "suspenso" },
+  "POST /api/admin/patients/:id/consents": { category: "communication_whatsapp", status: "granted" },
+  "POST /api/admin/patients/:id/break-glass": { reason: "Emergencia clinica de teste" },
+  "POST /api/admin/certificates/mine": { certPem: () => A1_DA_SUITE().certPem, keyPem: () => A1_DA_SUITE().keyPem },
 };
+/** Um A1 so para as escritas da suite (gerar RSA a cada chamada e caro). */
+let a1DaSuite = null;
+const A1_DA_SUITE = () => (a1DaSuite ||= certificadoAutoassinado({ subjectCn: "Dra Suite de Isolamento" }));
 /** Recurso do caminho nas escritas de A, quando o padrao nao serve (ex.: so rascunho aceita PUT). */
 const RECURSO_A_POR_ROTA = {
   "PUT /api/admin/contracts/:id": { id: "contractDraft" },
@@ -325,7 +355,7 @@ const corpoDe = (rota) =>
 
 // Campos que cada rota le: os nomes no codigo do handler e das funcoes exportadas que ele chama.
 // Handler que repassa o corpo inteiro a outra funcao recebe todos os campos.
-const MODULOS_SERVIDOR = ["routes-growth", "routes-admin", "routes-gestao", "routes-whatsapp", "routes-public", "routes-sus", "fila", "problemas", "midia", "primeiro-acesso", "atendimento", "whatsapp", "ai", "auth", "sus-clinica", "pix", "webhooks", "security"];
+const MODULOS_SERVIDOR = ["routes-growth", "routes-admin", "routes-gestao", "routes-whatsapp", "routes-public", "routes-sus", "fila", "problemas", "midia", "primeiro-acesso", "atendimento", "whatsapp", "ai", "auth", "sus-clinica", "pix", "webhooks", "security", "prontuario", "identidade-paciente"];
 const HELPERS = new Map();
 async function carregarHelpers() {
   for (const m of MODULOS_SERVIDOR) {
@@ -376,7 +406,7 @@ async function montarClinica(lado, ctx) {
   const marca = lado === "A" ? MARCA_A : MARCA_B;
   const fone = lado === "A" ? FONE_A : FONE_B;
   const ids = { clinic: ctx.clinicId, user: ctx.userId };
-  const prof = await ok("POST", "/api/admin/studio/professionals", ctx, { name: `Dra ${marca}`, role: `Clinica ${marca}`, bio: marca });
+  const prof = await ok("POST", "/api/admin/studio/professionals", ctx, { name: `Dra ${marca}`, role: `Clinica ${marca}`, bio: marca, cboCode: "2251-25" });
   ids.professional = prof.professional.id;
   const svc = await ok("POST", "/api/admin/studio/services", ctx, { name: `Consulta ${marca}`, description: marca, priceCents: 20000, durationMin: 30 });
   ids.service = svc.service.id;
@@ -398,10 +428,20 @@ async function montarClinica(lado, ctx) {
     title: `Consulta ${marca}`,
   });
   ids.appointment = apt.appointment.id;
-  const nota = await ok("POST", `/api/admin/patients/${ids.patient}/notes`, ctx, { title: `Evolucao ${marca}`, content: marca, subjective: marca });
+  const nota = await ok("POST", `/api/admin/patients/${ids.patient}/notes`, ctx, { title: `Evolucao ${marca}`, content: marca, subjective: marca, specialtyKey: "odontologia", specialtyData: { obs: marca } });
   ids.note = nota.note?.id || (await db.one("SELECT id FROM clinical_notes WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1", [ids.patient])).id;
   await ok("POST", `/api/admin/patients/${ids.patient}/problemas`, ctx, { label: `Dor ${marca}`, note: marca });
   ids.problem = (await db.one("SELECT id FROM patient_problems WHERE patient_id = ? LIMIT 1", [ids.patient])).id;
+  // [upstream-pront] alergia e remedio estruturados, consentimento, quebra de vidro, certificado A1
+  // (chave cifrada pelo cofre) e documento assinado da evolucao.
+  ids.allergy = (await ok("POST", `/api/admin/patients/${ids.patient}/allergies`, ctx, { substance: `Dipirona ${marca}`, reaction: marca, severity: "grave" })).allergy.id;
+  ids.medication = (await ok("POST", `/api/admin/patients/${ids.patient}/medications`, ctx, { name: `Losartana ${marca}`, dosage: "50 mg" })).medication.id;
+  await ok("POST", `/api/admin/patients/${ids.patient}/consents`, ctx, { category: "procedure", status: "granted", scopeDetail: `Procedimento ${marca}` });
+  await ok("POST", `/api/admin/patients/${ids.patient}/break-glass`, ctx, { reason: `Emergencia clinica ${marca}` });
+  ids.certificate = (await ok("POST", "/api/admin/certificates/mine", ctx, { ...certificadoAutoassinado({ subjectCn: `Dra ${marca}` }), label: `A1 ${marca}` })).certificate.id;
+  const documento = await ok("POST", `/api/admin/patients/${ids.patient}/notes/${ids.note}/documents`, ctx, { kind: "receita" });
+  assert.equal(documento.document.cryptoVerified, true, "documento assinado com o A1");
+  ids.verifyCode = documento.document.verifyCode;
   const prop = await ok("POST", `/api/admin/patients/${ids.patient}/proposals`, ctx, {
     title: `Plano ${marca}`,
     notes: marca,
@@ -512,6 +552,27 @@ async function montarClinica(lado, ctx) {
   await storage.put(storageKey(ctx.clinicId, "site", ids.sitePhoto), PNG, { contentType: "image/png" });
   // Sincronizacao DATASUS pedida pela clinica (fila sus.sync): o ticket do job e so dela.
   ids.susSyncJob = (await ok("POST", "/api/admin/sus/sync", ctx, { source: "local" }, [202])).jobId;
+  // [upstream-sus] BPA automatico: evolucao com SIGTAP (entra na producao do mes), regra,
+  // atendimento fora do lote, configuracao da prefeitura, prefeitura padrao do paciente,
+  // autorizacao da consulta e uma remessa com o arquivo no storage da clinica.
+  await db.run("UPDATE clinical_notes SET sigtap_code = '0301010072', sigtap_label = ? WHERE id = ?", [`Consulta ${marca}`, ids.note]);
+  await db.run("UPDATE patients SET contract_id = ? WHERE id = ?", [ids.convenio, ids.patient]);
+  await db.run("UPDATE appointments SET sus_autorizacao = ? WHERE id = ?", [marca, ids.appointment]);
+  await db.run("UPDATE clinics SET cnes = ?, cnpj = ?, bpa_responsible_name = ? WHERE id = ?", [lado === "A" ? "1111111" : "2222222", "", `Resp ${marca}`.slice(0, 30), ctx.clinicId]);
+  await db.run("INSERT INTO bpa_regras (clinic_id, sigtap_code, carater, servico, classificacao, quantidade, updated_at) VALUES (?, '0301010072', '01', '', '', '', ?)", [ctx.clinicId, agora]);
+  await db.run("INSERT INTO bpa_fora (clinic_id, note_id, reason, user_id, created_at) VALUES (?, ?, ?, NULL, ?)", [ctx.clinicId, ids.note, `Fora ${marca}`, agora]);
+  await db.run(
+    "INSERT INTO bpa_contratos (contract_id, clinic_id, destino_nome, destino_indicador, municipio_ibge, mapeamento_json, updated_at) VALUES (?, ?, ?, 'M', '', ?, ?)",
+    [ids.convenio, ctx.clinicId, `SECRETARIA ${marca}`, JSON.stringify({ situacao_rua: { origem: "fixo", valor: "N" } }), agora],
+  );
+  ids.bpaRemessa = `bpa_iso_${lado}_${rand}`;
+  const chaveBpa = storageKey(ctx.clinicId, "bpa", `${ids.bpaRemessa}.txt`);
+  await storage.put(chaveBpa, Buffer.from(`01#BPA#203003 ${marca}\r\n`, "latin1"), { contentType: "text/plain" });
+  await db.run(
+    `INSERT INTO bpa_remessas (id, clinic_id, competencia, versao, contract_id, file_name, storage_key, size_bytes, sha256, record_count, sheet_count, control, value_cents, note_ids_json, created_by, created_at)
+     VALUES (?, ?, '203003', 1, ?, ?, ?, 10, 'x', 1, 1, '1111', 0, ?, ?, ?)`,
+    [ids.bpaRemessa, ctx.clinicId, ids.convenio, `BPA-203003-${marca}.txt`, chaveBpa, JSON.stringify([ids.note]), ctx.userId, agora],
+  );
   ids.message = `msg_iso_${lado}_${rand}`;
   await db.run(
     "INSERT INTO wa_messages (id, clinic_id, contact_id, direction, body, status, meta_json, created_at) VALUES (?, ?, ?, 'in', ?, 'received', ?, ?)",

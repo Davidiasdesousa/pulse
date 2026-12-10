@@ -52,6 +52,7 @@ export const SPACES: Record<Access, SpaceDef> = {
       "conversas",
       "radar",
       "sus",
+      "bpa", // [upstream-sus]
       "financeiro",
       "servicos",
       "contratos",

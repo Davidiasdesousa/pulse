@@ -16,6 +16,7 @@ import { AdminShell, type AdminShellBadges } from "./components/AdminShell";
 import { AuthGate } from "./components/AuthGate";
 import { PulsoLogo } from "./components/PulsoLogo";
 import { PrimeiroAcesso } from "./components/PrimeiroAcesso";
+import { NovidadesPortao } from "./components/novidades/NovidadesPortao"; // [upstream-esp]
 import type { PrimeiroAcesso as PrimeiroAcessoStatus } from "./lib/api";
 import { ClinicLandingPage } from "./pages/ClinicLandingPage";
 import { contaRotaDe } from "./lib/conta-rotas"; // [trilha B] M6
@@ -26,6 +27,9 @@ import { FaixaSuporte } from "./components/FaixaSuporte"; // [trilha B] M6-T9
 import type { Impersonacao } from "./lib/api-platform"; // [trilha B] M6-T9
 import { SuporteEncerrado } from "./components/SuporteEncerrado"; // [trilha B] M6-T9
 import { FaixaCobranca } from "./components/FaixaCobranca"; // [trilha B] M7-T8
+import { SessionLockOverlay } from "./components/SessionLockOverlay"; // [upstream-seg]
+import { AvisoDoisFatores } from "./components/AvisoDoisFatores"; // [upstream-seg]
+import { useBloqueioSessao } from "./lib/bloqueio-sessao"; // [upstream-seg]
 const MinhaConta = lazy(() => import("./pages/MinhaConta").then((m) => ({ default: m.MinhaConta }))); // [trilha B] M6-T10
 const SuperadminApp = lazy(() => import("./superadmin/Shell").then((m) => ({ default: m.SuperadminApp }))); // [trilha B] M6-T8
 const SitePlataforma = lazy(() => import("./pages/SitePlataforma").then((m) => ({ default: m.SitePlataforma }))); // [trilha B] M8-T6
@@ -57,6 +61,8 @@ const AdminRadar = lazy(() =>
 const AdminSusRadar = lazy(() =>
   import("./pages/AdminSusRadar").then((m) => ({ default: m.AdminSusRadar })),
 );
+// [upstream-sus] BPA automático
+const AdminBpa = lazy(() => import("./pages/AdminBpa").then((m) => ({ default: m.AdminBpa })));
 const AdminFinance = lazy(() =>
   import("./pages/AdminFinance").then((m) => ({ default: m.AdminFinance })),
 );
@@ -129,6 +135,15 @@ export const App: React.FC = () => {
   const [adminRefreshing, setAdminRefreshing] = useState<boolean>(false);
   const [primeiroAcesso, setPrimeiroAcesso] = useState<PrimeiroAcessoStatus | null>(null);
   const [configPendente, setConfigPendente] = useState(false);
+  // [upstream-seg] tela de bloqueio (inatividade, Alt+L, ou o servidor respondeu 423)
+  const [sessionLocked, setSessionLocked] = useState(false);
+  const marcarBloqueada = useCallback(() => setSessionLocked(true), []);
+  useBloqueioSessao(
+    route.kind === "admin" && Boolean(auth?.authenticated) && !sessionLocked && !(auth as (AuthMeResponse & { impersonation?: unknown }) | null)?.impersonation,
+    Number(adminCtx?.clinic?.clinicalIdleTimeoutMin ?? 15),
+    marcarBloqueada,
+  );
+  const [paChecado, setPaChecado] = useState(false); // [upstream-esp] novidades esperam o primeiro acesso
 
   useEffect(() => {
     applyThemeToDom(theme);
@@ -203,6 +218,7 @@ export const App: React.FC = () => {
       // ignore
     }
     if (st?.mostrar && !adiado) setPrimeiroAcesso(st);
+    setPaChecado(true); // [upstream-esp]
   }, []);
 
   /** Menu: abre o assistente de novo, concluído ou não. */
@@ -226,7 +242,8 @@ export const App: React.FC = () => {
       .then(async (me) => {
         if (cancelled) return;
         setAuth(me);
-        if (me.authenticated) {
+        setSessionLocked(Boolean(me.locked)); // [upstream-seg]
+        if (me.authenticated && !me.locked) {
           const initialClinic =
             getStoredClinicId() || me.activeClinicId || me.clinics?.[0]?.id || null;
           await loadAdminState(initialClinic);
@@ -255,6 +272,7 @@ export const App: React.FC = () => {
   const handleAuthenticated = useCallback(
     async (payload: AuthMeResponse) => {
       setAuth(payload);
+      setSessionLocked(false); // [upstream-seg]
       const nextClinic = payload.activeClinicId || payload.clinics?.[0]?.id || null;
       await loadAdminState(nextClinic);
       void verPrimeiroAcesso();
@@ -276,6 +294,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
+    setSessionLocked(false); // [upstream-seg]
     setAdminCtx(null);
     setOverview(null);
     setAuth((prev) => ({
@@ -388,6 +407,23 @@ export const App: React.FC = () => {
     );
   }
 
+  // [upstream-seg] sessão bloqueada: nada do painel aparece até a senha (e o código, com 2FA).
+  if (sessionLocked) {
+    return (
+      <SessionLockOverlay
+        user={adminCtx?.user || auth.user}
+        clinicName={adminCtx?.clinic?.name || auth.clinics?.[0]?.name}
+        onUnlocked={() => {
+          setSessionLocked(false);
+          const guardada = getStoredClinicId();
+          const proxima = adminCtx?.clinic?.id || (guardada && auth.clinics?.some((c) => c.id === guardada) ? guardada : null) || auth.activeClinicId || auth.clinics?.[0]?.id || null;
+          void loadAdminState(proxima);
+        }}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
   const badges: AdminShellBadges = {
     riskCount: overview?.immediateActions?.length || 0,
     // Só o que pede ação na clínica (código revogado, preço caiu, regra mudou).
@@ -436,6 +472,7 @@ export const App: React.FC = () => {
       <AvisoEmailNaoConfirmado user={auth.user} />
       <FaixaSuporte impersonation={(auth as AuthMeResponse & { impersonation?: Impersonacao }).impersonation} />
       <FaixaCobranca clinicId={adminCtx?.clinic?.id} />
+      <AvisoDoisFatores clinic={adminCtx?.clinic} user={adminCtx?.user || auth.user} accesses={accesses} />
       {adminError && (
         <div className="auth-error" role="alert">
           {adminError}
@@ -467,6 +504,7 @@ export const App: React.FC = () => {
             <AdminRadar context={adminCtx} onRefreshContext={refreshActive} />
           )}
           {route.section === "sus" && <AdminSusRadar context={adminCtx} />}
+          {route.section === "bpa" && <AdminBpa context={adminCtx} /> /* [upstream-sus] */}
           {route.section === "financeiro" && (
             <AdminFinance context={adminCtx} onRefreshContext={refreshActive} />
           )}
@@ -512,6 +550,15 @@ export const App: React.FC = () => {
           onFechar={fecharPrimeiroAcesso}
         />
       )}
+      {/* [upstream-esp] Novidades da versao: uma vez por versao, ou pelo botao da barra */}
+      <NovidadesPortao
+        // Suporte da plataforma dentro da clinica nao recebe a tela sozinha (so pelo botao).
+        userId={(auth as AuthMeResponse & { impersonation?: unknown }).impersonation ? "" : adminCtx?.user?.id || auth.user?.id || ""}
+        nome={adminCtx?.user?.name || auth.user?.name || ""}
+        accesses={accesses}
+        primeiroAcessoAberto={Boolean(primeiroAcesso?.mostrar)}
+        primeiroAcessoChecado={paChecado}
+      />
     </AdminShell>
   );
 };

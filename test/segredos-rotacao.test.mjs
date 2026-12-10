@@ -119,13 +119,15 @@ test("secrets.reencrypt na rotacao: regrava v2, enc1 de clinica e o TOTP com a c
       now,
     ]);
     await db.run("INSERT INTO platform_admins (user_id, role, totp_secret_enc, created_at) VALUES ('usr_rot2', 'support', NULL, ?)", [now]);
+    // [upstream-seg] TOTP da equipe: v2 preso ao id do usuario, com a chave velha.
+    await db.run("UPDATE users SET totp_secret_enc = ?, totp_enabled = 1 WHERE id = 'usr_rot2'", [encryptSecret("KRSXG5CTMVRXEZLU", { clinicId: "usr_rot2" })]);
 
     chaves({ atual: NOVA, anterior: VELHA });
     await db.run("INSERT INTO clinic_ai (clinic_id, config_enc, updated_at) VALUES ('cli_rot_3', ?, ?)", [encryptJson({ apiKey: "sk-3" }, { clinicId: "cli_rot_3" }), now]);
     const ai3 = (await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_3'")).config_enc;
 
     const r1 = await recifrarSegredos(db, { lote: 2, log: {} });
-    assert.deepEqual(r1, { recifrados: 5, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 3, clinic_ai: 1, platform_admins: 1 } });
+    assert.deepEqual(r1, { recifrados: 6, ilegiveis: 1, ocupado: false, porTabela: { wa_connections: 3, clinic_ai: 1, user_certificates: 0, platform_admins: 1, users: 1 } });
     assert.equal((await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_3'")).config_enc, ai3, "o que ja estava na atual nao muda");
     assert.equal((await db.one("SELECT config_enc FROM clinic_ai WHERE clinic_id = 'cli_rot_2'")).config_enc, "v2:cli_rot_2:AAAA");
 
@@ -146,10 +148,13 @@ test("secrets.reencrypt na rotacao: regrava v2, enc1 de clinica e o TOTP com a c
     assert.match(totp.totp_secret_enc, /^enc1:/);
     assert.equal(decryptSecret(totp.totp_secret_enc), "JBSWY3DPEHPK3PXP");
     assert.equal((await db.one("SELECT totp_secret_enc FROM platform_admins WHERE user_id = 'usr_rot2'")).totp_secret_enc, null);
+    const totpEquipe = (await db.one("SELECT totp_secret_enc FROM users WHERE id = 'usr_rot2'")).totp_secret_enc;
+    assert.match(totpEquipe, /^v2:usr_rot2:/);
+    assert.equal(decryptSecret(totpEquipe, { clinicId: "usr_rot2" }), "KRSXG5CTMVRXEZLU");
 
     // Fora da rotacao o job nem olha a plataforma (barato todo dia).
     const r3 = await recifrarSegredos(db, { log: {} });
-    assert.deepEqual(r3.porTabela, { wa_connections: 0, clinic_ai: 0 });
+    assert.deepEqual(r3.porTabela, { wa_connections: 0, clinic_ai: 0, user_certificates: 0 });
   } finally {
     await banco.drop();
   }

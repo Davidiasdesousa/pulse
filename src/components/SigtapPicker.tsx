@@ -12,7 +12,7 @@ export function formatSigtap(code: string): string {
 }
 
 /** Busca na tabela SUS (SIGTAP) para ligar um serviço ao código do procedimento. */
-export const SigtapPicker: React.FC<{ code: string; name: string; onPick: (code: string, name: string) => void }> = ({ code, name, onPick }) => {
+export const SigtapPicker: React.FC<{ code: string; name: string; onPick: (code: string, name: string, priceCents?: number) => void }> = ({ code, name, onPick }) => {
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<{ code: string; label: string; priceCents: number }[]>([]);
@@ -90,7 +90,7 @@ export const SigtapPicker: React.FC<{ code: string; name: string; onPick: (code:
               <button
                 type="button"
                 onClick={() => {
-                  onPick(r.code, r.label);
+                  onPick(r.code, r.label, r.priceCents);
                   setQ("");
                 }}
               >

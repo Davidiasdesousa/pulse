@@ -63,13 +63,13 @@ test("revisao M7a I2: clone (que grava is_demo = 1) conta no limite de clinicas"
 test("professionals: cadastro e reativacao param no limite (soma das clinicas da conta)", async () => {
   const usados = await usoAtual(A.db, "acc_lim", "professionals");
   await limites({ professionals: usados + 1 });
-  const p1 = await post("/api/admin/studio/professionals", { name: "Dra. Um" });
+  const p1 = await post("/api/admin/studio/professionals", { name: "Dra. Um", cboCode: "2251-25" });
   assert.equal(p1.status, 201, JSON.stringify(p1.json));
-  const p2 = await post("/api/admin/studio/professionals", { name: "Dr. Dois" });
+  const p2 = await post("/api/admin/studio/professionals", { name: "Dr. Dois", cboCode: "2251-25" });
   assert.equal(p2.status, 403);
   assert.equal(p2.json.code, "LIMIT_REACHED");
   // Inativo nao conta; reativar conta.
-  const inativo = await post("/api/admin/studio/professionals", { name: "Dr. Inativo", active: false });
+  const inativo = await post("/api/admin/studio/professionals", { name: "Dr. Inativo", active: false, cboCode: "2251-25" });
   assert.equal(inativo.status, 201);
   const re = await A.http("PATCH", `/api/admin/studio/professionals/${inativo.json.professional.id}`, { cookie, body: { active: true } });
   assert.equal(re.status, 403);
@@ -146,7 +146,7 @@ test("sem limite no plano passa; erro ao ler os direitos nega (503)", async () =
 test("corrida no ultimo lugar: 6 cadastros simultaneos de profissional com 1 vaga, so 1 passa", async () => {
   const usados = await usoAtual(A.db, "acc_lim", "professionals");
   await limites({ professionals: usados + 1 });
-  const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => post("/api/admin/studio/professionals", { name: `Corrida ${i}` })));
+  const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => post("/api/admin/studio/professionals", { name: `Corrida ${i}`, cboCode: "2251-25" })));
   const st = rs.map((r) => r.status);
   assert.equal(st.filter((s) => s === 201).length, 1, `status: ${st}`);
   assert.equal(st.filter((s) => s === 403).length, 5, `status: ${st}`);

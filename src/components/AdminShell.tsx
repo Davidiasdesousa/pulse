@@ -28,6 +28,7 @@ import {
   Stethoscope,
   BarChart3,
   FileSignature,
+  FileCheck2, // [upstream-sus]
   Sparkles,
   IdCard,
   Wand2,
@@ -155,6 +156,14 @@ const ALL_NAV_ITEMS: NavDef[] = [
     shortDesc: "Diff mensal DATASUS, anti-glosa e edital A4",
     group: "faturamento",
     icon: Landmark,
+  },
+  // [upstream-sus] BPA automático
+  {
+    id: "bpa",
+    label: "BPA automático",
+    shortDesc: "Faturamento SUS da prefeitura: o arquivo do mês sai dos atendimentos",
+    group: "faturamento",
+    icon: FileCheck2,
   },
   {
     id: "site",
@@ -671,6 +680,19 @@ export const AdminShell: React.FC<AdminShellProps> = ({
               aria-label={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
             >
               {theme === "dark" ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
+            </button>
+            {/* [upstream-esp] Novidades desta versão (a tela fica em NovidadesPortao) */}
+            <button
+              type="button"
+              className="px-icon-btn"
+              onClick={() => {
+                setMobileOpen(false);
+                window.dispatchEvent(new Event("pulso:novidades"));
+              }}
+              title="Novidades desta versão"
+              aria-label="Novidades desta versão"
+            >
+              <Sparkles size={16} strokeWidth={1.9} />
             </button>
             <button type="button" className="px-icon-btn" onClick={onLogout} title="Sair do painel" aria-label="Sair do painel">
               <LogOut size={16} strokeWidth={1.9} />

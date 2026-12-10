@@ -4,6 +4,7 @@ import { generatePixPayload } from "./pix.mjs";
 import { lockResource } from "./data/locks.mjs";
 import { isSaasMode } from "./contas.mjs";
 import { DEMO_API_KEY } from "./security.mjs";
+import { specialtyFromCbo } from "./cbo.mjs"; // [upstream-sus]
 
 const DEFAULT_HOURS = {
   0: { enabled: false, start: "08:00", end: "12:00", lunchStart: "", lunchEnd: "" },
@@ -404,6 +405,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
     const professionals = [
       {
         id: "prof_helena",
+        cbo_code: "2251-25", // [upstream-sus]
         clinic_id: "cli_helena",
         name: "Dra. Helena Vilar",
         role: "Clínica Médica & Longevidade",
@@ -416,6 +418,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       },
       {
         id: "prof_rafael",
+        cbo_code: "2251-20", // [upstream-sus]
         clinic_id: "cli_helena",
         name: "Dr. Rafael Nogueira",
         role: "Cardiologia & Medicina Preventiva",
@@ -428,6 +431,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       },
       {
         id: "prof_camila",
+        cbo_code: "2251-18", // [upstream-sus]
         clinic_id: "cli_helena",
         name: "Dra. Camila Duarte",
         role: "Nutrologia Clínica & Metabolismo",
@@ -440,6 +444,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       },
       {
         id: "prof_bruno",
+        cbo_code: "2232-24", // [upstream-sus]
         clinic_id: "cli_odontoprime",
         name: "Dr. Bruno Alencar",
         role: "Implantodontia & Reabilitação 3D",
@@ -452,6 +457,7 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
       },
       {
         id: "prof_larissa",
+        cbo_code: "2232-08", // [upstream-sus]
         clinic_id: "cli_odontoprime",
         name: "Dra. Larissa Mendes",
         role: "Estética Dental & Harmonização",
@@ -466,14 +472,14 @@ export async function seedDatabase(db, { force = false, now = new Date(), withDe
 
     const insertProf = `
       INSERT INTO professionals (
-        id, clinic_id, name, role, registry, bio, avatar_url, room_name,
+        id, clinic_id, name, role, cbo_code, specialty_key, registry, bio, avatar_url, room_name,
         commission_pct, slot_interval_min, schedule_json, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     `;
 
     for (const p of professionals) {
       await tx.run(insertProf, [
-        p.id, p.clinic_id, p.name, p.role, p.registry, p.bio, p.avatar_url,
+        p.id, p.clinic_id, p.name, p.role, p.cbo_code, specialtyFromCbo(p.cbo_code), p.registry, p.bio, p.avatar_url,
         p.room_name, p.commission_pct, p.slot_interval_min, JSON.stringify(DEFAULT_HOURS), nowIso
 ]);
     }

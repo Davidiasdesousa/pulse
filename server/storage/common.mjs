@@ -36,8 +36,9 @@ export const isNotFound = (err) => err?.code === NOT_FOUND;
 /**
  * Áreas de arquivo de uma clinica. `site/` e o unico prefixo lido sem login (fotos do site).
  * `exports/` (M10-T3): pacotes da exportacao total, baixados so pelo link assinado.
+ * `bpa/` [upstream-sus]: arquivos das remessas do BPA, baixados so pela rota autenticada da gestao.
  */
-export const AREAS = new Set(["exames", "anexos", "site", "whatsapp", "exports"]);
+export const AREAS = new Set(["exames", "anexos", "site", "whatsapp", "exports", "bpa"]);
 
 const KEY_RE = /^[\w.-]+(\/[\w.-]+)*$/;
 
