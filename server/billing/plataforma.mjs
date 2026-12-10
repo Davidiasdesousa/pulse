@@ -4,7 +4,7 @@
 // todo admin; forcar status so o dono da plataforma, com motivo e auditoria na mesma tx.
 import { forNoKeyUpdate, lockResource } from "../data/locks.mjs";
 import { auditarPlataforma } from "../platform/audit.mjs";
-import { asaasConfigurado, ambienteDe, createAsaasClient } from "./asaas.mjs";
+import { asaasConfigurado, ambienteDoEnv, createAsaasClient } from "./asaas.mjs";
 import { STATUS_CONTA } from "./entitlements.mjs";
 import { DIAS_TESTE_REATIVACAO, temAssinaturaViva } from "./estado.mjs";
 
@@ -77,7 +77,7 @@ export function montarRotasCobranca(router, db, { soDono, motivoDe, env = proces
       counts,
       attention: atencao.map(formatConta),
       events: eventos.map(formatEvento),
-      asaas: { configured: asaasConfigurado(env), environment: ambienteDe(env.ASAAS_ENV), webhookConfigured: Boolean(env.ASAAS_WEBHOOK_TOKEN) },
+      asaas: { configured: asaasConfigurado(env), environment: ambienteDoEnv(env), webhookConfigured: Boolean(env.ASAAS_WEBHOOK_TOKEN) },
     });
   });
 

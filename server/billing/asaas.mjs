@@ -57,9 +57,17 @@ function exigirIdNaResposta(json) {
   return json;
 }
 
-/** Ambiente do Asaas: vazio ou so espacos = sandbox (igual no cliente e em asaasConfigurado). */
+/**
+ * Ambiente do Asaas: vazio ou so espacos = sandbox (igual no cliente e em asaasConfigurado).
+ * Sem diferenca de maiusculas ("PRODUCTION" vale); outro nome ("prod") continua invalido.
+ */
 export function ambienteDe(valor) {
-  return String(valor ?? "").trim() || "sandbox";
+  return String(valor ?? "").trim().toLowerCase() || "sandbox";
+}
+
+/** ASAAS_ENV, ou ASAAS_ENVIRONMENT (nome que o InstaCloud da Bio Leitura ja tem). */
+export function ambienteDoEnv(env = process.env) {
+  return ambienteDe(env.ASAAS_ENV ?? env.ASAAS_ENVIRONMENT);
 }
 
 /**
@@ -93,7 +101,7 @@ function limpo(obj, campos) {
  */
 export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 15_000, log = console } = {}) {
   const chave = apiKey ?? env.ASAAS_API_KEY ?? "";
-  const amb = ambienteDe(ambiente ?? env.ASAAS_ENV);
+  const amb = ambiente !== undefined ? ambienteDe(ambiente) : ambienteDoEnv(env);
   if (!AMBIENTES.includes(amb)) throw new AsaasError(`ASAAS_ENV invalido: use ${AMBIENTES.join(" ou ")}.`, { code: "ASAAS_ENV_INVALID" });
   const base = String(baseUrl || ASAAS_URLS[amb]).replace(/\/+$/, "");
   const aviso = avisoChaveAmbiente(chave, amb);
@@ -306,5 +314,5 @@ export function createAsaasClient({ env = process.env, apiKey, ambiente, baseUrl
 
 /** O Asaas esta configurado neste ambiente? (a tela de assinatura so oferece pagar se estiver) */
 export function asaasConfigurado(env = process.env) {
-  return Boolean(env.ASAAS_API_KEY) && AMBIENTES.includes(ambienteDe(env.ASAAS_ENV));
+  return Boolean(env.ASAAS_API_KEY) && AMBIENTES.includes(ambienteDoEnv(env));
 }

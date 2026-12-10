@@ -2,7 +2,10 @@
 // passa pelo driver:
 //  - `outbox` (padrao sem SMTP, dev e testes): nao envia nada; a linha e o registro.
 //  - `smtp` (nodemailer, env PULSO_SMTP_*): envia de verdade.
-// Envs: PULSO_EMAIL_DRIVER=smtp|outbox (padrao: smtp se PULSO_SMTP_HOST existe, senao outbox),
+//  - `smtp2go` (API HTTP, env SMTP2GO_API_KEY ou PULSO_SMTP2GO_API_KEY; remetente em
+//    PULSO_SMTP_FROM ou EMAIL_FROM): envia de verdade, sem SMTP (deploy no InstaCloud).
+// Envs: PULSO_EMAIL_DRIVER=smtp|smtp2go|outbox (padrao: smtp se PULSO_SMTP_HOST existe, senao
+// smtp2go se ha a chave dele, senao outbox),
 // PULSO_SMTP_HOST, PULSO_SMTP_PORT (587), PULSO_SMTP_SECURE (1 = TLS direto; padrao so na 465),
 // PULSO_SMTP_USER, PULSO_SMTP_PASS, PULSO_SMTP_FROM ("Bio Leitura <nao-responda@dominio>").
 // Nunca chame dentro de db.tx (I/O externo fora de transacao, comum.md).
@@ -79,10 +82,64 @@ export function createSmtpDriver({ host, port = 587, secure = port === 465, user
   };
 }
 
+const SMTP2GO_URL = "https://api.smtp2go.com/v3/email/send";
+
+/**
+ * Driver pela API HTTP do SMTP2GO (deploy no InstaCloud: a conta da Bio Leitura ja envia por ela).
+ * A chave vai so no cabecalho. Falha HTTP ou destinatario recusado lancam: o job `email.send`
+ * tenta de novo.
+ * @param {{apiKey: string, from?: string, fetchImpl?: typeof fetch}} cfg
+ * @returns {EmailDriver}
+ */
+export function createSmtp2goDriver({ apiKey, from, fetchImpl = globalThis.fetch }) {
+  if (!apiKey) throw new Error("SMTP2GO_API_KEY nao definida para o driver smtp2go");
+  const remetente = from || "Bio Leitura <nao-responda@bioleitura.com.br>";
+  return {
+    name: "smtp2go",
+    inline: false,
+    redact: true,
+    async send({ to, subject, text, html }) {
+      const res = await fetchImpl(SMTP2GO_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "X-Smtp2go-Api-Key": apiKey },
+        body: JSON.stringify({ sender: remetente, to: [to], subject, text_body: text, html_body: html }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const corpo = /** @type {any} */ (await res.json().catch(() => ({})));
+      if (!res.ok) throw new Error(`smtp2go respondeu ${res.status}: ${String(corpo?.data?.error || "").slice(0, 200)}`);
+      if (Number(corpo?.data?.succeeded) < 1) {
+        throw new Error(`smtp2go recusou o e-mail: ${JSON.stringify(corpo?.data?.failures || corpo?.data || {}).slice(0, 200)}`);
+      }
+    },
+  };
+}
+
+/** Nome do driver que o ambiente escolhe (smtp explicito ganha do smtp2go). */
+function nomeDoDriver(env) {
+  if (env.PULSO_EMAIL_DRIVER) return env.PULSO_EMAIL_DRIVER;
+  if (env.PULSO_SMTP_HOST) return "smtp";
+  if (env.PULSO_SMTP2GO_API_KEY || env.SMTP2GO_API_KEY) return "smtp2go";
+  return "outbox";
+}
+
+/** O e-mail sai de verdade (verificacao, redefinicao de senha)? */
+export function emailRealConfigurado(env = process.env) {
+  const nome = nomeDoDriver(env);
+  if (nome === "smtp") return Boolean(env.PULSO_SMTP_HOST);
+  if (nome === "smtp2go") return Boolean(env.PULSO_SMTP2GO_API_KEY || env.SMTP2GO_API_KEY);
+  return false;
+}
+
 /** Driver pelo ambiente. @returns {EmailDriver} */
 export function driverFromEnv(env = process.env) {
-  const nome = env.PULSO_EMAIL_DRIVER || (env.PULSO_SMTP_HOST ? "smtp" : "outbox");
+  const nome = nomeDoDriver(env);
   if (nome === "outbox") return createOutboxDriver();
+  if (nome === "smtp2go") {
+    return createSmtp2goDriver({
+      apiKey: String(env.PULSO_SMTP2GO_API_KEY || env.SMTP2GO_API_KEY || ""),
+      from: env.PULSO_SMTP_FROM || env.EMAIL_FROM,
+    });
+  }
   if (nome !== "smtp") throw new Error(`PULSO_EMAIL_DRIVER invalido: ${nome}`);
   if (!env.PULSO_SMTP_HOST) throw new Error("PULSO_SMTP_HOST nao definida para o driver smtp");
   const port = Number(env.PULSO_SMTP_PORT) || 587;

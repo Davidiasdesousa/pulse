@@ -15,6 +15,7 @@ const MIN_PASSWORD_LENGTH = 10;
 const EMAIL_VALIDO = /^[^\s@<>:;,"()[\]\\]+@[^\s@<>:;,"()[\]\\]+\.[^\s@<>:;,"()[\]\\]+$/;
 const HORA = 60 * 60 * 1000;
 export const VALIDADE_TOKEN = { verify_email: 24 * HORA, reset_password: HORA };
+import { turnstileSecret } from "./turnstile-env.mjs";
 const TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 function envInt(nome, padrao) {
@@ -27,7 +28,7 @@ function envInt(nome, padrao) {
  * @returns {Promise<'ok'|'invalido'|'indisponivel'>}
  */
 export async function verificarCaptcha(token, ip, { log = console } = {}) {
-  const secret = process.env.PULSO_TURNSTILE_SECRET;
+  const secret = turnstileSecret();
   if (!secret) return "ok";
   if (!token || typeof token !== "string" || token.length > 4096) return "invalido";
   let j;

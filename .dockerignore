@@ -10,3 +10,9 @@ docs
 data/
 test/
 .superpowers/
+# Arquivos locais de agentes e anotacoes (nunca vao para o build)
+.claude/
+.agents/
+.codex/
+.insta/
+markdown/

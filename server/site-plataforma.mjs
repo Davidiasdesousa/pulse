@@ -20,6 +20,16 @@ function planoDaVitrine(r) {
   }
 }
 
+/**
+ * O pedido e para a raiz da plataforma? Com PULSO_ROOT_DOMAIN, quando o host e a raiz. No SaaS
+ * sem dominio raiz (um host so, ex.: o endereco do InstaCloud), o host do app tambem e a raiz.
+ * @param {{hostInfo?: {kind?: string}, hostCfg?: unknown}} req
+ */
+export function ehRaizDaPlataforma(req, env = process.env) {
+  if (req?.hostInfo?.kind === "root") return true;
+  return env.PULSO_SAAS === "1" && !req?.hostCfg;
+}
+
 /** @param {import("./data/types.mjs").Db} db */
 export async function sitePlataforma(db, env = process.env) {
   const cfg = configDeHosts(env);

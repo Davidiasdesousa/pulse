@@ -1,16 +1,4 @@
-# Checklist go/no-go do piloto (M11-T3)
-
-Antes de colocar a primeira clínica (M11-T4), cada item abaixo precisa estar **OK**. Os itens marcados como "não bloqueia" podem ficar para depois, mas a decisão de seguir sem eles fica registrada no Registro de decisões do BACKLOG.
-
-**Como usar:** na reunião de go/no-go, percorra a tabela, rode a verificação de cada item, atualize a coluna **Estado** com a data e decida. A regra é simples: **qualquer item bloqueante fora de OK = no-go**.
-
-**Estado em 06/12/2026** (preenchido pelo agente da M11a a partir de `saas/m10` `28ef433`, das branches `saas/m10x` e `saas/m10y` e dos reports da pasta `.superpowers/sdd/2026-12-06-pulso-saas-m3-m8/`; itens 1.1 a 1.5, 4.1 e 4.8 atualizados pela integração em `saas/m10` `ca54302`, depois do merge da `saas/m10x` e da `saas/m11a`; 1.1 a 1.4 e 1.8 de novo em `saas/m10` `bc6730d`, depois das correções da M11-REV): **NO-GO.** A infraestrutura (M9a e M9b) ainda não existe, a revisão do branch inteiro não foi feita e os itens comerciais e legais dependem do Davi.
-
-Legenda: **OK** pronto e conferido · **PARCIAL** parte feita, o que falta está na coluna · **PENDENTE** não feito.
-
-## 1. Código e revisões
-
-| # | Item | Como verificar | Dono | Estado (06/12/2026) |
+**PENDENTE** (07/12). Hoje o endereço é o do InstaCloud, sem `PULSO_ROOT_DOMAIN`. Ao anexar um domínio próprio (`insta domain attach`), definir `PULSO_PUBLIC_URL` e, se houver subdomínio por clínica, `PULSO_ROOT_DOMAIN` |||||||||||||| # | Item | Como verificar | Dono | Estado (06/12/2026) |
 |---|---|---|---|---|
 | 1.1 | Todas as branches integradas no que vai para produção | `git log --oneline saas/m10..saas/m10x` e `saas/m10..saas/m10y` vazios; branch de release com M10x, M10y e M11a | agente (merge) e Davi (aprova) | **OK no código** (`saas/m10` `bc6730d`). A `saas/m10` tem a `saas/m10x`, a `saas/m10y` (com as correções da revisão), a `saas/m11a` e as duas branches de correção da M11-REV (`saas/m11-rev` `1cf6d0c`, `saas/m11-rev-filas` `bc6730d`): `git log --oneline saas/m10..<branch>` vazio para todas. Falta o Davi aprovar e a `saas/m10` virar a branch de release |
 | 1.2 | Testes verdes duas vezes seguidas | `PULSO_TEST_DATABASE_URL=postgres://pulso:pulso@127.0.0.1:5434/postgres npm test`, duas vezes: 0 falhas, 0 todo | agente | **OK na `saas/m10`** (`saas/m10` `bc6730d`: unit 613, 608 passam, 5 pulados, 0 falham, 0 todo; e2e 43/4/0; duas rodadas seguidas) |
