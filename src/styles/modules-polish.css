@@ -1908,3 +1908,17 @@ button.kpi-card:hover {
     max-width: none !important;
   }
 }
+
+/* Volta para Configurações nas telas que moram dentro dela (Minha conta, Meu perfil, IA da clínica). */
+.cfg-voltar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: var(--sp-3);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tinta-3);
+  text-decoration: none;
+}
+.cfg-voltar:hover { color: var(--acao); }
+.cfg-voltar:focus-visible { outline: 2px solid var(--acao); outline-offset: 2px; border-radius: 4px; }

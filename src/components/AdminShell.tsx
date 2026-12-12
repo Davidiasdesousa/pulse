@@ -216,6 +216,13 @@ const ALL_NAV_ITEMS: NavDef[] = [
   },
 ];
 
+/**
+ * Telas que, na gestão, moram dentro de Configurações: saem da barra lateral e
+ * aparecem como atalhos no topo da página de Configurações. Onde não há
+ * Configurações (recepção, quem atende), continuam na barra.
+ */
+const DENTRO_DE_CONFIGURACOES: readonly AdminSection[] = ["conta", "perfil", "ia"];
+
 const GROUP_LABELS: Record<NavDef["group"], string> = {
   operacao: "Operação",
   pacientes: "Pacientes",
@@ -264,6 +271,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       ? ALL_NAV_ITEMS.filter((i) => spaceDef.sections.includes(i.id))
       : spaceDef.sections.map((id) => ALL_NAV_ITEMS.find((i) => i.id === id)).filter((i): i is NavDef => Boolean(i))
   ).map((i) => (quemAtende && i.id === "agenda" ? { ...i, label: space === "profissional" ? "Minha agenda" : "Agenda do dia" } : i));
+  // Barra lateral enxuta: com Configurações no espaço, as telas filhas viram atalhos dentro dela.
+  // A busca (Ctrl+K) continua achando todas, pelo NAV_ITEMS completo.
+  const temConfiguracoes = NAV_ITEMS.some((i) => i.id === "configuracoes");
+  const ehFilhaDeConfig = (id: AdminSection) => temConfiguracoes && DENTRO_DE_CONFIGURACOES.includes(id);
+  const SIDEBAR_ITEMS = NAV_ITEMS.filter((i) => !ehFilhaDeConfig(i.id));
   const [mini, setMini] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(MINI_STORAGE_KEY) === "1";
@@ -457,7 +469,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
     return null;
   };
 
-  const groups = (["operacao", "pacientes", "faturamento", "crescimento", "sistema"] as NavDef["group"][]).filter((g) => NAV_ITEMS.some((i) => i.group === g));
+  const groups = (["operacao", "pacientes", "faturamento", "crescimento", "sistema"] as NavDef["group"][]).filter((g) => SIDEBAR_ITEMS.some((i) => i.group === g));
 
   return (
     <div className={`pulso-shell fx-shell${mini ? " is-mini" : ""}`}>
@@ -607,9 +619,9 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             {groups.map((grp) => (
               <div key={grp} className="fx-nav-group">
                 {!mini && space === "gestao" && <div className="fx-nav-group-label">{GROUP_LABELS[grp]}</div>}
-                {NAV_ITEMS.filter((i) => i.group === grp).map((item) => {
+                {SIDEBAR_ITEMS.filter((i) => i.group === grp).map((item) => {
                   const Icon = item.icon;
-                  const active = item.id === section;
+                  const active = item.id === section || (item.id === "configuracoes" && ehFilhaDeConfig(section));
                   return (
                     <a
                       key={item.id}
@@ -727,7 +739,21 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         </header>
 
         <main className="pulso-main fx-main">
-          <div className="pulso-main-inner fx-main-inner">{children}</div>
+          <div className="pulso-main-inner fx-main-inner">
+            {ehFilhaDeConfig(section) && (
+              <a
+                href={adminPathFor("configuracoes")}
+                className="cfg-voltar"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(adminPathFor("configuracoes"));
+                }}
+              >
+                <ChevronLeft size={15} strokeWidth={2} aria-hidden="true" /> Configurações
+              </a>
+            )}
+            {children}
+          </div>
         </main>
       </div>
 

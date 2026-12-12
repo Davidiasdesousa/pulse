@@ -11,6 +11,10 @@ import {
   Save,
   ShieldCheck,
   ChevronDown,
+  ChevronRight,
+  IdCard,
+  Sparkles,
+  UserCog,
   Bot,
   Headset,
   UsersRound,
@@ -56,6 +60,13 @@ const STATUS_LABEL: Record<WaStatus["status"], string> = {
 };
 
 type BlocoId = "acessos" | "whatsapp" | "equipe" | "ia";
+
+/** Telas que saíram da barra lateral e moram aqui como atalhos (a lista do menu fica no AdminShell). */
+const ATALHOS: { path: string; icon: React.ReactNode; title: string; desc: string }[] = [
+  { path: "/admin/conta", icon: <IdCard size={18} />, title: "Minha conta", desc: "Assinatura, clínicas da conta e acessos do suporte" },
+  { path: "/admin/perfil", icon: <UserCog size={18} />, title: "Meu perfil", desc: "Seu nome, registro, sala e intervalo da agenda" },
+  { path: "/admin/ia", icon: <Sparkles size={18} />, title: "IA da clínica", desc: "Agentes, modelo de cada uso, permissões e gasto" },
+];
 
 /** Bloco de configuração: vem fechado; abre ao clicar ou quando o link aponta para ele (#whatsapp, #equipe…). */
 const Bloco: React.FC<{
@@ -278,6 +289,27 @@ export const AdminConexoes: React.FC<{ context: AdminContextResponse }> = ({ con
           {notice.text}
         </div>
       )}
+
+      <nav className="cfg-atalhos" aria-label="Atalhos de configuração">
+        {ATALHOS.map((a) => (
+          <a
+            key={a.path}
+            href={a.path}
+            className="cfg-atalho"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(a.path);
+            }}
+          >
+            <span className="cfg-bloco-icon" aria-hidden="true">{a.icon}</span>
+            <span className="cfg-bloco-copy">
+              <strong>{a.title}</strong>
+              <span>{a.desc}</span>
+            </span>
+            <ChevronRight size={18} className="cfg-atalho-seta" aria-hidden="true" />
+          </a>
+        ))}
+      </nav>
 
       <div className="cfg-blocos">
       <Bloco
