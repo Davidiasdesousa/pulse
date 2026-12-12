@@ -6,6 +6,45 @@
   gap: var(--sp-3);
 }
 
+/* Atalhos para as telas que saíram da barra lateral (Minha conta, Meu perfil, IA da clínica). */
+.cfg-atalhos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-5);
+}
+.cfg-atalho {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-4);
+  background: var(--superficie);
+  border: 1px solid var(--linha);
+  border-radius: var(--raio-card);
+  box-shadow: var(--sombra-sm);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cfg-atalho:hover { background: var(--hover); border-color: var(--acao); }
+  .cfg-atalho:hover .cfg-atalho-seta { color: var(--acao); transform: translateX(2px); }
+}
+.cfg-atalho .cfg-bloco-copy span { white-space: normal; }
+.cfg-atalho:focus-visible {
+  outline: 2px solid var(--acao);
+  outline-offset: 2px;
+}
+.cfg-atalho-seta {
+  flex: none;
+  color: var(--tinta-3);
+  transition: transform 150ms ease-out, color 150ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cfg-atalho, .cfg-atalho-seta { transition: none; }
+}
+
 .cfg-bloco {
   background: var(--superficie);
   border: 1px solid var(--linha);
