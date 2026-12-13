@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Headset, ShieldCheck } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { carregarMinhaConta, type MinhaConta as Dados } from "../lib/api-conta";
-import { AssinaturaConta } from "../components/AssinaturaConta";
+import { AssinaturaHeroi, PlanosConta, useAssinatura } from "../components/AssinaturaConta";
 import { ExportacaoConta } from "../components/ExportacaoConta";
 import "../styles/superadmin.css";
 
@@ -34,6 +34,7 @@ function diasAte(iso: string | null): number | null {
 export const MinhaConta: React.FC = () => {
   const [dados, setDados] = useState<Dados | null>(null);
   const [erro, setErro] = useState<{ texto: string; dono: boolean } | null>(null);
+  const assinatura = useAssinatura();
 
   useEffect(() => {
     carregarMinhaConta()
@@ -99,22 +100,22 @@ export const MinhaConta: React.FC = () => {
               Consulta e exportação até {dia(dados.account.purgeAt)}. Depois disso os dados das clínicas são apagados: exporte antes.
             </span>
           )}
-          <AssinaturaConta />
+          <AssinaturaHeroi dados={assinatura.dados} criadaEm={dados.account.createdAt} />
         </section>
 
         <section className="panel" aria-labelledby="mc-dados">
           <h2 id="mc-dados" className="panel-title">{dados.account.name || "Conta"}</h2>
           <dl className="sa-dl">
             <div><dt>Dono</dt><dd>{dados.owner.name}</dd></div>
-            <div>
+            <div><dt>Conta criada</dt><dd>{dia(dados.account.createdAt)}</dd></div>
+            <div><dt>Clínicas</dt><dd className="sa-mono">{dados.clinics.length}</dd></div>
+            <div className="mc-dl-largo">
               <dt>E-mail</dt>
               <dd>
-                {dados.owner.email}
+                <span className="mc-email">{dados.owner.email}</span>
                 {!dados.owner.emailVerified && <span className="badge badge-warn"> não confirmado</span>}
               </dd>
             </div>
-            <div><dt>Conta criada</dt><dd>{dia(dados.account.createdAt)}</dd></div>
-            <div><dt>Clínicas</dt><dd className="sa-mono">{dados.clinics.length}</dd></div>
           </dl>
           <ul className="sa-dl-lista mc-clinicas">
             {dados.clinics.map((c) => (
@@ -129,6 +130,8 @@ export const MinhaConta: React.FC = () => {
           </ul>
         </section>
       </div>
+
+      <PlanosConta dados={assinatura.dados} erro={assinatura.erro} recarregar={assinatura.recarregar} />
 
       <ExportacaoConta />
 

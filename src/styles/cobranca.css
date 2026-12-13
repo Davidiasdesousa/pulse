@@ -1,55 +1,179 @@
 /* Cobrança (M7-T5/T8): assinatura em "Minha conta", faixas do painel e somente leitura. */
 
 /* ---------- Assinatura (Minha conta) ---------- */
-.mc-assinatura-detalhe {
-  display: grid;
-  gap: var(--sp-3);
-}
 
-.mc-assinatura-atual {
+/* Cartão de destaque: barra do teste grátis e plano contratado. */
+.mc-teste {
+  height: 6px;
+  border-radius: var(--raio-pilula);
+  background: color-mix(in srgb, var(--acao-texto) 22%, transparent);
+  overflow: hidden;
+}
+.mc-teste > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--acao-texto);
+}
+.mc-heroi-plano {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.mc-heroi-btn {
+  background: var(--acao-texto);
+  border-color: var(--acao-texto);
+  color: var(--acao);
+}
+@media (hover: hover) and (pointer: fine) {
+  .mc-heroi-btn:hover { background: color-mix(in srgb, var(--acao-texto) 90%, var(--acao)); }
 }
 
-.mc-planos {
-  display: grid;
-  gap: var(--sp-3);
-}
+/* Dados da conta: o e-mail ocupa a linha inteira e quebra em vez de invadir a coluna vizinha. */
+.mc-dl-largo { grid-column: 1 / -1; }
+.mc-email { overflow-wrap: anywhere; margin-right: var(--sp-2); }
 
-.mc-planos-lista {
+/* Vitrine de planos: cartões de preço lado a lado. */
+.mc-vitrine {
   display: grid;
-  gap: var(--sp-2);
-  border: 0;
-  padding: 0;
+  gap: var(--sp-5);
+}
+.mc-vitrine-head { display: grid; gap: var(--sp-1); }
+.mc-vitrine-titulo {
   margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--tinta-1);
 }
-
-.mc-plano {
+.mc-precos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--sp-4);
+  align-items: stretch;
+}
+.mc-preco {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
+  background: var(--superficie);
+  border: 1px solid var(--linha);
+  border-radius: var(--raio-card);
+  box-shadow: var(--sombra-card);
+  transition: border-color 160ms ease-out, box-shadow 160ms ease-out;
+}
+.mc-preco.is-escolhido {
+  border-color: var(--acao);
+  box-shadow: 0 0 0 1px var(--acao), var(--sombra-card);
+}
+.mc-preco.is-atual { border-color: var(--ok); }
+.mc-preco-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--info-borda);
-  border-radius: var(--raio-controle);
-  cursor: pointer;
 }
-
-.mc-plano.is-escolhido {
-  background-color: var(--info-suave);
-  border-color: var(--info);
+.mc-preco-nome {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--tinta-1);
 }
-
-.mc-plano.is-indisponivel {
-  opacity: 0.6;
-  cursor: not-allowed;
+.mc-preco-selo {
+  padding: 2px 10px;
+  border-radius: var(--raio-pilula);
+  background: var(--ok-suave);
+  color: var(--ok);
+  font-size: var(--fs-xs);
+  font-weight: 700;
 }
+.mc-preco-desc {
+  margin: calc(var(--sp-3) * -1) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--tinta-2);
+}
+.mc-preco-valor {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-height: 52px;
+  color: var(--tinta-1);
+  font-variant-numeric: tabular-nums;
+}
+.mc-preco-valor strong {
+  font-size: var(--fs-4xl);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+.mc-preco-moeda { font-size: var(--fs-md); font-weight: 700; margin-right: 4px; }
+.mc-preco-cent { font-size: var(--fs-lg); font-weight: 700; }
+.mc-preco-ciclo { font-size: var(--fs-sm); color: var(--tinta-3); margin-left: 4px; }
+.mc-preco-adefinir {
+  align-self: center;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  color: var(--tinta-3);
+}
+.mc-preco-limites,
+.mc-preco-recursos {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+}
+.mc-preco-limites {
+  padding-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--linha);
+  color: var(--tinta-1);
+  font-weight: 600;
+}
+.mc-preco-recursos { flex: 1; color: var(--tinta-2); }
+.mc-preco-recursos li { display: flex; align-items: center; gap: var(--sp-2); }
+.mc-preco-recursos svg { flex: none; color: var(--acao); }
+.mc-preco-recursos li.is-fora { color: var(--tinta-3); }
+.mc-preco-recursos li.is-fora svg { color: var(--linha-forte); }
+.mc-preco-btn { width: 100%; justify-content: center; min-height: 44px; }
 
+/* Painel de contratação do plano escolhido. */
+.mc-contratar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--sp-5);
+}
+.mc-contratar-resumo { display: grid; gap: var(--sp-1); }
+.mc-contratar-resumo .sa-heroi-rotulo { color: var(--tinta-3); }
+.mc-contratar-resumo strong { font-size: var(--fs-lg); color: var(--tinta-1); }
+.mc-contratar-acoes { display: grid; gap: var(--sp-2); justify-items: start; }
 .mc-documento {
   display: grid;
   gap: var(--sp-1);
   font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--tinta-2);
+}
+.mc-vitrine-nota { margin: 0; font-size: var(--fs-sm); color: var(--tinta-2); }
+.mc-aviso {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--raio-controle);
+  font-size: var(--fs-sm);
+}
+.mc-aviso-ok { background: var(--ok-suave); color: var(--ok); }
+.mc-aviso-erro { background: var(--erro-suave); color: var(--erro); }
+
+@media (max-width: 960px) {
+  .mc-contratar { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-preco { transition: none; }
 }
 
 /* ---------- Faixas do painel (M7-T8) ---------- */
